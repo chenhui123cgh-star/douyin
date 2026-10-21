@@ -54,6 +54,7 @@ PROFILE_RESPONSE_MARKERS = (
 
 DOUYIN_ORIGIN = "https://www.douyin.com"
 PROFILE_API_ORIGIN = "https://www-hj.douyin.com"
+REFERENCE_PROFILE_API_ORIGIN = DOUYIN_ORIGIN
 SEC_UID_STORAGE_PREFIX = "SEARCH_AI_HISTORY_"
 SEC_UID_PATTERN = re.compile(r"^MS4wLjABAAAA[A-Za-z0-9_-]+$")
 SEARCH_RESPONSE_MARKERS = (
@@ -358,6 +359,11 @@ def user_detail_api_url(sec_uid: str) -> str:
         }
     )
     return "{}/aweme/v1/web/user/profile/other/?{}".format(PROFILE_API_ORIGIN, query)
+
+
+def reference_user_detail_api_url(sec_uid: str) -> str:
+    """The same profile endpoint on the primary Douyin web origin."""
+    return user_detail_api_url(sec_uid).replace(PROFILE_API_ORIGIN, REFERENCE_PROFILE_API_ORIGIN, 1)
 
 
 def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -> List[str]:
@@ -1750,22 +1756,28 @@ class EdgeBrowserService:
                 def read_profile(sec_uid: str) -> Tuple[str, int, bool]:
                     api_status = 0
                     sources: List[str] = []
-                    try:
-                        response = context.request.get(
-                            user_detail_api_url(sec_uid),
-                            timeout=15000,
-                            headers={
-                                "accept": "application/json, text/plain, */*",
-                                "referer": DOUYIN_ORIGIN + "/",
-                            },
-                        )
-                        api_status = int(response.status)
-                        if response.ok:
-                            sources.extend(
-                                profile_phone_sources_from_payload(response.json(), sec_uid)
+                    for profile_url in (
+                        reference_user_detail_api_url(sec_uid),
+                        user_detail_api_url(sec_uid),
+                    ):
+                        try:
+                            response = context.request.get(
+                                profile_url,
+                                timeout=15000,
+                                headers={
+                                    "accept": "application/json, text/plain, */*",
+                                    "referer": DOUYIN_ORIGIN + "/",
+                                },
                             )
-                    except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
-                        pass
+                            api_status = int(response.status)
+                            if response.ok:
+                                sources.extend(
+                                    profile_phone_sources_from_payload(response.json(), sec_uid)
+                                )
+                                if _extract_phone(*sources):
+                                    break
+                        except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
+                            continue
 
                     phone = _extract_phone(*sources)
                     if phone:

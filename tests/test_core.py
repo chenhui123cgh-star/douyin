@@ -29,6 +29,7 @@ from dyops.browser import (
     profile_from_storage_state,
     profile_phone_sources_from_payload,
     profile_phone_sources_from_rsc,
+    reference_user_detail_api_url,
     user_details_from_payload,
     user_detail_api_url,
     video_records_from_payload,
@@ -266,6 +267,7 @@ class VideoParserTests(unittest.TestCase):
         self.assertIn("/aweme/v1/web/user/profile/other/?", url)
         self.assertIn("sec_user_id=sec-user-1", url)
         self.assertIn("aid=6383", url)
+        self.assertIn("www.douyin.com", reference_user_detail_api_url("sec-user-1"))
 
     def test_profile_phone_sources_use_public_profile_fields(self) -> None:
         payload = {
