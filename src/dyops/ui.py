@@ -6,14 +6,16 @@ from html import escape
 from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QByteArray, QEvent, QItemSelectionModel, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCloseEvent, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCloseEvent, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -25,6 +27,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
     QStackedWidget,
     QTabWidget,
     QTableWidget,
@@ -41,6 +45,7 @@ from .models import (
     BatchCheckItem,
     BatchCheckResult,
     CapturedSession,
+    CommentCollectionResult,
     SessionCheckResult,
     SessionStatus,
     VideoCollectionResult,
@@ -101,6 +106,20 @@ def navigation_icon(svg_body: str) -> QIcon:
     return icon
 
 
+def show_floating_toast(parent: QWidget, message: str) -> None:
+    toast = QLabel(message, parent)
+    toast.setObjectName("collectionToast")
+    toast.setStyleSheet(
+        "QLabel#collectionToast { background: #26333b; color: #f5f8fa; "
+        "border: 1px solid #52616b; border-radius: 5px; padding: 9px 14px; }"
+    )
+    toast.adjustSize()
+    toast.move(max(12, (parent.width() - toast.width()) // 2), 14)
+    toast.raise_()
+    toast.show()
+    QTimer.singleShot(2600, toast.deleteLater)
+
+
 class PlaceholderPage(QWidget):
     def __init__(self, title: str, description: str, parent=None) -> None:
         super().__init__(parent)
@@ -120,6 +139,475 @@ class PlaceholderPage(QWidget):
         layout.addStretch(1)
 
 
+class _TickCheckBox(QCheckBox):
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QStyleOptionButton()
+        option.initFrom(self)
+        rect = self.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxIndicator, option, self
+        ).adjusted(1, 1, -1, -1)
+        tick = QPainterPath()
+        tick.moveTo(rect.left() + 3, rect.center().y())
+        tick.lineTo(rect.left() + 6, rect.center().y() + 3)
+        tick.lineTo(rect.right() - 3, rect.center().y() - 3)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(
+            QColor("#ffffff"), 1.8,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        ))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(tick)
+        painter.end()
+
+
+class CommentCollectionPage(QWidget):
+    start_requested = Signal(int)
+    stop_requested = Signal()
+    refresh_requested = Signal()
+    push_all_requested = Signal()
+    push_new_requested = Signal()
+    queue_remove_requested = Signal(object)
+    comments_delete_requested = Signal(object)
+    video_selected = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._busy = False
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 12, 18, 14)
+        root.setSpacing(8)
+        heading = QLabel("评论采集")
+        heading.setObjectName("pageTitle")
+        root.addWidget(heading)
+        self.result_table = QTableWidget(0, 15)
+        self.result_table.setHorizontalHeaderLabels(
+            ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号",
+             "微信号", "视频ID", "父回复ID", "根评论ID", "子评论ID", "子评论数",
+             "评论用户UID", "性别"]
+        )
+        self.result_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.result_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.result_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.result_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.result_table.customContextMenuRequested.connect(self._show_comment_context_menu)
+        self.result_table.setAlternatingRowColors(True)
+        self.result_table.verticalHeader().hide()
+        self.result_table.horizontalHeader().setStretchLastSection(True)
+        self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for column, width in {
+            0: 76, 1: 132, 3: 150, 4: 105, 5: 190, 6: 130, 7: 130,
+            8: 150, 9: 135, 10: 135, 11: 135, 12: 76, 13: 145, 14: 62,
+        }.items():
+            self.result_table.setColumnWidth(column, width)
+        self.result_table.verticalHeader().setDefaultSectionSize(28)
+        self.result_table.horizontalHeaderItem(6).setToolTip(
+            "本次采集启用手机号提取后填写"
+        )
+        self.result_table.horizontalHeaderItem(7).setToolTip(
+            "本次采集启用微信号提取后填写"
+        )
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        queue_panel = QFrame()
+        queue_panel.setObjectName("panel")
+        queue_layout = QVBoxLayout(queue_panel)
+        queue_layout.setContentsMargins(9, 8, 9, 8)
+        queue_title_row = QHBoxLayout()
+        self.queue_title = QLabel("视频ID列表  |  0")
+        self.queue_title.setObjectName("queueTitle")
+        queue_title_row.addWidget(self.queue_title)
+        queue_title_row.addStretch(1)
+        queue_layout.addLayout(queue_title_row)
+        self.queue_table = QTableWidget(0, 4)
+        self.queue_table.setHorizontalHeaderLabels(["序号", "视频ID", "状态", "评论数"])
+        self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_table.verticalHeader().hide()
+        self.queue_table.horizontalHeader().setStretchLastSection(True)
+        self.queue_table.setColumnWidth(0, 42)
+        self.queue_table.setColumnWidth(1, 148)
+        self.queue_table.setColumnWidth(2, 60)
+        queue_layout.addWidget(self.queue_table)
+        controls_panel = QFrame()
+        controls_panel.setObjectName("embeddedPanel")
+        controls_layout = QHBoxLayout(controls_panel)
+        controls_layout.setContentsMargins(8, 4, 8, 4)
+        controls_layout.setSpacing(8)
+        controls_title = QLabel("采集参数")
+        controls_title.setObjectName("compactSectionTitle")
+        controls_layout.addWidget(controls_title)
+        limit_row = QHBoxLayout()
+        limit_row.setSpacing(7)
+        limit_row.addWidget(QLabel("评论上限"))
+        self.limit_input = QLineEdit("300")
+        self.limit_input.setFixedWidth(64)
+        limit_row.addWidget(self.limit_input)
+        self.replies_option = _TickCheckBox("采集二级评论")
+        self.replies_option.setChecked(True)
+        self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
+        self.contact_option = _TickCheckBox("提取联系方式")
+        self.contact_option.setToolTip(
+            "直接从评论接口返回的昵称和简介识别大陆 11 位手机号及带出行标记的微信号候选"
+        )
+        limit_row.addWidget(self.replies_option)
+        limit_row.addWidget(self.contact_option)
+        controls_layout.addLayout(limit_row)
+        self.configure_filter_button = QPushButton("配置筛选")
+        self.configure_filter_button.setObjectName("secondaryButton")
+        self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
+        controls_layout.addWidget(self.configure_filter_button)
+        controls_layout.addStretch(1)
+        self.operation_status = QLabel("等待推送视频")
+        self.operation_status.setObjectName("mutedLabel")
+        self.operation_status.setWordWrap(True)
+        self.operation_status.hide()
+        action_row = QHBoxLayout()
+        self.start_button = QPushButton("开始运行")
+        self.start_button.setObjectName("primaryButton")
+        self.stop_button = QPushButton("停止")
+        self.stop_button.setVisible(False)
+        self.refresh_button = QPushButton("刷新")
+        action_row.addWidget(self.start_button)
+        action_row.addWidget(self.stop_button)
+        action_row.addWidget(self.refresh_button)
+        controls_layout.addLayout(action_row)
+
+        self.filter_dialog = QDialog(self)
+        self.filter_dialog.setObjectName("filterDialog")
+        self.filter_dialog.setWindowTitle("结果与推送筛选")
+        self.filter_dialog.setModal(True)
+        self.filter_dialog.setMinimumWidth(660)
+        filter_dialog_layout = QVBoxLayout(self.filter_dialog)
+        filter_dialog_layout.setContentsMargins(16, 14, 16, 14)
+        filter_dialog_layout.setSpacing(10)
+        filter_heading = QLabel("结果与推送筛选")
+        filter_heading.setObjectName("dialogTitle")
+        filter_dialog_layout.addWidget(filter_heading)
+        self.filter_panel = QFrame()
+        self.filter_panel.setObjectName("embeddedPanel")
+        filter_layout = QVBoxLayout(self.filter_panel)
+        filter_layout.setContentsMargins(10, 8, 10, 8)
+        filter_title = QLabel("结果与推送筛选")
+        filter_title.setObjectName("panelTitle")
+        filter_layout.addWidget(filter_title)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(5)
+        self.time_filter = QComboBox()
+        self.time_filter.addItem("不限时间", "all")
+        self.time_filter.addItem("24小时", "day")
+        self.time_filter.addItem("7天", "week")
+        self.gender_filter = QComboBox()
+        self.gender_filter.addItems(["不限", "男", "女", "未知"])
+        self.start_date_filter = QLineEdit()
+        self.start_date_filter.setPlaceholderText("YYYY-MM-DD")
+        self.end_date_filter = QLineEdit()
+        self.end_date_filter.setPlaceholderText("YYYY-MM-DD")
+        self.ip_filter = QLineEdit()
+        self.ip_filter.setPlaceholderText("IP属地包含")
+        self.exclude_ip_filter = QLineEdit()
+        self.exclude_ip_filter.setPlaceholderText("排除IP")
+        self.contains_filter = QLineEdit()
+        self.contains_filter.setPlaceholderText("评论包含")
+        self.excludes_filter = QLineEdit()
+        self.excludes_filter.setPlaceholderText("评论不含")
+        filter_fields = [
+            ("时间", self.time_filter), ("性别", self.gender_filter),
+            ("日期起", self.start_date_filter), ("日期止", self.end_date_filter),
+            ("IP属地", self.ip_filter), ("排除IP", self.exclude_ip_filter),
+            ("包含", self.contains_filter), ("排除", self.excludes_filter),
+        ]
+        for index, (label, widget) in enumerate(filter_fields):
+            row = index // 4
+            column = (index % 4) * 2
+            grid.addWidget(QLabel(label), row, column)
+            grid.addWidget(widget, row, column + 1)
+            grid.setColumnStretch(column + 1, 1)
+        filter_layout.addLayout(grid)
+        filter_actions = QHBoxLayout()
+        self.apply_filter_button = QPushButton("应用筛选")
+        self.reset_filter_button = QPushButton("重置")
+        filter_actions.addStretch(1)
+        filter_actions.addWidget(self.apply_filter_button)
+        filter_actions.addWidget(self.reset_filter_button)
+        self.close_filter_button = QPushButton("完成")
+        filter_actions.addWidget(self.close_filter_button)
+        filter_layout.addLayout(filter_actions)
+        filter_dialog_layout.addWidget(self.filter_panel)
+        # Keep the filter frame explicitly shown for existing integrations;
+        # the dialog itself remains closed until the user presses the button.
+        self.filter_panel.show()
+        top_card = QFrame()
+        top_card.setObjectName("commentControlsCard")
+        top_card_layout = QHBoxLayout(top_card)
+        top_card_layout.setContentsMargins(8, 6, 8, 6)
+        top_card_layout.setSpacing(6)
+        top_card_layout.addWidget(controls_panel)
+        root.addWidget(top_card, 0)
+
+        root.addWidget(self.result_table, 1)
+
+        self.log_panel = CollectionLogPanel(self, draggable=False)
+        self.log_panel.show()
+        bottom.addWidget(queue_panel, 2)
+        bottom.addWidget(self.log_panel, 3)
+        root.addLayout(bottom, 0)
+
+        self._database = None
+        self._comment_rows: List[Dict[str, object]] = []
+        self._queue_rows: List[Dict[str, object]] = []
+        self.start_button.clicked.connect(self._request_start)
+        self.stop_button.clicked.connect(self.stop_requested)
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.configure_filter_button.clicked.connect(
+            lambda _checked=False: self.filter_dialog.exec()
+        )
+        self.queue_table.currentCellChanged.connect(self._queue_selection_changed)
+        self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
+        self.apply_filter_button.clicked.connect(self.apply_filters)
+        self.reset_filter_button.clicked.connect(self.reset_filters)
+        self.close_filter_button.clicked.connect(self.filter_dialog.accept)
+        self.time_filter.currentIndexChanged.connect(self.apply_filters)
+        self.gender_filter.currentIndexChanged.connect(self.apply_filters)
+        for widget in (
+            self.start_date_filter, self.end_date_filter, self.ip_filter,
+            self.exclude_ip_filter, self.contains_filter, self.excludes_filter,
+        ):
+            widget.textChanged.connect(self.apply_filters)
+
+    def _request_start(self) -> None:
+        try:
+            limit = int(self.limit_input.text().strip())
+        except ValueError:
+            self.operation_status.setText("采集上限必须是正整数")
+            return
+        if limit < 1:
+            self.operation_status.setText("采集上限必须是正整数")
+            return
+        if not self._queue_rows:
+            self.operation_status.setText("请先从视频结果推送视频到评论采集")
+            return
+        self.start_requested.emit(limit)
+
+    def set_queue(self, rows: List[Dict[str, object]]) -> None:
+        selected = self.current_video_id()
+        self._queue_rows = rows
+        self.queue_title.setText("视频ID列表  |  {}".format(len(rows)))
+        self.queue_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            aweme_id = str(row.get("aweme_id") or "")
+            status = str(row.get("status") or "pending")
+            labels = {"pending": "待采集", "collecting": "采集中", "completed": "已完成",
+                      "failed": "失败", "paused": "暂停"}
+            for column, value in enumerate([
+                str(row_index + 1), aweme_id, labels.get(status, status),
+                str(row.get("comment_count") or 0),
+            ]):
+                item = QTableWidgetItem(value)
+                if column == 2:
+                    item.setToolTip(str(row.get("error_message") or labels.get(status, status)))
+                if column == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, aweme_id)
+                self.queue_table.setItem(row_index, column, item)
+        target_row = next(
+            (index for index, row in enumerate(rows) if row.get("aweme_id") == selected),
+            0 if rows else -1,
+        )
+        if target_row >= 0:
+            self.queue_table.selectRow(target_row)
+        else:
+            self.result_table.setRowCount(0)
+
+    def refresh_comments(self) -> None:
+        self.set_comments(self._database.list_comments() if self._database else [])
+
+    def current_video_id(self) -> str:
+        row = self.queue_table.currentRow()
+        if row < 0:
+            return ""
+        item = self.queue_table.item(row, 1)
+        return str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+
+    def select_video(self, aweme_id: str) -> None:
+        for row in range(self.queue_table.rowCount()):
+            item = self.queue_table.item(row, 1)
+            if item and item.data(Qt.ItemDataRole.UserRole) == aweme_id:
+                self.queue_table.selectRow(row)
+                self.queue_table.setCurrentCell(row, 1)
+                self.refresh_comments()
+                return
+
+    def _queue_selection_changed(self, row: int, _column: int, *_args) -> None:
+        aweme_id = self.current_video_id()
+        if aweme_id:
+            self.video_selected.emit(aweme_id)
+        self.refresh_comments()
+
+    def _request_remove_queue(self) -> None:
+        rows = self.queue_table.selectionModel().selectedRows()
+        ids = [str(self.queue_table.item(row.row(), 1).text()) for row in rows]
+        if ids:
+            self.queue_remove_requested.emit(ids)
+
+    def _show_queue_context_menu(self, position) -> None:
+        clicked = self.queue_table.indexAt(position)
+        if clicked.isValid() and not self.queue_table.selectionModel().isRowSelected(
+            clicked.row(), self.queue_table.rootIndex()
+        ):
+            self.queue_table.selectRow(clicked.row())
+        menu = QMenu(self)
+        select_all = menu.addAction("全选")
+        delete_selected = menu.addAction("删除选中")
+        delete_selected.setEnabled(bool(self.queue_table.selectionModel().selectedRows()))
+        delete_all = menu.addAction("全部删除")
+        delete_all.setEnabled(self.queue_table.rowCount() > 0)
+        action = menu.exec(self.queue_table.viewport().mapToGlobal(position))
+        if action is select_all:
+            self.queue_table.selectAll()
+        elif action is delete_selected:
+            self._request_remove_queue()
+        elif action is delete_all:
+            self.queue_remove_requested.emit([
+                str(row.get("aweme_id") or "") for row in self._queue_rows
+            ])
+
+    def _show_comment_context_menu(self, position) -> None:
+        clicked = self.result_table.indexAt(position)
+        if clicked.isValid() and not self.result_table.selectionModel().isRowSelected(
+            clicked.row(), self.result_table.rootIndex()
+        ):
+            self.result_table.selectRow(clicked.row())
+        menu = QMenu(self)
+        select_all = menu.addAction("全选")
+        delete_selected = menu.addAction("删除选中")
+        delete_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
+        delete_all = menu.addAction("删除全部")
+        delete_all.setEnabled(self.result_table.rowCount() > 0)
+        action = menu.exec(self.result_table.viewport().mapToGlobal(position))
+        if action is select_all:
+            self.result_table.selectAll()
+        elif action is delete_selected:
+            selected = []
+            for index in self.result_table.selectionModel().selectedRows():
+                row = self.result_table.item(index.row(), 8)
+                comment = self.result_table.item(index.row(), 2)
+                if row and comment:
+                    selected.append((str(row.data(Qt.ItemDataRole.UserRole) or row.text()),
+                                     str(comment.data(Qt.ItemDataRole.UserRole) or "")))
+            self.comments_delete_requested.emit(selected)
+        elif action is delete_all:
+            self.comments_delete_requested.emit("all")
+
+    def set_comments(self, rows: List[Dict[str, object]]) -> None:
+        self._comment_rows = rows
+        self.apply_filters()
+
+    def apply_filters(self) -> None:
+        rows = list(self._comment_rows)
+        sequence_by_key = {
+            (str(row.get("aweme_id") or ""), str(row.get("comment_id") or "")): index
+            for index, row in enumerate(self._comment_rows, start=1)
+        }
+        now = datetime.now().timestamp()
+        time_filter = str(self.time_filter.currentData() or "all")
+        if time_filter == "day":
+            rows = [row for row in rows if int(row.get("create_time") or 0) >= now - 86400]
+        elif time_filter == "week":
+            rows = [row for row in rows if int(row.get("create_time") or 0) >= now - 604800]
+        gender = self.gender_filter.currentText()
+        if gender != "不限":
+            rows = [row for row in rows if str(row.get("gender") or "未知") == gender]
+        start_date = self.start_date_filter.text().strip()
+        end_date = self.end_date_filter.text().strip()
+        if start_date:
+            rows = [row for row in rows if datetime.fromtimestamp(int(row.get("create_time") or 0)).strftime("%Y-%m-%d") >= start_date]
+        if end_date:
+            rows = [row for row in rows if datetime.fromtimestamp(int(row.get("create_time") or 0)).strftime("%Y-%m-%d") <= end_date]
+        ip_text = self.ip_filter.text().strip().casefold()
+        excluded_ip = self.exclude_ip_filter.text().strip().casefold()
+        contains = self.contains_filter.text().strip().casefold()
+        excludes = self.excludes_filter.text().strip().casefold()
+        if ip_text:
+            rows = [row for row in rows if ip_text in str(row.get("ip_label") or "").casefold()]
+        if excluded_ip:
+            rows = [row for row in rows if excluded_ip not in str(row.get("ip_label") or "").casefold()]
+        if contains:
+            rows = [row for row in rows if contains in str(row.get("content") or "").casefold()]
+        if excludes:
+            rows = [row for row in rows if excludes not in str(row.get("content") or "").casefold()]
+        self.result_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            timestamp = row.get("create_time") or 0
+            try:
+                created_label = datetime.fromtimestamp(int(timestamp)).strftime("%Y-%m-%d %H:%M")
+            except (TypeError, ValueError, OSError):
+                created_label = ""
+            values = (
+                str(sequence_by_key.get((
+                    str(row.get("aweme_id") or ""),
+                    str(row.get("comment_id") or ""),
+                ), row_index + 1)), created_label, str(row.get("content") or ""),
+                str(row.get("nickname") or ""),
+                str(row.get("ip_label") or ""), str(row.get("profile_signature") or ""),
+                str(row.get("phone_contact") or ""), str(row.get("wechat_contact") or ""),
+                str(row.get("aweme_id") or ""),
+                str(row.get("parent_comment_id") or ""), str(row.get("root_comment_id") or ""),
+                str(row.get("reply_id") or row.get("comment_id") or ""),
+                str(row.get("reply_count") or 0), str(row.get("uid") or ""),
+                str(row.get("gender") or "未知"),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if column == 8:
+                    item.setData(Qt.ItemDataRole.UserRole, str(row.get("aweme_id") or ""))
+                if column == 2:
+                    item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
+                self.result_table.setItem(row_index, column, item)
+
+    def reset_filters(self) -> None:
+        self.time_filter.setCurrentIndex(0)
+        self.gender_filter.setCurrentIndex(0)
+        for widget in (self.start_date_filter, self.end_date_filter, self.ip_filter,
+                       self.exclude_ip_filter, self.contains_filter, self.excludes_filter):
+            widget.clear()
+        self.apply_filters()
+
+    def set_database(self, database: Database) -> None:
+        self._database = database
+
+    def set_busy(self, busy: bool, message: str = "") -> None:
+        self._busy = busy
+        self.start_button.setVisible(not busy)
+        self.stop_button.setVisible(busy)
+        self.refresh_button.setEnabled(not busy)
+        if message:
+            self.operation_status.setText(message)
+
+    def begin_collection_logs(self, message: str = "评论采集已启动") -> None:
+        self.log_panel.clear()
+        self.log_panel.append(message)
+        self.log_panel.show()
+        self.log_panel.raise_()
+
+    def append_collection_log(self, message: str) -> None:
+        self.log_panel.append(message)
+        if not self.log_panel.isVisible():
+            self.log_panel.show()
+        self.log_panel.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+
+
 class OverviewPage(QWidget):
     open_accounts = Signal()
 
@@ -129,9 +617,9 @@ class OverviewPage(QWidget):
         root.setContentsMargins(24, 22, 24, 24)
         root.setSpacing(16)
 
-        heading = QLabel("第一阶段运行状态")
+        heading = QLabel("采集流程运行状态")
         heading.setObjectName("pageTitle")
-        subheading = QLabel("先完成 Edge 登录和会话闭环，再接入视频采集。")
+        subheading = QLabel("账号会话、关键词视频和公开评论分开运行。")
         subheading.setObjectName("pageSubtitle")
         root.addWidget(heading)
         root.addWidget(subheading)
@@ -160,7 +648,7 @@ class OverviewPage(QWidget):
         panel_layout.addWidget(panel_title)
         details = QLabel(
             "已实现：账号数据库、DPAPI 加密、Microsoft Edge 登录、会话校验和关键词视频采集。\n\n"
-            "尚未实现：评论采集、用户筛选和私信任务。"
+            "评论采集现已可从累计视频中单独启动；用户筛选和私信任务仍未实现。"
         )
         details.setWordWrap(True)
         details.setObjectName("mutedLabel")
@@ -428,12 +916,13 @@ VIDEO_TASK_STATUS_LABELS = {
 
 
 class CollectionLogPanel(QFrame):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, draggable: bool = True) -> None:
         super().__init__(parent)
         self.setObjectName("collectionLogPanel")
-        self.setFixedSize(340, 300)
+        self.setMinimumWidth(360)
+        self.setFixedHeight(220)
+        self._draggable = draggable
         self._count = 0
-        self._collapsed = False
         self._drag_offset = None
 
         layout = QVBoxLayout(self)
@@ -451,9 +940,7 @@ class CollectionLogPanel(QFrame):
         self.auto_scroll = QCheckBox("自动滚动")
         self.auto_scroll.setChecked(True)
         self.clear_button = QPushButton("清空")
-        self.toggle_button = QPushButton("收起")
-        self.close_button = QPushButton("关闭")
-        for button in (self.clear_button, self.toggle_button, self.close_button):
+        for button in (self.clear_button,):
             button.setObjectName("collectionLogButton")
             button.setFixedHeight(24)
         header.addWidget(self.title_label)
@@ -461,8 +948,6 @@ class CollectionLogPanel(QFrame):
         header.addStretch(1)
         header.addWidget(self.auto_scroll)
         header.addWidget(self.clear_button)
-        header.addWidget(self.toggle_button)
-        header.addWidget(self.close_button)
         layout.addWidget(self.header)
         self.header.installEventFilter(self)
         self.title_label.installEventFilter(self)
@@ -479,7 +964,12 @@ class CollectionLogPanel(QFrame):
         self.output.viewport().installEventFilter(self)
         self.installEventFilter(self)
         self.clear_button.clicked.connect(self.clear)
-        self.toggle_button.clicked.connect(self.toggle_collapsed)
+        # Kept as hidden compatibility controls for older integrations.  The
+        # visible log header intentionally has no collapse or close actions.
+        self.toggle_button = QPushButton("收起", self)
+        self.toggle_button.hide()
+        self.close_button = QPushButton("关闭", self)
+        self.close_button.hide()
         self.close_button.clicked.connect(self.hide)
         self.hide()
 
@@ -487,13 +977,13 @@ class CollectionLogPanel(QFrame):
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         lowered = message.lower()
         if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
-            color, level = "#ff8d91", "异常"
+            color, level = "#ff5f66", "异常"
         elif any(word in message for word in ("验证", "等待")):
-            color, level = "#f3c77b", "等待"
+            color, level = "#ff5f66", "警告"
         elif any(word in message for word in ("新增", "完成", "成功", "已收到")):
-            color, level = "#88d6b0", "进度"
+            color, level = "#63d391", "进度"
         else:
-            color, level = "#c4d0d9", "信息"
+            color, level = "#63d391", "信息"
         formatted = escape(message)
         formatted = re.sub(
             r"新增\s*\d+",
@@ -510,9 +1000,9 @@ class CollectionLogPanel(QFrame):
             formatted,
         )
         self.output.append(
-            '<span style="color:#81909b">{}</span> '
+            '<span style="color:#718792">{}</span> '
             '<span style="color:{}">{}</span> '
-            '<span style="color:#d2dce3">{}</span>'.format(
+            '<span style="color:#63d391">{}</span>'.format(
                 timestamp, color, level, formatted
             )
         )
@@ -528,14 +1018,8 @@ class CollectionLogPanel(QFrame):
         self._count = 0
         self.count_label.setText("0")
 
-    def toggle_collapsed(self) -> None:
-        self._collapsed = not self._collapsed
-        self.output.setVisible(not self._collapsed)
-        self.setFixedHeight(48 if self._collapsed else 300)
-        self.toggle_button.setText("展开" if self._collapsed else "收起")
-
     def eventFilter(self, watched, event) -> bool:
-        if watched in (
+        if self._draggable and watched in (
             self, self.header, self.title_label, self.count_label,
             self.output, self.output.viewport(),
         ):
@@ -571,6 +1055,8 @@ class VideoCollectionPage(QWidget):
     delete_requested = Signal(object)
     select_all_requested = Signal()
     result_delete_requested = Signal(object)
+    push_all_requested = Signal()
+    push_new_requested = Signal()
     resume_requested = Signal(str)
 
     def __init__(self, parent=None) -> None:
@@ -778,6 +1264,9 @@ class VideoCollectionPage(QWidget):
         self.log_panel.append(message)
         self.log_panel.show()
         self.log_panel.raise_()
+
+    def show_toast(self, message: str) -> None:
+        show_floating_toast(self, message)
 
     def append_collection_log(self, message: str) -> None:
         self.log_panel.append(message)
@@ -1040,6 +1529,10 @@ class VideoCollectionPage(QWidget):
         selected_rows = self.result_table.selectionModel().selectedRows()
         menu = QMenu(self.result_table)
         select_all_action = menu.addAction("全选全部结果")
+        menu.addSeparator()
+        push_all_action = menu.addAction("推送全部到评论采集")
+        push_new_action = menu.addAction("推送新视频到评论采集")
+        menu.addSeparator()
         delete_selected_action = menu.addAction("删除选中结果")
         delete_all_action = menu.addAction("删除全部结果")
         select_all_action.setEnabled(self.result_table.rowCount() > 0)
@@ -1048,6 +1541,10 @@ class VideoCollectionPage(QWidget):
         chosen = menu.exec(self.result_table.viewport().mapToGlobal(position))
         if chosen == select_all_action:
             self.result_table.selectAll()
+        elif chosen == push_all_action:
+            self.push_all_requested.emit()
+        elif chosen == push_new_action:
+            self.push_new_requested.emit()
         elif chosen == delete_selected_action:
             aweme_ids = []
             for index in self.result_table.selectionModel().selectedRows():
@@ -1101,6 +1598,7 @@ class VideoCollectionPage(QWidget):
 
 class MainWindow(QMainWindow):
     video_record_saved = Signal(str)
+    comment_batch_saved = Signal(str)
 
     def __init__(
         self,
@@ -1144,16 +1642,18 @@ class MainWindow(QMainWindow):
         self.overview_page = OverviewPage()
         self.accounts_page = AccountsPage(edge_path=edge_path)
         self.video_page = VideoCollectionPage()
+        self.comment_page = CommentCollectionPage()
+        self.comment_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
             ("视频采集", self.video_page),
-            ("评论采集", PlaceholderPage("评论采集", "视频采集完成后独立实现。")),
+            ("评论采集", self.comment_page),
             ("用户筛选", PlaceholderPage("用户筛选", "评论数据入库后独立实现。")),
             ("私信任务", PlaceholderPage("私信任务", "操作员选择目标后独立创建和启动。")),
             ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
             ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
-            ("系统设置", PlaceholderPage("系统设置", "后续阶段实现浏览器和采集参数。")),
+            ("系统设置", PlaceholderPage("系统设置", "代理池集中配置和账号自动分配待实现；自动租用需要代理供应商 API。")),
         ]
 
         self.nav_buttons: List[QPushButton] = []
@@ -1218,11 +1718,20 @@ class MainWindow(QMainWindow):
         self.video_page.resume_requested.connect(self.resume_video_task)
         self.video_page.tabs.currentChanged.connect(self._video_tab_changed)
         self.video_record_saved.connect(self._video_record_saved)
+        self.comment_batch_saved.connect(self._comment_batch_saved)
+        self.comment_page.start_requested.connect(self.start_comment_collection)
+        self.comment_page.stop_requested.connect(self.stop_current_task)
+        self.comment_page.refresh_requested.connect(self.refresh_comment_page)
+        self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
+        self.comment_page.comments_delete_requested.connect(self.delete_comments)
+        self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
+        self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
 
         self.statusBar().showMessage("就绪")
         self._select_page(0)
         self.refresh_accounts()
         self.refresh_video_page()
+        self.refresh_comment_page()
 
     def _select_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -1231,6 +1740,8 @@ class MainWindow(QMainWindow):
             task_id = self.video_page.active_result_task_id()
             if task_id:
                 self.refresh_video_results(task_id)
+        elif self.stack.widget(index) is self.comment_page:
+            self.refresh_comment_page()
 
     def _video_tab_changed(self, index: int) -> None:
         if index != 1:
@@ -1265,8 +1776,226 @@ class MainWindow(QMainWindow):
         rows = self.database.list_video_results()
         self.video_page.set_results(rows)
 
+    def refresh_comment_page(self) -> None:
+        self.comment_page.set_queue(self.database.list_comment_queue())
+        self.comment_page.refresh_comments()
+
     def _video_record_saved(self, task_id: str) -> None:
         self.refresh_video_results()
+        self.refresh_comment_page()
+
+    def _comment_batch_saved(self, aweme_id: str) -> None:
+        self.comment_page.set_queue(self.database.list_comment_queue())
+        self.comment_page.refresh_comments()
+
+    def push_all_videos_to_comments(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        added, existing = self.database.enqueue_all_comment_videos()
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText(
+            "已推送 {} 条视频；{} 条已在队列中。".format(added, existing)
+        )
+        self.video_page.show_toast(
+            "已推送 {} 条视频，{} 条已在队列中".format(added, existing)
+        )
+
+    def push_new_videos_to_comments(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        added, _existing = self.database.enqueue_new_comment_videos()
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText(
+            "已按最近采集顺序推送 {} 条尚未入队的视频。".format(added)
+        )
+        self.video_page.show_toast("已推送 {} 条新视频到评论采集".format(added))
+
+    def remove_comment_queue(self, aweme_ids: object) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        selected = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
+        if not selected:
+            return
+        choice = QMessageBox.question(
+            self, "确认删除视频ID", "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        removed = self.database.remove_comment_queue_items(selected)
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText("已从队列移除 {} 条视频。".format(removed))
+
+    def delete_comments(self, keys: object) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        if keys == "all":
+            count = self.database.count_comments()
+            if not count:
+                return
+            choice = QMessageBox.question(
+                self, "确认删除评论", "将永久删除全部 {} 条评论数据，是否继续？".format(count),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+            deleted = self.database.delete_all_comments()
+        else:
+            selected = list(keys) if isinstance(keys, (list, tuple)) else []
+            if not selected:
+                return
+            choice = QMessageBox.question(
+                self, "确认删除评论", "将永久删除选中的 {} 条评论数据，是否继续？".format(len(selected)),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+            deleted = self.database.delete_comments(selected)
+        self.comment_page.refresh_comments()
+        self.comment_page.operation_status.setText("已删除 {} 条评论数据。".format(deleted))
+
+    def start_comment_collection(self, max_count: int) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        account = next(
+            (item for item in self.database.list_accounts()
+             if item.session_status == SessionStatus.VALID.value),
+            None,
+        )
+        if not account:
+            self._show_warning("没有有效账号", "请先在账号管理中登录并校验会话。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+
+        video_ids = self.database.list_pending_comment_video_ids()
+        if not video_ids:
+            self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
+            return
+        extract_phone = self.comment_page.contact_option.isChecked()
+        extract_wechat = self.comment_page.contact_option.isChecked()
+        include_replies = self.comment_page.replies_option.isChecked()
+
+        def task(stop, progress):
+            total_inserted = total_duplicates = 0
+            failed_videos = 0
+            last_state = None
+            final_status = "success"
+            messages = []
+            for index, aweme_id in enumerate(video_ids, start=1):
+                if stop.is_set():
+                    final_status = "canceled"
+                    break
+                self.database.update_comment_queue_status(aweme_id, "collecting")
+                self.comment_batch_saved.emit(aweme_id)
+                progress("正在处理第 {}/{} 个视频：{}".format(index, len(video_ids), aweme_id))
+
+                def save_incrementally(batch):
+                    counts = self.database.save_comment_batch(batch)
+                    if counts[0]:
+                        self.comment_batch_saved.emit(aweme_id)
+                    phones = sum(bool(item.phone_contact) for item in batch)
+                    wechats = sum(bool(item.wechat_contact) for item in batch)
+                    signatures = sum(bool(item.profile_signature) for item in batch)
+                    progress(
+                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}，识别手机号 {}，微信号 {}。".format(
+                            aweme_id, counts[0], counts[1], signatures, phones, wechats
+                        )
+                    )
+                    return counts
+
+                try:
+                    result = self.browser_service.collect_video_comments(
+                        storage_state=last_state or storage_state,
+                        aweme_id=aweme_id,
+                        max_count=max_count,
+                        stop_event=stop,
+                        progress=progress,
+                        on_batch=save_incrementally,
+                        # Dija's flow enriches missing public profiles inside
+                        # the same comment task.  Keep it automatic and use
+                        # the local SecUID cache before requesting the profile
+                        # endpoint, so the user never needs a second action.
+                        on_user_detail=self.database.enrich_comments_by_sec_uid,
+                        get_cached_user_detail=self.database.get_cached_comment_profile,
+                        fetch_user_detail=True,
+                        extract_phone=extract_phone,
+                        extract_wechat=extract_wechat,
+                        include_replies=include_replies,
+                    )
+                except Exception as error:
+                    result = CommentCollectionResult(
+                        "failed", str(error).splitlines()[0][:400]
+                    )
+                last_state = result.storage_state or last_state
+                total_inserted += result.collected_count
+                total_duplicates += result.duplicate_count
+                status = {
+                    "success": "completed", "needs_human": "paused",
+                    "canceled": "paused", "failed": "failed",
+                }.get(result.status, "failed")
+                self.database.update_comment_queue_status(
+                    aweme_id, status, result.message if status == "failed" else ""
+                )
+                messages.append("{}：{}".format(aweme_id, result.message))
+                progress("视频 {}：{}".format(aweme_id, result.message))
+                if result.status == "failed":
+                    failed_videos += 1
+                    progress("当前视频失败，继续处理队列中的下一个视频。")
+                    continue
+                if result.status != "success":
+                    final_status = result.status
+                    break
+            if failed_videos:
+                final_status = "failed"
+            return CommentCollectionResult(
+                final_status,
+                "队列处理结束：新增 {} 条，重复 {} 条，失败视频 {} 个。{}".format(
+                    total_inserted, total_duplicates, failed_videos,
+                    " ".join(messages[-3:])
+                ),
+                total_inserted,
+                total_duplicates,
+                last_state,
+            )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, CommentCollectionResult):
+                raise TypeError("Unexpected comment collection result")
+            if value.storage_state:
+                status = (
+                    SessionStatus.NEEDS_HUMAN
+                    if value.status == "needs_human"
+                    else SessionStatus.VALID
+                )
+                self.database.update_session(
+                    account.id,
+                    self.credentials.encrypt_json(value.storage_state),
+                    status,
+                )
+            self.refresh_accounts()
+            self.refresh_comment_page()
+            self.comment_page.operation_status.setText(value.message)
+            self.comment_page.append_collection_log(value.message)
+            self.statusBar().showMessage(value.message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "正在读取所选视频的公开评论...",
+            surface=self.comment_page,
+        )
 
     def delete_video_results(self, request: object) -> None:
         if not isinstance(request, dict):
@@ -1787,16 +2516,17 @@ class MainWindow(QMainWindow):
         self.worker.cancelled.connect(self._on_cancelled)
         self.worker.finished.connect(self._on_worker_finished)
         self._active_surface.set_busy(True, initial_message)
-        if self._active_surface is self.video_page:
-            self.video_page.begin_collection_logs(initial_message)
+        if self._active_surface in (self.video_page, self.comment_page):
+            self._active_surface.begin_collection_logs(initial_message)
         self.statusBar().showMessage(initial_message)
         self.worker.start()
 
     def _on_progress(self, message: str) -> None:
         if self._active_surface:
-            if self._active_surface is self.video_page:
-                self.video_page.set_operation_message(message)
-                self.video_page.append_collection_log(message)
+            if self._active_surface in (self.video_page, self.comment_page):
+                if self._active_surface is self.video_page:
+                    self.video_page.set_operation_message(message)
+                self._active_surface.append_collection_log(message)
             else:
                 self._active_surface.operation_status.setText(message)
                 self._active_surface.operation_status.setVisible(True)
@@ -1811,17 +2541,18 @@ class MainWindow(QMainWindow):
 
     def _on_failure(self, message: str) -> None:
         if self._active_surface:
-            if self._active_surface is self.video_page:
-                self.video_page.set_operation_message("操作失败")
-                self.video_page.append_collection_log("操作失败：{}".format(message))
+            if self._active_surface in (self.video_page, self.comment_page):
+                if self._active_surface is self.video_page:
+                    self.video_page.set_operation_message("操作失败")
+                self._active_surface.append_collection_log("操作失败：{}".format(message))
             else:
                 self._active_surface.operation_status.setText("操作失败")
                 self._active_surface.operation_status.setVisible(True)
         self._show_warning("浏览器操作失败", message)
 
     def _on_cancelled(self, message: str) -> None:
-        if self._active_surface is self.video_page:
-            self.video_page.append_collection_log(message or "操作已停止")
+        if self._active_surface in (self.video_page, self.comment_page):
+            self._active_surface.append_collection_log(message or "操作已停止")
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _on_worker_finished(self) -> None:

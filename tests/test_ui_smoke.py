@@ -14,7 +14,8 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig, find_edge_executable
@@ -51,6 +52,57 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(window.stack.count(), 9)
             self.assertEqual(window.windowTitle(), "数据运营台")
             self.assertEqual(window.stack.widget(2), window.video_page)
+            self.assertEqual(window.stack.widget(3), window.comment_page)
+            comment_headers = [
+                window.comment_page.result_table.horizontalHeaderItem(index).text()
+                for index in range(window.comment_page.result_table.columnCount())
+            ]
+            self.assertEqual(
+                comment_headers[:7],
+                ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号"],
+            )
+            self.assertEqual(comment_headers[7], "微信号")
+            self.assertEqual(
+                window.comment_page.result_table.selectionMode(),
+                window.comment_page.result_table.SelectionMode.ExtendedSelection,
+            )
+            self.assertIn("视频ID", comment_headers)
+            self.assertIn("父回复ID", comment_headers)
+            self.assertIn("根评论ID", comment_headers)
+            self.assertIn("简介", comment_headers)
+            self.assertIn("手机号", comment_headers)
+            self.assertIn("微信号", comment_headers)
+            queue_headers = [
+                window.comment_page.queue_table.horizontalHeaderItem(index).text()
+                for index in range(window.comment_page.queue_table.columnCount())
+            ]
+            self.assertEqual(queue_headers, ["序号", "视频ID", "状态", "评论数"])
+            self.assertEqual(
+                window.comment_page.queue_table.contextMenuPolicy(),
+                Qt.ContextMenuPolicy.CustomContextMenu,
+            )
+            self.assertTrue(window.comment_page.contact_option.isEnabled())
+            self.assertFalse(window.comment_page.contact_option.isChecked())
+            self.assertTrue(window.comment_page.replies_option.isChecked())
+            self.assertFalse(window.comment_page.filter_panel.isHidden())
+            window.comment_page.set_comments([
+                {"aweme_id": "v-1", "comment_id": "c-1", "content": "匹配内容" * 50},
+                {"aweme_id": "v-2", "comment_id": "c-2", "content": "其他内容"},
+            ])
+            self.assertFalse(window.comment_page.filter_panel.isHidden())
+            window.comment_page.contains_filter.setText("匹配")
+            self.assertEqual(window.comment_page.result_table.rowCount(), 1)
+            self.assertEqual(window.comment_page.result_table.item(0, 0).text(), "1")
+            self.assertEqual(
+                window.comment_page.result_table.item(0, 2).toolTip(), "匹配内容" * 50
+            )
+            window.comment_page.contains_filter.clear()
+            self.assertEqual(window.comment_page.result_table.rowCount(), 2)
+            window.comment_page.contains_filter.setText("其他")
+            self.assertEqual(window.comment_page.result_table.item(0, 0).text(), "2")
+            window.comment_page.contains_filter.clear()
+            window.comment_page.set_comments([])
+            self.assertFalse(window.comment_page.filter_panel.isHidden())
             window.video_page.keyword_input.setPlainText("风景\n旅行")
             keywords, collection_config = window.video_page.collection_config()
             self.assertEqual(keywords, ["风景", "旅行"])
@@ -157,6 +209,20 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             self.assertEqual(window.video_page.result_count_label.text(), "累计 2 条")
             self.assertFalse(window.video_page.operation_status.isVisible())
+            window.push_all_videos_to_comments()
+            self.assertEqual(window.comment_page.queue_table.rowCount(), 2)
+            toast_labels = window.video_page.findChildren(QLabel, "collectionToast")
+            self.assertTrue(toast_labels)
+            self.assertIn("已推送 2 条视频", toast_labels[-1].text())
+            window.push_new_videos_to_comments()
+            self.assertEqual(window.comment_page.queue_table.rowCount(), 2)
+            window.comment_page.begin_collection_logs("评论队列已启动")
+            window.comment_page.append_collection_log("视频 v-1：评论批次新增 3，重复 1")
+            self.assertFalse(window.comment_page.log_panel.isHidden())
+            self.assertEqual(window.comment_page.log_panel.count_label.text(), "2")
+            self.assertIn("新增 3", window.comment_page.log_panel.output.toPlainText())
+            window.comment_page.log_panel.close_button.click()
+            self.assertTrue(window.comment_page.log_panel.isHidden())
             window.refresh_video_results("")
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             window.close()

@@ -8,7 +8,14 @@ import sqlite3
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
-from .models import AccountProfile, AccountRecord, SessionStatus, VideoRecord, VideoTaskRecord
+from .models import (
+    AccountProfile,
+    AccountRecord,
+    CommentRecord,
+    SessionStatus,
+    VideoRecord,
+    VideoTaskRecord,
+)
 
 
 def utc_now() -> str:
@@ -97,6 +104,7 @@ class Database:
                     create_time INTEGER NOT NULL DEFAULT 0,
                     nickname TEXT NOT NULL DEFAULT '',
                     uid TEXT NOT NULL DEFAULT '',
+                    profile_signature TEXT NOT NULL DEFAULT '',
                     sec_uid TEXT NOT NULL DEFAULT '',
                     unique_id TEXT NOT NULL DEFAULT '',
                     short_id TEXT NOT NULL DEFAULT '',
@@ -129,6 +137,39 @@ class Database:
                     PRIMARY KEY(aweme_id, keyword)
                 );
 
+                CREATE TABLE IF NOT EXISTS comments (
+                    aweme_id TEXT NOT NULL,
+                    comment_id TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    nickname TEXT NOT NULL DEFAULT '',
+                    uid TEXT NOT NULL DEFAULT '',
+                    sec_uid TEXT NOT NULL DEFAULT '',
+                    create_time INTEGER NOT NULL DEFAULT 0,
+                    digg_count INTEGER NOT NULL DEFAULT 0,
+                    reply_count INTEGER NOT NULL DEFAULT 0,
+                    parent_comment_id TEXT NOT NULL DEFAULT '',
+                    root_comment_id TEXT NOT NULL DEFAULT '',
+                    reply_id TEXT NOT NULL DEFAULT '',
+                    gender TEXT NOT NULL DEFAULT '',
+                    ip_label TEXT NOT NULL DEFAULT '',
+                    phone_contact TEXT NOT NULL DEFAULT '',
+                    wechat_contact TEXT NOT NULL DEFAULT '',
+                    first_collected_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(aweme_id, comment_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_comments_video_time
+                    ON comments(aweme_id, create_time DESC);
+
+                CREATE TABLE IF NOT EXISTS comment_queue (
+                    aweme_id TEXT PRIMARY KEY REFERENCES videos(aweme_id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    queued_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    error_message TEXT NOT NULL DEFAULT ''
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_video_tasks_status_created
                     ON video_tasks(status, created_at);
                 CREATE INDEX IF NOT EXISTS idx_video_results_task
@@ -149,6 +190,8 @@ class Database:
             )
             self._ensure_account_columns(connection)
             self._ensure_video_columns(connection)
+            self._ensure_comment_columns(connection)
+            self._ensure_comments_are_independent(connection)
             connection.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
                 (utc_now(),),
@@ -163,6 +206,10 @@ class Database:
             )
             connection.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(4, ?)",
+                (utc_now(),),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(5, ?)",
                 (utc_now(),),
             )
             connection.execute(
@@ -248,6 +295,78 @@ class Database:
                 connection.execute(
                     "ALTER TABLE videos ADD COLUMN {} {}".format(name, declaration)
                 )
+
+    @staticmethod
+    def _ensure_comment_columns(connection: sqlite3.Connection) -> None:
+        existing = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(comments)").fetchall()
+        }
+        additions = {
+            "parent_comment_id": "TEXT NOT NULL DEFAULT ''",
+            "root_comment_id": "TEXT NOT NULL DEFAULT ''",
+            "reply_id": "TEXT NOT NULL DEFAULT ''",
+            "profile_signature": "TEXT NOT NULL DEFAULT ''",
+            "sec_uid": "TEXT NOT NULL DEFAULT ''",
+            "gender": "TEXT NOT NULL DEFAULT ''",
+            "ip_label": "TEXT NOT NULL DEFAULT ''",
+            "phone_contact": "TEXT NOT NULL DEFAULT ''",
+            "wechat_contact": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, declaration in additions.items():
+            if name not in existing:
+                connection.execute(
+                    "ALTER TABLE comments ADD COLUMN {} {}".format(name, declaration)
+                )
+
+    @staticmethod
+    def _ensure_comments_are_independent(connection: sqlite3.Connection) -> None:
+        foreign_keys = connection.execute("PRAGMA foreign_key_list(comments)").fetchall()
+        if not foreign_keys:
+            return
+        columns = [
+            "aweme_id", "comment_id", "content", "nickname", "uid", "sec_uid", "create_time",
+            "digg_count", "reply_count", "parent_comment_id", "root_comment_id",
+            "reply_id", "profile_signature", "gender", "ip_label", "phone_contact",
+            "wechat_contact", "first_collected_at", "updated_at",
+        ]
+        connection.execute("DROP TABLE IF EXISTS comments_independent")
+        connection.execute(
+            """CREATE TABLE comments_independent (
+                aweme_id TEXT NOT NULL,
+                comment_id TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                nickname TEXT NOT NULL DEFAULT '',
+                uid TEXT NOT NULL DEFAULT '',
+                sec_uid TEXT NOT NULL DEFAULT '',
+                create_time INTEGER NOT NULL DEFAULT 0,
+                digg_count INTEGER NOT NULL DEFAULT 0,
+                reply_count INTEGER NOT NULL DEFAULT 0,
+                parent_comment_id TEXT NOT NULL DEFAULT '',
+                root_comment_id TEXT NOT NULL DEFAULT '',
+                reply_id TEXT NOT NULL DEFAULT '',
+                profile_signature TEXT NOT NULL DEFAULT '',
+                gender TEXT NOT NULL DEFAULT '',
+                ip_label TEXT NOT NULL DEFAULT '',
+                phone_contact TEXT NOT NULL DEFAULT '',
+                wechat_contact TEXT NOT NULL DEFAULT '',
+                first_collected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(aweme_id, comment_id)
+            )"""
+        )
+        column_sql = ", ".join(columns)
+        connection.execute(
+            "INSERT INTO comments_independent ({}) SELECT {} FROM comments".format(
+                column_sql, column_sql
+            )
+        )
+        connection.execute("DROP TABLE comments")
+        connection.execute("ALTER TABLE comments_independent RENAME TO comments")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_comments_video_time "
+            "ON comments(aweme_id, create_time DESC)"
+        )
 
     def list_accounts(self) -> List[AccountRecord]:
         with self.connect() as connection:
@@ -872,6 +991,275 @@ class Database:
                     """,
                 ).fetchall()
         return [dict(row) for row in rows]
+
+    def enqueue_all_comment_videos(self) -> Tuple[int, int]:
+        with self.connect() as connection:
+            videos = connection.execute(
+                "SELECT aweme_id FROM videos ORDER BY first_collected_at DESC, rowid DESC"
+            ).fetchall()
+            return self._enqueue_comment_videos(connection, [str(row[0]) for row in videos])
+
+    def enqueue_new_comment_videos(self) -> Tuple[int, int]:
+        with self.connect() as connection:
+            videos = connection.execute(
+                """
+                SELECT v.aweme_id FROM videos v
+                LEFT JOIN comment_queue q ON q.aweme_id = v.aweme_id
+                WHERE q.aweme_id IS NULL
+                ORDER BY v.first_collected_at DESC, v.rowid DESC
+                """
+            ).fetchall()
+            return self._enqueue_comment_videos(connection, [str(row[0]) for row in videos])
+
+    @staticmethod
+    def _enqueue_comment_videos(
+        connection: sqlite3.Connection, aweme_ids: Sequence[str]
+    ) -> Tuple[int, int]:
+        now = utc_now()
+        inserted = duplicate = 0
+        for aweme_id in aweme_ids:
+            cursor = connection.execute(
+                """
+                INSERT INTO comment_queue(aweme_id, status, queued_at, updated_at)
+                VALUES (?, 'pending', ?, ?)
+                ON CONFLICT(aweme_id) DO UPDATE SET
+                    status = 'pending', queued_at = excluded.queued_at,
+                    updated_at = excluded.updated_at, error_message = ''
+                WHERE comment_queue.status = 'removed'
+                """,
+                (aweme_id, now, now),
+            )
+            if cursor.rowcount:
+                inserted += 1
+            else:
+                duplicate += 1
+        connection.commit()
+        return inserted, duplicate
+
+    def list_comment_queue(self):
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT q.aweme_id, q.status, q.queued_at, q.updated_at,
+                       q.error_message, v.description, v.nickname,
+                       COUNT(c.comment_id) AS comment_count
+                FROM comment_queue q
+                JOIN videos v ON v.aweme_id = q.aweme_id
+                LEFT JOIN comments c ON c.aweme_id = q.aweme_id
+                WHERE q.status != 'removed'
+                GROUP BY q.aweme_id
+                ORDER BY q.queued_at ASC, q.rowid ASC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_pending_comment_video_ids(self) -> List[str]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT aweme_id FROM comment_queue WHERE status IN ('pending','failed','paused') "
+                "ORDER BY queued_at ASC, rowid ASC"
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def update_comment_queue_status(
+        self, aweme_id: str, status: str, error_message: str = ""
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE comment_queue SET status = ?, error_message = ?, updated_at = ? "
+                "WHERE aweme_id = ?",
+                (status, error_message[:400], utc_now(), aweme_id),
+            )
+            connection.commit()
+
+    def remove_comment_queue_items(self, aweme_ids: Sequence[str]) -> int:
+        normalized = tuple(dict.fromkeys(str(item) for item in aweme_ids if item))
+        if not normalized:
+            return 0
+        deleted = 0
+        with self.connect() as connection:
+            for offset in range(0, len(normalized), 500):
+                batch = normalized[offset : offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                cursor = connection.execute(
+                    "UPDATE comment_queue SET status = 'removed', updated_at = ? "
+                    "WHERE aweme_id IN ({}) AND status != 'removed'".format(placeholders),
+                    (utc_now(), *batch),
+                )
+                deleted += max(0, int(cursor.rowcount))
+            connection.commit()
+        return deleted
+
+    def save_comment_batch(self, records: Sequence[CommentRecord]) -> Tuple[int, int]:
+        if not records:
+            return 0, 0
+        now = utc_now()
+        inserted = duplicate = 0
+        with self.connect() as connection:
+            for item in records:
+                cursor = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO comments(
+                        aweme_id, comment_id, content, nickname, uid, sec_uid, create_time,
+                        digg_count, reply_count, parent_comment_id, root_comment_id,
+                        reply_id, profile_signature, gender, ip_label, phone_contact,
+                        wechat_contact, first_collected_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.aweme_id,
+                        item.comment_id,
+                        item.content,
+                        item.nickname,
+                        item.uid,
+                        item.sec_uid,
+                        item.create_time,
+                        item.digg_count,
+                        item.reply_count,
+                        item.parent_comment_id,
+                        item.root_comment_id,
+                        item.reply_id,
+                        item.profile_signature,
+                        item.gender,
+                        item.ip_label,
+                        item.phone_contact,
+                        item.wechat_contact,
+                        now,
+                        now,
+                    ),
+                )
+                if cursor.rowcount:
+                    inserted += 1
+                else:
+                    duplicate += 1
+                    if (
+                        item.sec_uid or item.profile_signature
+                        or item.phone_contact or item.wechat_contact
+                    ):
+                        connection.execute(
+                            """
+                            UPDATE comments
+                            SET sec_uid = CASE
+                                    WHEN sec_uid = '' AND ? <> '' THEN ? ELSE sec_uid END,
+                                profile_signature = CASE
+                                    WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
+                                phone_contact = CASE
+                                    WHEN phone_contact = '' AND ? <> '' THEN ? ELSE phone_contact END,
+                                wechat_contact = CASE
+                                    WHEN wechat_contact = '' AND ? <> '' THEN ? ELSE wechat_contact END,
+                                updated_at = ?
+                            WHERE aweme_id = ? AND comment_id = ?
+                            """,
+                            (
+                                item.sec_uid, item.sec_uid,
+                                item.profile_signature, item.profile_signature,
+                                item.phone_contact, item.phone_contact,
+                                item.wechat_contact, item.wechat_contact,
+                                now, item.aweme_id, item.comment_id,
+                            ),
+                        )
+            connection.commit()
+        return inserted, duplicate
+
+    def enrich_comments_by_sec_uid(
+        self,
+        sec_uid: str,
+        nickname: str = "",
+        profile_signature: str = "",
+        phone_contact: str = "",
+        wechat_contact: str = "",
+    ) -> int:
+        sec_uid = str(sec_uid or "").strip()
+        if not sec_uid:
+            return 0
+        now = utc_now()
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """UPDATE comments SET
+                    nickname = CASE WHEN nickname = '' AND ? <> '' THEN ? ELSE nickname END,
+                    profile_signature = CASE WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
+                    phone_contact = CASE WHEN phone_contact = '' AND ? <> '' THEN ? ELSE phone_contact END,
+                    wechat_contact = CASE WHEN wechat_contact = '' AND ? <> '' THEN ? ELSE wechat_contact END,
+                    updated_at = ?
+                    WHERE sec_uid = ? AND (
+                        (nickname = '' AND ? <> '') OR
+                        (profile_signature = '' AND ? <> '') OR
+                        (phone_contact = '' AND ? <> '') OR
+                        (wechat_contact = '' AND ? <> '')
+                    )""",
+                (
+                    nickname, nickname, profile_signature, profile_signature,
+                    phone_contact, phone_contact, wechat_contact, wechat_contact,
+                    now, sec_uid, nickname, profile_signature, phone_contact,
+                    wechat_contact,
+                ),
+            )
+            connection.commit()
+            return max(0, int(cursor.rowcount))
+
+    def get_cached_comment_profile(self, sec_uid: str):
+        sec_uid = str(sec_uid or "").strip()
+        if not sec_uid:
+            return None
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT nickname, profile_signature, phone_contact, wechat_contact
+                   FROM comments WHERE sec_uid = ? AND profile_signature <> ''
+                   ORDER BY updated_at DESC LIMIT 1""",
+                (sec_uid,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_comments(self, aweme_id: Optional[str] = None):
+        with self.connect() as connection:
+            if aweme_id:
+                rows = connection.execute(
+                    "SELECT * FROM comments WHERE aweme_id = ? "
+                    "ORDER BY create_time DESC, rowid DESC",
+                    (aweme_id,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM comments ORDER BY first_collected_at ASC, rowid ASC"
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_comments(self, aweme_id: Optional[str] = None) -> int:
+        with self.connect() as connection:
+            if aweme_id:
+                row = connection.execute(
+                    "SELECT COUNT(*) FROM comments WHERE aweme_id = ?", (aweme_id,)
+                ).fetchone()
+            else:
+                row = connection.execute("SELECT COUNT(*) FROM comments").fetchone()
+        return int(row[0])
+
+    def delete_comments(self, keys: Sequence[Tuple[str, str]]) -> int:
+        normalized = tuple(dict.fromkeys(
+            (str(aweme_id), str(comment_id))
+            for aweme_id, comment_id in keys
+            if aweme_id and comment_id
+        ))
+        if not normalized:
+            return 0
+        deleted = 0
+        with self.connect() as connection:
+            for offset in range(0, len(normalized), 400):
+                batch = normalized[offset : offset + 400]
+                cursor = connection.executemany(
+                    "DELETE FROM comments WHERE aweme_id = ? AND comment_id = ?",
+                    batch,
+                )
+                deleted += max(0, int(cursor.rowcount))
+            connection.commit()
+        return deleted
+
+    def delete_all_comments(self) -> int:
+        with self.connect() as connection:
+            cursor = connection.execute("DELETE FROM comments")
+            deleted = max(0, int(cursor.rowcount))
+            connection.commit()
+        return deleted
 
     def previously_collected_keyword_counts(
         self, keywords: Sequence[str]

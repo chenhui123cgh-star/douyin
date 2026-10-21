@@ -92,6 +92,36 @@ class VideoRecord:
 
 
 @dataclass(frozen=True)
+class CommentRecord:
+    comment_id: str
+    aweme_id: str
+    content: str = ""
+    nickname: str = ""
+    uid: str = ""
+    sec_uid: str = ""
+    create_time: int = 0
+    digg_count: int = 0
+    reply_count: int = 0
+    parent_comment_id: str = ""
+    root_comment_id: str = ""
+    reply_id: str = ""
+    profile_signature: str = ""
+    gender: str = ""
+    ip_label: str = ""
+    phone_contact: str = ""
+    wechat_contact: str = ""
+
+
+@dataclass(frozen=True)
+class CommentCollectionResult:
+    status: str
+    message: str
+    collected_count: int = 0
+    duplicate_count: int = 0
+    storage_state: Optional[Dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
 class VideoTaskRecord:
     id: str
     account_id: Optional[str]

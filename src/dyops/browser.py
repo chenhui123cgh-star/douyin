@@ -7,8 +7,9 @@ import random
 import re
 import threading
 import time
+import unicodedata
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from playwright.sync_api import Browser, BrowserContext, Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
@@ -18,6 +19,8 @@ from .config import AppConfig
 from .models import (
     AccountProfile,
     CapturedSession,
+    CommentCollectionResult,
+    CommentRecord,
     SessionCheckResult,
     SessionStatus,
     VideoCollectionResult,
@@ -49,6 +52,7 @@ PROFILE_RESPONSE_MARKERS = (
 )
 
 DOUYIN_ORIGIN = "https://www.douyin.com"
+PROFILE_API_ORIGIN = "https://www-hj.douyin.com"
 SEC_UID_STORAGE_PREFIX = "SEARCH_AI_HISTORY_"
 SEC_UID_PATTERN = re.compile(r"^MS4wLjABAAAA[A-Za-z0-9_-]+$")
 SEARCH_RESPONSE_MARKERS = (
@@ -69,6 +73,8 @@ class BrowserTaskCancelled(RuntimeError):
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
+    if isinstance(value, (list, tuple)):
+        return "".join(_clean_text(item) for item in value if item is not None).strip()
     return str(value).strip()
 
 
@@ -302,6 +308,319 @@ def video_records_from_payload(payload: Any) -> List[VideoRecord]:
     return records
 
 
+def user_details_from_payload(payload: Any, target_sec_uid: str = "") -> Dict[str, str]:
+    """Extract the public profile fields used to enrich comment rows."""
+    best: Dict[str, str] = {}
+
+    def visit(value: Any, depth: int = 0, inherited_sec_uid: str = "") -> None:
+        nonlocal best
+        if depth > 10:
+            return
+        if isinstance(value, dict):
+            sec_uid = _clean_text(
+                value.get("sec_uid") or value.get("sec_user_id")
+            ) or inherited_sec_uid
+            signature = _clean_text(
+                value.get("signature") or value.get("profile_signature")
+                or value.get("signature_desc")
+            )
+            if signature and (not target_sec_uid or not sec_uid or sec_uid == target_sec_uid):
+                candidate = {
+                    "sec_uid": sec_uid or target_sec_uid,
+                    "nickname": _clean_text(value.get("nickname") or value.get("display_name")),
+                    "signature": signature,
+                }
+                if len(candidate["signature"]) > len(best.get("signature", "")):
+                    best = candidate
+            for child in value.values():
+                visit(child, depth + 1, sec_uid)
+        elif isinstance(value, list):
+            for child in value[:100]:
+                visit(child, depth + 1, inherited_sec_uid)
+
+    visit(payload)
+    return best
+
+
+def user_detail_api_url(sec_uid: str) -> str:
+    """The public profile endpoint used by the reference collector."""
+    query = urlencode(
+        {
+            "device_platform": "webapp",
+            "aid": "6383",
+            "channel": "channel_pc_web",
+            "publish_video_strategy_type": "2",
+            "source": "channel_pc_web",
+            "sec_user_id": sec_uid,
+            "personal_center_strategy": "1",
+            "profile_other_record_enable": "1",
+        }
+    )
+    return "{}/aweme/v1/web/user/profile/other/?{}".format(PROFILE_API_ORIGIN, query)
+
+
+PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
+TRAVEL_MARKER_PATTERN = re.compile(r"(?:🌍|🌎|🌏|✈\ufe0f?|🛫|🛬|☀\ufe0f?|🌞|🌤)")
+WECHAT_CANDIDATE_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{5,19}(?![A-Za-z0-9_-])")
+
+PROFILE_CONTAINER_KEYS = {
+    "user", "user_info", "user_profile", "profile", "profile_user",
+    "author", "author_info", "comment_user", "user_data",
+}
+PROFILE_SIGNATURE_KEYS = (
+    "signature", "profile_signature", "signature_desc", "user_signature",
+    "personal_signature", "bio", "desc", "description", "intro",
+    "intro_desc",
+)
+
+
+def _profile_dicts(value: Any, depth: int = 0) -> Iterable[Dict[str, Any]]:
+    """Yield the user dictionaries used by the web comment payload.
+
+    The comment endpoint has shipped several shapes: ``user``, ``user_info``,
+    and nested ``user_info.user``/``author`` objects.  Walking only one fixed
+    level silently loses the signature while the comment itself still parses.
+    Restrict recursion to known profile container keys so comment metadata is
+    never mistaken for a user profile.
+    """
+    if depth > 6:
+        return
+    if isinstance(value, dict):
+        yield value
+        for key, child in value.items():
+            if str(key).lower() not in PROFILE_CONTAINER_KEYS:
+                continue
+            if isinstance(child, (dict, list, tuple)):
+                yield from _profile_dicts(child, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for child in value[:20]:
+            yield from _profile_dicts(child, depth + 1)
+
+
+def _profile_value(nodes: Sequence[Dict[str, Any]], keys: Sequence[str]) -> str:
+    for node in nodes:
+        for key in keys:
+            value = _clean_text(node.get(key))
+            if value:
+                return value
+    return ""
+
+
+def _extract_phone(*texts: str) -> str:
+    for text in texts:
+        normalized = unicodedata.normalize("NFKC", str(text or ""))
+        match = PHONE_PATTERN.search(normalized)
+        if match:
+            candidate = re.sub(r"[\s-]", "", match.group(0))
+            if len(candidate) == 11 and PHONE_PATTERN.fullmatch(candidate):
+                return candidate
+    return ""
+
+
+def _extract_wechat(signature: str) -> str:
+    for marker in TRAVEL_MARKER_PATTERN.finditer(signature or ""):
+        tail = (signature or "")[marker.end():].lstrip(" \t:：|-")
+        match = WECHAT_CANDIDATE_PATTERN.match(tail)
+        if match:
+            return match.group(0)
+    return ""
+
+
+def comment_records_from_payload(
+    payload: Any,
+    aweme_id: str,
+    extract_phone: bool = False,
+    extract_wechat: bool = False,
+    include_replies: bool = True,
+    reply_parent_id: str = "",
+    reply_context: bool = False,
+) -> List[CommentRecord]:
+    records: List[CommentRecord] = []
+    seen = set()
+
+    def visit(
+        value: Any,
+        depth: int = 0,
+        parent_id: str = "",
+        root_id: str = "",
+        reply_context: bool = False,
+    ) -> None:
+        if depth > 9:
+            return
+        if isinstance(value, dict):
+            comment_id = _clean_text(value.get("cid") or value.get("comment_id"))
+            content = _clean_text(value.get("text") or value.get("content"))
+            current_parent = (
+                _clean_text(
+                    value.get("parent_comment_id")
+                    or value.get("reply_to_comment_id")
+                    or value.get("reply_to_reply_id")
+                )
+                or parent_id
+                or (reply_parent_id if reply_context else "")
+            )
+            current_root = (
+                _clean_text(value.get("root_comment_id"))
+                or root_id
+                or (current_parent if reply_context else "")
+                or (comment_id if comment_id and not reply_context else "")
+            )
+            user_roots = [
+                value.get("user"), value.get("user_info"),
+                value.get("author"), value.get("author_info"),
+            ]
+            user_nodes: List[Dict[str, Any]] = []
+            for user_root in user_roots:
+                user_nodes.extend(_profile_dicts(user_root))
+            # Some comment responses put the public fields directly on the
+            # comment object; include that final fallback after nested users.
+            if not user_nodes:
+                user_nodes.extend(_profile_dicts(value))
+            user = user_nodes[0] if user_nodes else {}
+            if comment_id and comment_id not in seen and (content or user_nodes):
+                nickname = _profile_value(
+                    user_nodes,
+                    ("nickname", "display_name", "unique_id", "short_id", "name"),
+                )
+                signature = _profile_value(
+                    user_nodes,
+                    PROFILE_SIGNATURE_KEYS,
+                )
+                is_reply = bool(
+                    reply_context
+                    or current_parent
+                    or value.get("reply_id")
+                    or value.get("root_comment_id")
+                )
+                records.append(
+                    CommentRecord(
+                        comment_id=comment_id,
+                        aweme_id=aweme_id,
+                        content=content,
+                        nickname=nickname,
+                        uid=_clean_text(
+                            _profile_value(
+                                user_nodes,
+                                ("uid", "uid_str", "user_id", "id_str"),
+                            )
+                        ),
+                        sec_uid=_clean_text(
+                            _profile_value(user_nodes, ("sec_uid", "sec_user_id"))
+                        ),
+                        create_time=_safe_int(value.get("create_time")),
+                        digg_count=_safe_int(value.get("digg_count")),
+                        reply_count=_safe_int(value.get("reply_comment_total")),
+                        parent_comment_id=current_parent,
+                        root_comment_id=current_root,
+                        reply_id=_clean_text(
+                            comment_id
+                            if is_reply
+                            else ""
+                        ),
+                        profile_signature=signature,
+                        gender=_gender_label(_profile_value(user_nodes, ("gender",))),
+                        ip_label=_clean_text(
+                            value.get("ip_label") or value.get("ip_location")
+                            or _profile_value(user_nodes, ("ip_label", "ip_location"))
+                        ),
+                        phone_contact=(
+                            _extract_phone(nickname, signature) if extract_phone else ""
+                        ),
+                        wechat_contact=(
+                            _extract_wechat(signature) if extract_wechat else ""
+                        ),
+                    )
+                )
+                seen.add(comment_id)
+            child_parent = comment_id or parent_id
+            child_root = current_root or root_id or child_parent
+            for key, child in value.items():
+                child_key = str(key).lower()
+                child_is_reply = child_key in {
+                    "reply_comment", "reply_comments", "reply_list", "replies",
+                }
+                if child_is_reply and not include_replies:
+                    continue
+                visit(
+                    child,
+                    depth + 1,
+                    parent_id=child_parent if child_is_reply else parent_id,
+                    root_id=child_root if child_is_reply else root_id,
+                    reply_context=reply_context or child_is_reply,
+                )
+        elif isinstance(value, list):
+            for child in value[:500]:
+                visit(child, depth + 1, parent_id, root_id, reply_context)
+
+    visit(
+        payload,
+        parent_id=reply_parent_id,
+        root_id=reply_parent_id,
+        reply_context=reply_context,
+    )
+    return records
+
+
+class CommentResponseCollector:
+    def __init__(
+        self,
+        aweme_id: str,
+        extract_phone: bool = False,
+        extract_wechat: bool = False,
+        include_replies: bool = True,
+    ) -> None:
+        self.aweme_id = aweme_id
+        self.extract_phone = extract_phone
+        self.extract_wechat = extract_wechat
+        self.include_replies = include_replies
+        self.batches: List[List[CommentRecord]] = []
+        self.has_more: Optional[bool] = None
+        self.response_seen = False
+        self.reply_response_seen = False
+        self.received_count = 0
+        self.reply_count = 0
+        self.http_statuses: List[int] = []
+        self.parse_failures = 0
+
+    def observe(self, response: Any) -> None:
+        path = urlsplit(response.url).path.lower()
+        if "/comment/" not in path or not any(token in path for token in ("list", "reply")):
+            return
+        is_reply_response = "reply" in path
+        if is_reply_response and not self.include_replies:
+            return
+        self.response_seen = True
+        self.reply_response_seen = self.reply_response_seen or is_reply_response
+        self.http_statuses.append(int(response.status))
+        if not response.ok:
+            return
+        try:
+            payload = response_json_payload(response)
+        except (PlaywrightError, ValueError, TypeError, json.JSONDecodeError):
+            self.parse_failures += 1
+            return
+        records = comment_records_from_payload(
+            payload,
+            self.aweme_id,
+            extract_phone=self.extract_phone,
+            extract_wechat=self.extract_wechat,
+            include_replies=self.include_replies,
+            reply_context=is_reply_response,
+            reply_parent_id=(
+                parse_qs(urlsplit(response.url).query).get("comment_id", [""])[0]
+                if is_reply_response else ""
+            ),
+        )
+        if records:
+            self.received_count += len(records)
+            self.reply_count += sum(bool(item.reply_id) for item in records)
+            self.batches.append(records)
+        if not is_reply_response:
+            has_more = payload_has_more(payload)
+            if has_more is not None:
+                self.has_more = has_more
+
+
 def payload_has_more(payload: Any) -> Optional[bool]:
     if isinstance(payload, dict):
         if "has_more" in payload:
@@ -524,6 +843,61 @@ def page_needs_human(page: Page) -> bool:
     except (PlaywrightError, PlaywrightTimeoutError):
         return False
     return any(marker in body_text for marker in VERIFICATION_TEXT_MARKERS)
+
+
+def activate_comment_section(page: Page) -> bool:
+    candidates = (
+        page.locator("[data-e2e='comment-icon']"),
+        page.locator("[data-e2e='video-comment'], [data-e2e='comment-button']"),
+        page.locator("[role='button'][aria-label*='评论']"),
+        page.locator("button[aria-label*='评论'], button[title*='评论']"),
+        page.get_by_role("button", name=re.compile(r"^评论(?:\s*\d+)?$")),
+    )
+    for candidate in candidates:
+        try:
+            for index in range(min(candidate.count(), 4)):
+                button = candidate.nth(index)
+                if button.is_visible() and button.is_enabled():
+                    button.click(timeout=1200)
+                    return True
+        except (PlaywrightError, PlaywrightTimeoutError):
+            continue
+    return False
+
+
+REPLY_EXPAND_PATTERN = re.compile(
+    r"(?:展开|查看|更多).{0,12}(?:回复|条回复)|\d+\s*条回复"
+)
+
+
+def expand_visible_comment_replies(page: Page, limit: int) -> int:
+    if limit <= 0:
+        return 0
+    clicked = 0
+    try:
+        candidates = page.get_by_text(REPLY_EXPAND_PATTERN)
+        for index in range(min(candidates.count(), limit)):
+            candidate = candidates.nth(index)
+            try:
+                label = candidate.inner_text(timeout=300)
+                if (
+                    candidate.is_visible()
+                    and REPLY_EXPAND_PATTERN.search(label)
+                ):
+                    was_expanded = candidate.evaluate(
+                        "node => { if (node.dataset.dyopsExpanded) return true; "
+                        "node.dataset.dyopsExpanded = '1'; return false; }"
+                    )
+                    if was_expanded:
+                        continue
+                    candidate.click(timeout=700)
+                    clicked += 1
+                    page.wait_for_timeout(180)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                continue
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return clicked
+    return clicked
 
 
 class EdgeBrowserService:
@@ -941,6 +1315,322 @@ class EdgeBrowserService:
                     collected_count=total_inserted,
                     duplicate_count=total_duplicate,
                     storage_state=context.storage_state(),
+                )
+            finally:
+                if browser.is_connected():
+                    browser.close()
+
+    def collect_video_comments(
+        self,
+        storage_state: Dict[str, Any],
+        aweme_id: str,
+        max_count: int,
+        stop_event: threading.Event,
+        progress: ProgressCallback,
+        on_batch: Callable[[Sequence[CommentRecord]], Tuple[int, int]],
+        on_user_detail: Optional[Callable[[str, str, str, str, str], int]] = None,
+        get_cached_user_detail: Optional[Callable[[str], Optional[Dict[str, str]]]] = None,
+        fetch_user_detail: bool = True,
+        extract_phone: bool = False,
+        extract_wechat: bool = False,
+        include_replies: bool = True,
+    ) -> CommentCollectionResult:
+        edge_path = self.require_edge()
+        limit = max(1, _safe_int(max_count))
+        progress("正在启动无头 Edge 并打开视频评论页...")
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=str(edge_path), headless=True)
+            try:
+                context = self._new_context(browser, storage_state)
+                context.route(
+                    "**/*",
+                    lambda route: route.abort()
+                    if route.request.resource_type in ("media", "font")
+                    else route.continue_(),
+                )
+                page = context.new_page()
+                collector = CommentResponseCollector(
+                    aweme_id,
+                    extract_phone=extract_phone,
+                    extract_wechat=extract_wechat,
+                    include_replies=include_replies,
+                )
+                context.on("response", collector.observe)
+                # Use the already loaded Douyin page so profile requests share
+                # the same origin, cookies, and browser fingerprint.
+                detail_page = page
+                try:
+                    page.goto(
+                        "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe="")),
+                        wait_until="domcontentloaded",
+                        timeout=self.config.validation_timeout_seconds * 1000,
+                    )
+                    page.wait_for_timeout(2500)
+                except PlaywrightTimeoutError:
+                    return CommentCollectionResult("failed", "视频评论页加载超时。")
+                if page_needs_human(page):
+                    return CommentCollectionResult(
+                        "needs_human", "检测到页面验证，评论采集已暂停；请先在账号管理中完成验证。",
+                        storage_state=context.storage_state(),
+                    )
+
+                clicked_comment_entry = activate_comment_section(page)
+                if clicked_comment_entry:
+                    progress("已打开视频评论入口，正在等待评论列表加载...")
+                    page.wait_for_timeout(1200)
+                else:
+                    progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论...")
+
+                inserted = duplicate = no_growth = reply_clicks = 0
+                # The reference collector queues public profile lookups while
+                # comment pages are still being read.  Keep the queue inside
+                # this task (there is no separate "complete profile" action)
+                # and de-duplicate it by SecUID.
+                pending_sec_uids: List[str] = []
+                queued_sec_uids = set()
+                profile_updated = 0
+                profile_fetch_success = 0
+                profile_cache_hits = 0
+                reply_settle_until = 0.0
+                deadline = time.monotonic() + 120
+
+                def fetch_profile_batch(sec_uids: Sequence[str]) -> List[Dict[str, Any]]:
+                    """Fetch several public profiles with the current Edge session.
+
+                    Playwright's sync objects must stay on the worker thread, so
+                    the requests are issued by one page with Promise.all.  A
+                    failed item is returned as a structured error and does not
+                    stop comment collection for the remaining items.
+                    """
+                    urls = [user_detail_api_url(value) for value in sec_uids]
+                    if not urls:
+                        return []
+                    try:
+                        values = detail_page.evaluate(
+                            """async (urls) => Promise.all(urls.map(async (url) => {
+                                try {
+                                    const response = await fetch(url, {
+                                        credentials: 'include',
+                                        headers: {'accept': 'application/json, text/plain, */*'}
+                                    });
+                                    const text = await response.text();
+                                    let payload = null;
+                                    try { payload = text ? JSON.parse(text) : null; } catch (_) {}
+                                    return {ok: response.ok, status: response.status, payload};
+                                } catch (error) {
+                                    return {ok: false, status: 0, error: String(error)};
+                                }
+                            }))""",
+                            urls,
+                        )
+                        if isinstance(values, list) and any(
+                            isinstance(item, dict) and item.get("ok") for item in values
+                        ):
+                            return values
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        pass
+                    # Some Edge builds reject cross-origin fetch from the
+                    # video page even though the same cookies are valid.  The
+                    # context request client shares that cookie jar and is a
+                    # reliable fallback for the same endpoint.
+                    fallback: List[Dict[str, Any]] = []
+                    for url in urls:
+                        try:
+                            response = context.request.get(
+                                url,
+                                timeout=10000,
+                                headers={
+                                    "accept": "application/json, text/plain, */*",
+                                    "referer": DOUYIN_ORIGIN + "/",
+                                },
+                            )
+                            payload = response.json() if response.ok else None
+                            fallback.append({
+                                "ok": bool(response.ok),
+                                "status": int(response.status),
+                                "payload": payload,
+                            })
+                        except (PlaywrightError, ValueError, TypeError):
+                            fallback.append({"ok": False, "status": 0})
+                    return fallback
+
+                def process_profile_queue() -> None:
+                    nonlocal profile_updated, profile_fetch_success
+                    nonlocal profile_cache_hits
+                    if not fetch_user_detail or not pending_sec_uids:
+                        return
+                    profile_batch = pending_sec_uids[:8]
+                    del pending_sec_uids[: len(profile_batch)]
+                    progress("用户简介队列新增 {} 个，正在并行读取...".format(len(profile_batch)))
+                    results = fetch_profile_batch(profile_batch)
+                    for sec_uid, result in zip(profile_batch, results):
+                        if not isinstance(result, dict) or not result.get("ok"):
+                            progress(
+                                "用户简介读取失败：{}（HTTP {}），继续评论采集。".format(
+                                    sec_uid, result.get("status", 0) if isinstance(result, dict) else 0
+                                )
+                            )
+                            continue
+                        details = user_details_from_payload(result.get("payload"), sec_uid)
+                        if not details:
+                            progress("用户简介接口未返回可用简介：{}。".format(sec_uid))
+                            continue
+                        profile_fetch_success += 1
+                        phone = (
+                            _extract_phone(details.get("nickname", ""), details.get("signature", ""))
+                            if extract_phone else ""
+                        )
+                        wechat = (
+                            _extract_wechat(details.get("signature", ""))
+                            if extract_wechat else ""
+                        )
+                        updated_count = (
+                            on_user_detail(
+                                sec_uid,
+                                details.get("nickname", ""),
+                                details.get("signature", ""),
+                                phone,
+                                wechat,
+                            )
+                            if on_user_detail else 0
+                        )
+                        profile_updated += updated_count
+                        progress(
+                            "用户简介回填：{}，更新 {} 条评论记录。".format(
+                                sec_uid, updated_count
+                            )
+                        )
+
+                while (time.monotonic() < deadline or pending_sec_uids) and (
+                    inserted < limit or pending_sec_uids
+                ):
+                    if stop_event.is_set():
+                        return CommentCollectionResult(
+                            "canceled", "评论采集已停止，已保存的数据不会丢失。",
+                            inserted, duplicate, context.storage_state(),
+                        )
+                    before = inserted
+                    while collector.batches and inserted < limit:
+                        batch = collector.batches.pop(0)
+                        batch = batch[: limit - inserted]
+                        added, repeated = on_batch(batch)
+                        for item in batch:
+                            if fetch_user_detail and item.sec_uid and not item.profile_signature and item.sec_uid not in queued_sec_uids:
+                                queued_sec_uids.add(item.sec_uid)
+                                cached = get_cached_user_detail(item.sec_uid) if get_cached_user_detail else None
+                                if cached and cached.get("profile_signature"):
+                                    profile_cache_hits += 1
+                                    profile_updated += on_user_detail(
+                                        item.sec_uid,
+                                        cached.get("nickname", ""),
+                                        cached["profile_signature"],
+                                        cached.get("phone_contact", "") or (
+                                            _extract_phone(item.nickname, cached["profile_signature"])
+                                            if extract_phone else ""
+                                        ),
+                                        cached.get("wechat_contact", "") or (
+                                            _extract_wechat(cached["profile_signature"])
+                                            if extract_wechat else ""
+                                        ),
+                                    ) if on_user_detail else 0
+                                else:
+                                    pending_sec_uids.append(item.sec_uid)
+                        inserted += added
+                        duplicate += repeated
+                    process_profile_queue()
+                    if include_replies and reply_clicks < limit:
+                        expanded = expand_visible_comment_replies(
+                            page, min(20, limit - reply_clicks)
+                        )
+                        if expanded:
+                            reply_clicks += expanded
+                            reply_settle_until = time.monotonic() + 4.0
+                            progress("已展开 {} 个二级回复入口，等待回复加载...".format(expanded))
+                            page.wait_for_timeout(600)
+                    if inserted >= limit and not pending_sec_uids:
+                        break
+                    if collector.has_more is False and not pending_sec_uids:
+                        if include_replies and time.monotonic() < reply_settle_until:
+                            page.wait_for_timeout(250)
+                            continue
+                        break
+                    if inserted == before:
+                        no_growth += 1
+                    else:
+                        no_growth = 0
+                    if no_growth >= 6:
+                        break
+                    try:
+                        comment_region = page.locator(
+                            "[data-e2e='comment-list'], [data-e2e='comment-container'], "
+                            "[class*='comment-list']"
+                        ).first
+                        box = comment_region.bounding_box() if comment_region.is_visible() else None
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        box = None
+                    if box:
+                        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        page.mouse.wheel(0, 900)
+                    else:
+                        page.mouse.wheel(0, 900)
+                    page.wait_for_timeout(1200)
+
+                context.remove_listener("response", collector.observe)
+                if not collector.response_seen:
+                    try:
+                        page_title = page.title().strip()[:100]
+                    except PlaywrightError:
+                        page_title = "(不可用)"
+                    return CommentCollectionResult(
+                        "failed",
+                        "未触发评论列表请求：{}；页面标题：{}；当前地址：{}。"
+                        "请确认视频可访问、评论区对当前账号开放，且页面已正常载入。".format(
+                            "已点击评论入口" if clicked_comment_entry else "页面未找到评论入口",
+                            page_title or "(空)", page.url[:180],
+                        ),
+                        inserted, duplicate,
+                        context.storage_state(),
+                    )
+                failed_statuses = [status for status in collector.http_statuses if status >= 400]
+                if failed_statuses and not collector.received_count:
+                    status_text = ",".join(str(status) for status in failed_statuses[-3:])
+                    return CommentCollectionResult(
+                        "failed", "评论接口请求失败，HTTP 状态：{}。".format(status_text),
+                        inserted, duplicate, context.storage_state(),
+                    )
+                if not collector.received_count:
+                    return CommentCollectionResult(
+                        "failed",
+                        "评论接口已响应，但没有解析到评论记录（解析失败 {} 次）。".format(
+                            collector.parse_failures
+                        ), inserted,
+                        duplicate, context.storage_state(),
+                    )
+                progress(
+                    "评论列表读取结束：接口收到 {} 条（含二级回复 {} 条），新增 {}，重复 {}。".format(
+                        collector.received_count, collector.reply_count,
+                        inserted, duplicate
+                    )
+                )
+                if fetch_user_detail:
+                    progress(
+                        "简介补全汇总：处理 {} 个不同用户（本地缓存命中 {}，资料页读取成功 {}），回填 {} 条评论记录。".format(
+                            len(queued_sec_uids), profile_cache_hits,
+                            profile_fetch_success, profile_updated
+                        )
+                    )
+                return CommentCollectionResult(
+                    "success",
+                    "评论采集完成：新增 {} 条，重复 {} 条，识别二级回复 {} 条。{}".format(
+                        inserted,
+                        duplicate,
+                        collector.reply_count,
+                        "已展开入口 {} 次。".format(reply_clicks)
+                        if include_replies else "二级回复采集未启用。",
+                    ),
+                    inserted,
+                    duplicate,
+                    context.storage_state(),
                 )
             finally:
                 if browser.is_connected():
