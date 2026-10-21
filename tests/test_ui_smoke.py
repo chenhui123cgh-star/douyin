@@ -61,7 +61,7 @@ class UiSmokeTests(unittest.TestCase):
                 comment_headers[:7],
                 ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号"],
             )
-            self.assertEqual(comment_headers[7], "微信号")
+            self.assertEqual(comment_headers[7], "视频ID")
             self.assertEqual(
                 window.comment_page.result_table.selectionMode(),
                 window.comment_page.result_table.SelectionMode.ExtendedSelection,
@@ -71,7 +71,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIn("根评论ID", comment_headers)
             self.assertIn("简介", comment_headers)
             self.assertIn("手机号", comment_headers)
-            self.assertIn("微信号", comment_headers)
+            self.assertNotIn("微信号", comment_headers)
             queue_headers = [
                 window.comment_page.queue_table.horizontalHeaderItem(index).text()
                 for index in range(window.comment_page.queue_table.columnCount())
@@ -81,8 +81,8 @@ class UiSmokeTests(unittest.TestCase):
                 window.comment_page.queue_table.contextMenuPolicy(),
                 Qt.ContextMenuPolicy.CustomContextMenu,
             )
-            self.assertTrue(window.comment_page.contact_option.isEnabled())
-            self.assertFalse(window.comment_page.contact_option.isChecked())
+            self.assertTrue(window.comment_page.phone_option.isEnabled())
+            self.assertFalse(window.comment_page.phone_option.isChecked())
             self.assertTrue(window.comment_page.replies_option.isChecked())
             self.assertFalse(window.comment_page.filter_panel.isHidden())
             window.comment_page.set_comments([

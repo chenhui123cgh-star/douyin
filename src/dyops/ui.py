@@ -46,6 +46,7 @@ from .models import (
     BatchCheckResult,
     CapturedSession,
     CommentCollectionResult,
+    PhoneCollectionResult,
     SessionCheckResult,
     SessionStatus,
     VideoCollectionResult,
@@ -168,6 +169,7 @@ class _TickCheckBox(QCheckBox):
 
 class CommentCollectionPage(QWidget):
     start_requested = Signal(int)
+    phone_start_requested = Signal()
     stop_requested = Signal()
     refresh_requested = Signal()
     push_all_requested = Signal()
@@ -185,10 +187,10 @@ class CommentCollectionPage(QWidget):
         heading = QLabel("评论采集")
         heading.setObjectName("pageTitle")
         root.addWidget(heading)
-        self.result_table = QTableWidget(0, 15)
+        self.result_table = QTableWidget(0, 14)
         self.result_table.setHorizontalHeaderLabels(
             ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号",
-             "微信号", "视频ID", "父回复ID", "根评论ID", "子评论ID", "子评论数",
+             "视频ID", "父回复ID", "根评论ID", "子评论ID", "子评论数",
              "评论用户UID", "性别"]
         )
         self.result_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -201,16 +203,13 @@ class CommentCollectionPage(QWidget):
         self.result_table.horizontalHeader().setStretchLastSection(True)
         self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for column, width in {
-            0: 76, 1: 132, 3: 150, 4: 105, 5: 190, 6: 130, 7: 130,
-            8: 150, 9: 135, 10: 135, 11: 135, 12: 76, 13: 145, 14: 62,
+            0: 76, 1: 132, 3: 150, 4: 105, 5: 190, 6: 130,
+            7: 150, 8: 135, 9: 135, 10: 135, 11: 76, 12: 145, 13: 62,
         }.items():
             self.result_table.setColumnWidth(column, width)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
         self.result_table.horizontalHeaderItem(6).setToolTip(
-            "本次采集启用手机号提取后填写"
-        )
-        self.result_table.horizontalHeaderItem(7).setToolTip(
-            "本次采集启用微信号提取后填写"
+            "按已有用户 ID 单独采集手机号后填写"
         )
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
@@ -253,12 +252,12 @@ class CommentCollectionPage(QWidget):
         self.replies_option = _TickCheckBox("采集二级评论")
         self.replies_option.setChecked(True)
         self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
-        self.contact_option = _TickCheckBox("提取联系方式")
-        self.contact_option.setToolTip(
-            "直接从评论接口返回的昵称和简介识别大陆 11 位手机号及带出行标记的微信号候选"
-        )
         limit_row.addWidget(self.replies_option)
-        limit_row.addWidget(self.contact_option)
+        self.phone_option = _TickCheckBox("采集手机号")
+        self.phone_option.setToolTip(
+            "勾选后启用单独采集按钮，按已有用户 ID 读取公开资料并更新手机号"
+        )
+        limit_row.addWidget(self.phone_option)
         controls_layout.addLayout(limit_row)
         self.configure_filter_button = QPushButton("配置筛选")
         self.configure_filter_button.setObjectName("secondaryButton")
@@ -272,10 +271,13 @@ class CommentCollectionPage(QWidget):
         action_row = QHBoxLayout()
         self.start_button = QPushButton("开始运行")
         self.start_button.setObjectName("primaryButton")
+        self.phone_start_button = QPushButton("开始采集手机号")
+        self.phone_start_button.setObjectName("secondaryButton")
         self.stop_button = QPushButton("停止")
         self.stop_button.setVisible(False)
         self.refresh_button = QPushButton("刷新")
         action_row.addWidget(self.start_button)
+        action_row.addWidget(self.phone_start_button)
         action_row.addWidget(self.stop_button)
         action_row.addWidget(self.refresh_button)
         controls_layout.addLayout(action_row)
@@ -365,6 +367,7 @@ class CommentCollectionPage(QWidget):
         self._comment_rows: List[Dict[str, object]] = []
         self._queue_rows: List[Dict[str, object]] = []
         self.start_button.clicked.connect(self._request_start)
+        self.phone_start_button.clicked.connect(self._request_phone_start)
         self.stop_button.clicked.connect(self.stop_requested)
         self.refresh_button.clicked.connect(self.refresh_requested)
         self.configure_filter_button.clicked.connect(
@@ -396,6 +399,13 @@ class CommentCollectionPage(QWidget):
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
             return
         self.start_requested.emit(limit)
+
+    def _request_phone_start(self) -> None:
+        if not self.phone_option.isChecked():
+            self.operation_status.setText("请先勾选“采集手机号”")
+            self.operation_status.show()
+            return
+        self.phone_start_requested.emit()
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
@@ -497,7 +507,7 @@ class CommentCollectionPage(QWidget):
         elif action is delete_selected:
             selected = []
             for index in self.result_table.selectionModel().selectedRows():
-                row = self.result_table.item(index.row(), 8)
+                row = self.result_table.item(index.row(), 7)
                 comment = self.result_table.item(index.row(), 2)
                 if row and comment:
                     selected.append((str(row.data(Qt.ItemDataRole.UserRole) or row.text()),
@@ -557,8 +567,7 @@ class CommentCollectionPage(QWidget):
                 ), row_index + 1)), created_label, str(row.get("content") or ""),
                 str(row.get("nickname") or ""),
                 str(row.get("ip_label") or ""), str(row.get("profile_signature") or ""),
-                str(row.get("phone_contact") or ""), str(row.get("wechat_contact") or ""),
-                str(row.get("aweme_id") or ""),
+                str(row.get("phone_contact") or ""), str(row.get("aweme_id") or ""),
                 str(row.get("parent_comment_id") or ""), str(row.get("root_comment_id") or ""),
                 str(row.get("reply_id") or row.get("comment_id") or ""),
                 str(row.get("reply_count") or 0), str(row.get("uid") or ""),
@@ -567,7 +576,7 @@ class CommentCollectionPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 8:
+                if column == 7:
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("aweme_id") or ""))
                 if column == 2:
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
@@ -587,6 +596,8 @@ class CommentCollectionPage(QWidget):
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
         self.start_button.setVisible(not busy)
+        self.phone_start_button.setVisible(not busy)
+        self.phone_option.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.refresh_button.setEnabled(not busy)
         if message:
@@ -1720,6 +1731,7 @@ class MainWindow(QMainWindow):
         self.video_record_saved.connect(self._video_record_saved)
         self.comment_batch_saved.connect(self._comment_batch_saved)
         self.comment_page.start_requested.connect(self.start_comment_collection)
+        self.comment_page.phone_start_requested.connect(self.start_phone_collection)
         self.comment_page.stop_requested.connect(self.stop_current_task)
         self.comment_page.refresh_requested.connect(self.refresh_comment_page)
         self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
@@ -1883,8 +1895,6 @@ class MainWindow(QMainWindow):
         if not video_ids:
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
-        extract_phone = self.comment_page.contact_option.isChecked()
-        extract_wechat = self.comment_page.contact_option.isChecked()
         include_replies = self.comment_page.replies_option.isChecked()
 
         def task(stop, progress):
@@ -1905,12 +1915,10 @@ class MainWindow(QMainWindow):
                     counts = self.database.save_comment_batch(batch)
                     if counts[0]:
                         self.comment_batch_saved.emit(aweme_id)
-                    phones = sum(bool(item.phone_contact) for item in batch)
-                    wechats = sum(bool(item.wechat_contact) for item in batch)
                     signatures = sum(bool(item.profile_signature) for item in batch)
                     progress(
-                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}，识别手机号 {}，微信号 {}。".format(
-                            aweme_id, counts[0], counts[1], signatures, phones, wechats
+                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}。手机号请使用单独采集按钮。".format(
+                            aweme_id, counts[0], counts[1], signatures
                         )
                     )
                     return counts
@@ -1930,8 +1938,8 @@ class MainWindow(QMainWindow):
                         on_user_detail=self.database.enrich_comments_by_sec_uid,
                         get_cached_user_detail=self.database.get_cached_comment_profile,
                         fetch_user_detail=True,
-                        extract_phone=extract_phone,
-                        extract_wechat=extract_wechat,
+                        extract_phone=False,
+                        extract_wechat=False,
                         include_replies=include_replies,
                     )
                 except Exception as error:
@@ -1994,6 +2002,79 @@ class MainWindow(QMainWindow):
             task,
             apply_result,
             "正在读取所选视频的公开评论...",
+            surface=self.comment_page,
+        )
+
+    def start_phone_collection(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        account = next(
+            (item for item in self.database.list_accounts()
+             if item.session_status == SessionStatus.VALID.value),
+            None,
+        )
+        if not account:
+            self._show_warning("没有有效账号", "请先在账号管理中登录并校验会话。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+
+        sec_uids = self.database.list_comment_sec_uids_missing_phone()
+        if not sec_uids:
+            self.comment_page.operation_status.setText("没有待采集手机号的用户 ID。")
+            self.comment_page.operation_status.show()
+            return
+
+        def task(stop, progress):
+            def update_phone(sec_uid: str, phone: str) -> int:
+                updated = self.database.enrich_comments_by_sec_uid(
+                    sec_uid, phone_contact=phone
+                )
+                if updated:
+                    self.comment_batch_saved.emit("")
+                return updated
+
+            try:
+                return self.browser_service.collect_user_phones(
+                    storage_state=storage_state,
+                    sec_uids=sec_uids,
+                    stop_event=stop,
+                    progress=progress,
+                    on_phone=update_phone,
+                )
+            except Exception as error:
+                return PhoneCollectionResult(
+                    "failed", str(error).splitlines()[0][:400]
+                )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, PhoneCollectionResult):
+                raise TypeError("Unexpected phone collection result")
+            if value.storage_state:
+                status = (
+                    SessionStatus.NEEDS_HUMAN
+                    if value.status == "needs_human"
+                    else SessionStatus.VALID
+                )
+                self.database.update_session(
+                    account.id,
+                    self.credentials.encrypt_json(value.storage_state),
+                    status,
+                )
+            self.refresh_accounts()
+            self.refresh_comment_page()
+            self.comment_page.operation_status.setText(value.message)
+            self.comment_page.append_collection_log(value.message)
+            self.statusBar().showMessage(value.message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "正在按已有用户 ID 采集手机号...",
             surface=self.comment_page,
         )
 

@@ -122,6 +122,16 @@ class CommentCollectionResult:
 
 
 @dataclass(frozen=True)
+class PhoneCollectionResult:
+    status: str
+    message: str
+    processed_count: int = 0
+    matched_count: int = 0
+    updated_count: int = 0
+    storage_state: Optional[Dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
 class VideoTaskRecord:
     id: str
     account_id: Optional[str]

@@ -21,6 +21,7 @@ from .models import (
     CapturedSession,
     CommentCollectionResult,
     CommentRecord,
+    PhoneCollectionResult,
     SessionCheckResult,
     SessionStatus,
     VideoCollectionResult,
@@ -357,6 +358,85 @@ def user_detail_api_url(sec_uid: str) -> str:
         }
     )
     return "{}/aweme/v1/web/user/profile/other/?{}".format(PROFILE_API_ORIGIN, query)
+
+
+def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -> List[str]:
+    """Collect phone-bearing public profile fields for one existing SecUID.
+
+    The reference application reads the profile signature and public
+    authentication text after resolving a SecUID.  Keep the source list
+    narrow so unrelated response metadata is never treated as a contact.
+    """
+    sources: List[str] = []
+    seen_nodes: set = set()
+
+    def add(value: Any) -> None:
+        text = _clean_text(value)
+        if text and text not in sources:
+            sources.append(text)
+
+    def visit(value: Any, depth: int = 0, inherited_sec_uid: str = "") -> None:
+        if depth > 12:
+            return
+        if isinstance(value, dict):
+            marker = id(value)
+            if marker in seen_nodes:
+                return
+            seen_nodes.add(marker)
+            sec_uid = _clean_text(
+                value.get("sec_uid") or value.get("sec_user_id")
+            ) or inherited_sec_uid
+            if target_sec_uid and sec_uid and sec_uid != target_sec_uid:
+                # Continue into nested profile containers because some
+                # responses place sec_uid on a parent object.
+                for key in PROFILE_CONTAINER_KEYS | {"data", "result", "user_data"}:
+                    child = value.get(key)
+                    if isinstance(child, (dict, list, tuple)):
+                        visit(child, depth + 1, sec_uid)
+                return
+            for key in PROFILE_SIGNATURE_KEYS + (
+                "custom_verify", "enterprise_verify_reason", "authentication",
+            ):
+                if key in value:
+                    add(value.get(key))
+            for container_key in ("special_state_info", "authentication_info"):
+                container = value.get(container_key)
+                if isinstance(container, dict):
+                    add(container.get("title"))
+                    add(container.get("custom_verify"))
+            for key in (
+                "data", "result", "special_state_info", "authentication_info",
+                "user_info", "user", "profile", "user_data",
+            ):
+                child = value.get(key)
+                if isinstance(child, (dict, list, tuple)):
+                    visit(child, depth + 1, sec_uid)
+        elif isinstance(value, (list, tuple)):
+            for child in value[:100]:
+                visit(child, depth + 1, inherited_sec_uid)
+
+    visit(payload)
+    return sources
+
+
+def profile_phone_sources_from_rsc(html: str) -> List[str]:
+    """Extract known public profile text fields from a user-page RSC body."""
+    text = str(html or "")
+    sources: List[str] = []
+    # RSC payloads contain escaped JSON keys and values.  Only inspect the
+    # profile fields used by the reference flow, then apply the same phone
+    # matcher to those values.
+    field_pattern = re.compile(
+        r"(?:signature|profile_signature|desc|description|bio|intro|"
+        r"custom_verify|enterprise_verify_reason|title)"
+        r"\\?['\"]?\s*:\s*\\?['\"]([^\\\"']{0,800})",
+        re.IGNORECASE,
+    )
+    for match in field_pattern.finditer(text):
+        value = match.group(1).replace(r"\\n", "\n").replace(r"\\u0026", "&")
+        if value and value not in sources:
+            sources.append(value)
+    return sources
 
 
 PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
@@ -1631,6 +1711,127 @@ class EdgeBrowserService:
                     inserted,
                     duplicate,
                     context.storage_state(),
+                )
+            finally:
+                if browser.is_connected():
+                    browser.close()
+
+    def collect_user_phones(
+        self,
+        storage_state: Dict[str, Any],
+        sec_uids: Sequence[str],
+        stop_event: threading.Event,
+        progress: ProgressCallback,
+        on_phone: Callable[[str, str], int],
+    ) -> PhoneCollectionResult:
+        """Resolve phones for existing comment users without recollecting comments."""
+        edge_path = self.require_edge()
+        unique_ids = []
+        seen = set()
+        for value in sec_uids:
+            sec_uid = _clean_text(value)
+            if sec_uid and sec_uid not in seen:
+                seen.add(sec_uid)
+                unique_ids.append(sec_uid)
+        if not unique_ids:
+            return PhoneCollectionResult("success", "没有待采集手机号的用户。")
+
+        progress("正在启动无头 Edge，按已有用户 ID 读取手机号...")
+        processed = matched = updated = 0
+        failures = 0
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=str(edge_path),
+                headless=True,
+            )
+            try:
+                context = self._new_context(browser, storage_state)
+
+                def read_profile(sec_uid: str) -> Tuple[str, int, bool]:
+                    api_status = 0
+                    sources: List[str] = []
+                    try:
+                        response = context.request.get(
+                            user_detail_api_url(sec_uid),
+                            timeout=15000,
+                            headers={
+                                "accept": "application/json, text/plain, */*",
+                                "referer": DOUYIN_ORIGIN + "/",
+                            },
+                        )
+                        api_status = int(response.status)
+                        if response.ok:
+                            sources.extend(
+                                profile_phone_sources_from_payload(response.json(), sec_uid)
+                            )
+                    except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
+                        pass
+
+                    phone = _extract_phone(*sources)
+                    if phone:
+                        return phone, api_status, False
+
+                    # The reference build falls back to the public user page's
+                    # RSC stream when the profile endpoint is empty or rate
+                    # limited.  This still uses the same stored session.
+                    try:
+                        page_response = context.request.get(
+                            "{}/user/{}".format(DOUYIN_ORIGIN, quote(sec_uid, safe="")),
+                            timeout=15000,
+                            headers={
+                                "accept": "text/html,application/xhtml+xml",
+                                "referer": DOUYIN_ORIGIN + "/",
+                            },
+                        )
+                        if page_response.ok:
+                            sources.extend(profile_phone_sources_from_rsc(page_response.text()))
+                    except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
+                        pass
+                    return _extract_phone(*sources), api_status, True
+
+                for index, sec_uid in enumerate(unique_ids, start=1):
+                    if stop_event.is_set():
+                        return PhoneCollectionResult(
+                            "canceled",
+                            "手机号采集已停止，已写入的数据不会丢失。",
+                            processed, matched, updated, context.storage_state(),
+                        )
+                    progress("正在读取第 {}/{} 个用户：{}".format(index, len(unique_ids), sec_uid))
+                    phone, api_status, used_fallback = read_profile(sec_uid)
+                    processed += 1
+                    if phone:
+                        matched += 1
+                        updated_count = max(0, int(on_phone(sec_uid, phone)))
+                        updated += updated_count
+                        progress("用户 {}：识别到手机号 {}，更新 {} 条已有数据。".format(
+                            sec_uid, phone, updated_count
+                        ))
+                    elif api_status >= 400:
+                        failures += 1
+                        progress("用户 {}：资料接口 HTTP {}，未识别到手机号。".format(
+                            sec_uid, api_status
+                        ))
+                    else:
+                        progress("用户 {}：资料中没有手机号。{}".format(
+                            sec_uid, "已尝试用户页补读。" if used_fallback else ""
+                        ))
+                    if index < len(unique_ids):
+                        stop_event.wait(0.35)
+
+                return PhoneCollectionResult(
+                    "success",
+                    "手机号采集完成：处理 {} 个用户，识别 {} 个手机号，更新 {} 条数据，失败 {} 个。".format(
+                        processed, matched, updated, failures
+                    ),
+                    processed,
+                    matched,
+                    updated,
+                    context.storage_state(),
+                )
+            except (PlaywrightError, PlaywrightTimeoutError) as error:
+                return PhoneCollectionResult(
+                    "failed", "手机号采集失败：{}".format(self._safe_error(error)),
+                    processed, matched, updated,
                 )
             finally:
                 if browser.is_connected():

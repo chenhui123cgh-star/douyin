@@ -27,6 +27,8 @@ from dyops.browser import (
     merge_profiles,
     profile_from_payload,
     profile_from_storage_state,
+    profile_phone_sources_from_payload,
+    profile_phone_sources_from_rsc,
     user_details_from_payload,
     user_detail_api_url,
     video_records_from_payload,
@@ -264,6 +266,21 @@ class VideoParserTests(unittest.TestCase):
         self.assertIn("/aweme/v1/web/user/profile/other/?", url)
         self.assertIn("sec_user_id=sec-user-1", url)
         self.assertIn("aid=6383", url)
+
+    def test_profile_phone_sources_use_public_profile_fields(self) -> None:
+        payload = {
+            "data": {"user": {
+                "sec_uid": "sec-phone",
+                "signature": "联系 13800138000",
+                "special_state_info": {"title": "认证 13900139000"},
+            }}
+        }
+        sources = profile_phone_sources_from_payload(payload, "sec-phone")
+        self.assertIn("联系 13800138000", sources)
+        self.assertIn("认证 13900139000", sources)
+        self.assertEqual(profile_phone_sources_from_rsc(
+            r'"desc":"请联系 13900139000"'
+        ), ["请联系 13900139000"])
 
     def test_separate_reply_payload_uses_requested_parent_id(self) -> None:
         rows = comment_records_from_payload(
@@ -593,6 +610,17 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(
             self.database.get_cached_comment_profile("sec-shared")["profile_signature"],
             "公开简介",
+        )
+
+    def test_phone_queue_returns_distinct_users_missing_phone(self) -> None:
+        self.database.save_comment_batch([
+            CommentRecord("phone-1", "v-1", sec_uid="sec-phone-1"),
+            CommentRecord("phone-2", "v-2", sec_uid="sec-phone-1"),
+            CommentRecord("phone-3", "v-3", sec_uid="sec-phone-2", phone_contact="13800138000"),
+        ])
+        self.assertEqual(
+            self.database.list_comment_sec_uids_missing_phone(),
+            ["sec-phone-1"],
         )
 
     def test_comment_records_survive_legacy_video_delete_cascade(self) -> None:

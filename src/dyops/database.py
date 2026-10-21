@@ -1210,6 +1210,16 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    def list_comment_sec_uids_missing_phone(self) -> List[str]:
+        """Return distinct stored user IDs whose phone field is still empty."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT sec_uid FROM comments
+                   WHERE sec_uid <> '' AND phone_contact = ''
+                   GROUP BY sec_uid ORDER BY MIN(rowid)"""
+            ).fetchall()
+        return [str(row["sec_uid"]) for row in rows if str(row["sec_uid"] or "").strip()]
+
     def list_comments(self, aweme_id: Optional[str] = None):
         with self.connect() as connection:
             if aweme_id:
