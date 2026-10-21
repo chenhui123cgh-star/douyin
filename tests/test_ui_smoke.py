@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from PySide6.QtWidgets import QApplication, QPushButton
+
+from dyops.browser import EdgeBrowserService
+from dyops.config import AppConfig, find_edge_executable
+from dyops.database import Database
+from dyops.fonts import load_chinese_ui_font
+from dyops.models import VideoRecord
+from dyops.security import CredentialStore
+from dyops.ui import MainWindow
+
+
+@unittest.skipUnless(os.name == "nt", "Windows desktop smoke test")
+class UiSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_main_window_constructs(self) -> None:
+        edge_path = find_edge_executable()
+        self.assertIsNotNone(edge_path)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = AppConfig(
+                database_path=Path(temp_dir) / "ui.db",
+                edge_executable=edge_path,
+            )
+            database = Database(config.database_path)
+            database.initialize()
+            window = MainWindow(
+                database=database,
+                credentials=CredentialStore(),
+                browser_service=EdgeBrowserService(config),
+                edge_path=str(edge_path),
+            )
+            self.assertEqual(window.stack.count(), 9)
+            self.assertEqual(window.windowTitle(), "数据运营台")
+            self.assertEqual(window.stack.widget(2), window.video_page)
+            window.video_page.keyword_input.setPlainText("风景\n旅行")
+            keywords, collection_config = window.video_page.collection_config()
+            self.assertEqual(keywords, ["风景", "旅行"])
+            self.assertTrue(collection_config["headless"])
+            self.assertEqual(collection_config["sort"], "general")
+            self.assertEqual(collection_config["publish_time"], "all")
+            self.assertNotIn("max_count", collection_config)
+            self.assertFalse(hasattr(window.video_page, "duration_combo"))
+            self.assertFalse(hasattr(window.video_page, "max_count_spin"))
+            self.assertFalse(hasattr(window.video_page, "preview_label"))
+            self.assertTrue(window.video_page.log_panel.isHidden())
+            window.video_page.begin_collection_logs("正在启动无头 Edge...")
+            window.video_page.append_collection_log("关键词：风景，已收到搜索结果")
+            self.assertFalse(window.video_page.log_panel.isHidden())
+            self.assertEqual(window.video_page.log_panel.count_label.text(), "2")
+            self.assertIn("关键词：风景", window.video_page.log_panel.output.toPlainText())
+            window.video_page.log_panel.close_button.click()
+            self.assertTrue(window.video_page.log_panel.isHidden())
+            self.assertEqual(window.video_page.result_count_label.text(), "累计 0 条")
+            self.assertEqual(window.video_page.account_policy_label.objectName(), "accountPolicyHint")
+            self.assertEqual(
+                window.video_page.controls_row.indexOf(window.video_page.operation_status), -1
+            )
+            window.video_page.set_operation_message("采集状态仅显示在日志和状态栏")
+            self.assertFalse(window.video_page.operation_status.isVisible())
+            self.assertFalse(hasattr(window.video_page, "task_page_size_combo"))
+            self.assertFalse(hasattr(window.video_page, "previous_task_page_button"))
+            self.assertFalse(hasattr(window.video_page, "next_task_page_button"))
+            self.assertFalse(hasattr(window.video_page, "headless_checkbox"))
+            self.assertFalse(hasattr(window.video_page, "select_all_records"))
+            self.assertFalse(hasattr(window.video_page, "delete_records_button"))
+            headers = [
+                window.video_page.result_table.horizontalHeaderItem(index).text()
+                for index in range(window.video_page.result_table.columnCount())
+            ]
+            self.assertIn("账号名", headers)
+            self.assertIn("UID", headers)
+            self.assertIn("视频链接", headers)
+            self.assertEqual(
+                headers[:8], ["序号", "视频标题", "账号名", "抖音号", "点赞", "评论", "关键词", "发布时间"]
+            )
+            self.assertFalse(any(name in headers for name in ("播放", "推荐", "赞赏", "性别", "年龄")))
+            window.video_page.set_results([
+                {"aweme_id": "v1", "description": "第一条"},
+                {"aweme_id": "v2", "description": "第二条"},
+            ])
+            self.assertEqual(window.video_page.result_table.item(0, 0).text(), "1")
+            self.assertEqual(window.video_page.result_table.item(1, 0).text(), "2")
+            self.assertEqual(
+                window.video_page.task_table.verticalHeader().defaultSectionSize(), 32
+            )
+            self.assertEqual(
+                window.video_page.result_table.verticalHeader().defaultSectionSize(), 30
+            )
+            buttons = window.findChildren(QPushButton)
+            self.assertTrue(all(not button.icon().isNull() for button in window.nav_buttons))
+            self.assertTrue(window.accounts_page.login_button.icon().isNull())
+            self.assertTrue(window.accounts_page.validate_button.icon().isNull())
+            self.assertTrue(any(button.text() == "登录账号" for button in buttons))
+            self.assertFalse(any(button.text() == "编辑备注" for button in buttons))
+            self.assertFalse(any(button.text() == "创建任务" for button in buttons))
+            self.assertFalse(any(button.text() == "日志审计" for button in buttons))
+            self.assertFalse(hasattr(window.video_page, "account_combo"))
+            account_id = database.create_account("分页测试账号", b"state")
+            for index in range(25):
+                database.create_video_task(account_id, ["词{}".format(index)], {})
+            retained_task_id = database.create_video_task(account_id, ["保留结果"], {})
+            database.save_video_batch(
+                retained_task_id,
+                "保留结果",
+                [VideoRecord(aweme_id="retained-video", description="切换后仍显示")],
+            )
+            later_task_id = database.create_video_task(account_id, ["后续结果"], {})
+            database.save_video_batch(
+                later_task_id,
+                "后续结果",
+                [VideoRecord(aweme_id="later-video", description="跨记录继续累计")],
+            )
+            window.refresh_video_page()
+            self.assertEqual(window.video_page.task_table.rowCount(), 27)
+            self.assertEqual(
+                window.video_page.task_table.horizontalHeaderItem(0).text(), "序号"
+            )
+            self.assertEqual(window.video_page.task_table.item(0, 0).text(), "1")
+            window.select_all_video_records()
+            self.assertEqual(len(window.video_page.selected_task_ids()), 27)
+            window.refresh_video_page(retained_task_id)
+            window.video_page.tabs.setCurrentIndex(1)
+            self.assertEqual(window.video_page.result_table.rowCount(), 2)
+            window._select_page(0)
+            window._select_page(2)
+            window.video_page.tabs.setCurrentIndex(0)
+            window.video_page.tabs.setCurrentIndex(1)
+            self.assertEqual(window.video_page.result_table.rowCount(), 2)
+            self.assertEqual(
+                window.video_page.result_table.item(0, 1).text(), "切换后仍显示"
+            )
+            self.assertEqual(
+                window.video_page.result_table.item(1, 1).text(), "跨记录继续累计"
+            )
+            window._select_page(0)
+            window._select_page(2)
+            window.video_page.tabs.setCurrentIndex(1)
+            self.assertEqual(window.video_page.result_table.rowCount(), 2)
+            self.assertEqual(window.video_page.result_count_label.text(), "累计 2 条")
+            self.assertFalse(window.video_page.operation_status.isVisible())
+            window.refresh_video_results("")
+            self.assertEqual(window.video_page.result_table.rowCount(), 2)
+            window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
