@@ -926,6 +926,9 @@ def page_needs_human(page: Page) -> bool:
     if "captcha" in url or "verify" in url:
         return True
     try:
+        title = page.title().lower()
+        if any(marker in title for marker in ("验证码", "验证", "captcha", "verify")):
+            return True
         body_text = page.locator("body").inner_text(timeout=800)
     except (PlaywrightError, PlaywrightTimeoutError):
         return False
