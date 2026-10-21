@@ -392,16 +392,13 @@ def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -
             sec_uid = _clean_text(
                 value.get("sec_uid") or value.get("sec_user_id")
             ) or inherited_sec_uid
-            if target_sec_uid and sec_uid and sec_uid != target_sec_uid:
-                # Continue into nested profile containers because some
-                # responses place sec_uid on a parent object.
-                for key in PROFILE_CONTAINER_KEYS | {"data", "result", "user_data"}:
-                    child = value.get(key)
-                    if isinstance(child, (dict, list, tuple)):
-                        visit(child, depth + 1, sec_uid)
-                return
+            # The endpoint is already scoped by ``sec_user_id``. Some valid
+            # responses omit that field, while others put a container UID on
+            # a wrapper object. Do not discard the nested signature just
+            # because the wrapper UID differs or is absent.
             for key in PROFILE_SIGNATURE_KEYS + (
                 "custom_verify", "enterprise_verify_reason", "authentication",
+                "nickname", "display_name", "name", "text", "content",
             ):
                 if key in value:
                     add(value.get(key))
@@ -412,7 +409,8 @@ def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -
                     add(container.get("custom_verify"))
             for key in (
                 "data", "result", "special_state_info", "authentication_info",
-                "user_info", "user", "profile", "user_data",
+                "user_info", "user", "profile", "user_data", "comment",
+                "comments", "comment_info",
             ):
                 child = value.get(key)
                 if isinstance(child, (dict, list, tuple)):
@@ -610,7 +608,7 @@ def comment_records_from_payload(
                             or _profile_value(user_nodes, ("ip_label", "ip_location"))
                         ),
                         phone_contact=(
-                            _extract_phone(nickname, signature) if extract_phone else ""
+                            _extract_phone(content, nickname, signature) if extract_phone else ""
                         ),
                         wechat_contact=(
                             _extract_wechat(signature) if extract_wechat else ""
@@ -667,6 +665,7 @@ class CommentResponseCollector:
         self.reply_count = 0
         self.http_statuses: List[int] = []
         self.parse_failures = 0
+        self.response_urls: List[str] = []
 
     def observe(self, response: Any) -> None:
         path = urlsplit(response.url).path.lower()
@@ -678,6 +677,8 @@ class CommentResponseCollector:
         self.response_seen = True
         self.reply_response_seen = self.reply_response_seen or is_reply_response
         self.http_statuses.append(int(response.status))
+        if len(self.response_urls) < 12:
+            self.response_urls.append(str(response.url)[:220])
         if not response.ok:
             return
         try:
@@ -1446,15 +1447,19 @@ class EdgeBrowserService:
                 # the same origin, cookies, and browser fingerprint.
                 detail_page = page
                 try:
+                    progress("正在打开视频页面：{}".format(aweme_id))
                     page.goto(
                         "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe="")),
                         wait_until="domcontentloaded",
                         timeout=self.config.validation_timeout_seconds * 1000,
                     )
                     page.wait_for_timeout(2500)
+                    progress("视频页面已加载：{}".format(page.url[:180]))
                 except PlaywrightTimeoutError:
+                    progress("视频页面加载超时：{}".format(page.url[:180]))
                     return CommentCollectionResult("failed", "视频评论页加载超时。")
                 if page_needs_human(page):
+                    progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。")
                     return CommentCollectionResult(
                         "needs_human", "检测到页面验证，评论采集已暂停；请先在账号管理中完成验证。",
                         storage_state=context.storage_state(),
@@ -1663,6 +1668,11 @@ class EdgeBrowserService:
 
                 context.remove_listener("response", collector.observe)
                 if not collector.response_seen:
+                    progress(
+                        "评论接口诊断：未捕获评论列表响应；HTTP 状态记录 {}；解析失败 {} 次。".format(
+                            collector.http_statuses[-6:] or "无", collector.parse_failures
+                        )
+                    )
                     try:
                         page_title = page.title().strip()[:100]
                     except PlaywrightError:
@@ -1679,12 +1689,23 @@ class EdgeBrowserService:
                     )
                 failed_statuses = [status for status in collector.http_statuses if status >= 400]
                 if failed_statuses and not collector.received_count:
+                    progress(
+                        "评论接口诊断：捕获响应 {} 个，状态 {}，解析到 0 条。".format(
+                            len(collector.http_statuses), collector.http_statuses[-6:]
+                        )
+                    )
                     status_text = ",".join(str(status) for status in failed_statuses[-3:])
                     return CommentCollectionResult(
                         "failed", "评论接口请求失败，HTTP 状态：{}。".format(status_text),
                         inserted, duplicate, context.storage_state(),
                     )
                 if not collector.received_count:
+                    progress(
+                        "评论接口诊断：响应已到达但记录数为 0，解析失败 {} 次；响应地址 {}。".format(
+                            collector.parse_failures,
+                            collector.response_urls[-1] if collector.response_urls else "无",
+                        )
+                    )
                     return CommentCollectionResult(
                         "failed",
                         "评论接口已响应，但没有解析到评论记录（解析失败 {} 次）。".format(
@@ -1696,6 +1717,11 @@ class EdgeBrowserService:
                     "评论列表读取结束：接口收到 {} 条（含二级回复 {} 条），新增 {}，重复 {}。".format(
                         collector.received_count, collector.reply_count,
                         inserted, duplicate
+                    )
+                )
+                progress(
+                    "评论接口诊断：响应 {} 个，HTTP {}。".format(
+                        len(collector.http_statuses), collector.http_statuses[-6:] or "无"
                     )
                 )
                 if fetch_user_detail:
@@ -1729,6 +1755,7 @@ class EdgeBrowserService:
         stop_event: threading.Event,
         progress: ProgressCallback,
         on_phone: Callable[[str, str], int],
+        on_result: Optional[Callable[[str, str, str], None]] = None,
     ) -> PhoneCollectionResult:
         """Resolve phones for existing comment users without recollecting comments."""
         edge_path = self.require_edge()
@@ -1815,15 +1842,21 @@ class EdgeBrowserService:
                         matched += 1
                         updated_count = max(0, int(on_phone(sec_uid, phone)))
                         updated += updated_count
+                        if on_result:
+                            on_result(sec_uid, "matched", "")
                         progress("用户 {}：识别到手机号 {}，更新 {} 条已有数据。".format(
                             sec_uid, phone, updated_count
                         ))
                     elif api_status >= 400:
                         failures += 1
+                        if on_result:
+                            on_result(sec_uid, "failed", "HTTP {}".format(api_status))
                         progress("用户 {}：资料接口 HTTP {}，未识别到手机号。".format(
                             sec_uid, api_status
                         ))
                     else:
+                        if on_result:
+                            on_result(sec_uid, "empty", "")
                         progress("用户 {}：资料中没有手机号。{}".format(
                             sec_uid, "已尝试用户页补读。" if used_fallback else ""
                         ))

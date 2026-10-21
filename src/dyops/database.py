@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import re
 import sqlite3
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
@@ -20,6 +21,9 @@ from .models import (
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+_PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
 
 class Database:
@@ -153,6 +157,10 @@ class Database:
                     gender TEXT NOT NULL DEFAULT '',
                     ip_label TEXT NOT NULL DEFAULT '',
                     phone_contact TEXT NOT NULL DEFAULT '',
+                    phone_status TEXT NOT NULL DEFAULT 'pending',
+                    phone_checked_at TEXT,
+                    phone_attempts INTEGER NOT NULL DEFAULT 0,
+                    phone_error TEXT NOT NULL DEFAULT '',
                     wechat_contact TEXT NOT NULL DEFAULT '',
                     first_collected_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -192,6 +200,10 @@ class Database:
             self._ensure_video_columns(connection)
             self._ensure_comment_columns(connection)
             self._ensure_comments_are_independent(connection)
+            connection.execute(
+                "UPDATE comments SET phone_status = 'matched' "
+                "WHERE phone_contact <> '' AND COALESCE(phone_status, '') IN ('', 'pending')"
+            )
             connection.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
                 (utc_now(),),
@@ -311,6 +323,10 @@ class Database:
             "gender": "TEXT NOT NULL DEFAULT ''",
             "ip_label": "TEXT NOT NULL DEFAULT ''",
             "phone_contact": "TEXT NOT NULL DEFAULT ''",
+            "phone_status": "TEXT NOT NULL DEFAULT 'pending'",
+            "phone_checked_at": "TEXT",
+            "phone_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "phone_error": "TEXT NOT NULL DEFAULT ''",
             "wechat_contact": "TEXT NOT NULL DEFAULT ''",
         }
         for name, declaration in additions.items():
@@ -328,6 +344,7 @@ class Database:
             "aweme_id", "comment_id", "content", "nickname", "uid", "sec_uid", "create_time",
             "digg_count", "reply_count", "parent_comment_id", "root_comment_id",
             "reply_id", "profile_signature", "gender", "ip_label", "phone_contact",
+            "phone_status", "phone_checked_at", "phone_attempts", "phone_error",
             "wechat_contact", "first_collected_at", "updated_at",
         ]
         connection.execute("DROP TABLE IF EXISTS comments_independent")
@@ -349,6 +366,10 @@ class Database:
                 gender TEXT NOT NULL DEFAULT '',
                 ip_label TEXT NOT NULL DEFAULT '',
                 phone_contact TEXT NOT NULL DEFAULT '',
+                phone_status TEXT NOT NULL DEFAULT 'pending',
+                phone_checked_at TEXT,
+                phone_attempts INTEGER NOT NULL DEFAULT 0,
+                phone_error TEXT NOT NULL DEFAULT '',
                 wechat_contact TEXT NOT NULL DEFAULT '',
                 first_collected_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -1103,8 +1124,9 @@ class Database:
                         aweme_id, comment_id, content, nickname, uid, sec_uid, create_time,
                         digg_count, reply_count, parent_comment_id, root_comment_id,
                         reply_id, profile_signature, gender, ip_label, phone_contact,
+                        phone_status, phone_checked_at, phone_attempts, phone_error,
                         wechat_contact, first_collected_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.aweme_id,
@@ -1123,6 +1145,10 @@ class Database:
                         item.gender,
                         item.ip_label,
                         item.phone_contact,
+                        "matched" if item.phone_contact else "pending",
+                        now if item.phone_contact else None,
+                        0,
+                        "",
                         item.wechat_contact,
                         now,
                         now,
@@ -1145,6 +1171,10 @@ class Database:
                                     WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
                                 phone_contact = CASE
                                     WHEN phone_contact = '' AND ? <> '' THEN ? ELSE phone_contact END,
+                                phone_status = CASE
+                                    WHEN ? <> '' THEN 'matched' ELSE phone_status END,
+                                phone_checked_at = CASE
+                                    WHEN ? <> '' THEN ? ELSE phone_checked_at END,
                                 wechat_contact = CASE
                                     WHEN wechat_contact = '' AND ? <> '' THEN ? ELSE wechat_contact END,
                                 updated_at = ?
@@ -1154,6 +1184,7 @@ class Database:
                                 item.sec_uid, item.sec_uid,
                                 item.profile_signature, item.profile_signature,
                                 item.phone_contact, item.phone_contact,
+                                item.phone_contact, item.phone_contact, now,
                                 item.wechat_contact, item.wechat_contact,
                                 now, item.aweme_id, item.comment_id,
                             ),
@@ -1179,6 +1210,8 @@ class Database:
                     nickname = CASE WHEN nickname = '' AND ? <> '' THEN ? ELSE nickname END,
                     profile_signature = CASE WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
                     phone_contact = CASE WHEN phone_contact = '' AND ? <> '' THEN ? ELSE phone_contact END,
+                    phone_status = CASE WHEN ? <> '' THEN 'matched' ELSE phone_status END,
+                    phone_checked_at = CASE WHEN ? <> '' THEN ? ELSE phone_checked_at END,
                     wechat_contact = CASE WHEN wechat_contact = '' AND ? <> '' THEN ? ELSE wechat_contact END,
                     updated_at = ?
                     WHERE sec_uid = ? AND (
@@ -1189,8 +1222,8 @@ class Database:
                     )""",
                 (
                     nickname, nickname, profile_signature, profile_signature,
-                    phone_contact, phone_contact, wechat_contact, wechat_contact,
-                    now, sec_uid, nickname, profile_signature, phone_contact,
+                    phone_contact, phone_contact, phone_contact, phone_contact, now,
+                    wechat_contact, wechat_contact, now, sec_uid, nickname, profile_signature, phone_contact,
                     wechat_contact,
                 ),
             )
@@ -1211,14 +1244,56 @@ class Database:
         return dict(row) if row else None
 
     def list_comment_sec_uids_missing_phone(self) -> List[str]:
-        """Return distinct stored user IDs whose phone field is still empty."""
+        """Return users that still need a phone lookup.
+
+        ``empty`` means the profile was checked and had no number, so it is
+        deliberately excluded from later runs. Transient HTTP failures remain
+        retryable through the ``failed`` state.
+        """
         with self.connect() as connection:
             rows = connection.execute(
                 """SELECT sec_uid FROM comments
                    WHERE sec_uid <> '' AND phone_contact = ''
+                     AND COALESCE(phone_status, 'pending') IN ('pending', 'failed')
                    GROUP BY sec_uid ORDER BY MIN(rowid)"""
             ).fetchall()
         return [str(row["sec_uid"]) for row in rows if str(row["sec_uid"] or "").strip()]
+
+    def find_local_phone_for_sec_uid(self, sec_uid: str) -> str:
+        """Find a mobile number already present in stored comment/profile text."""
+        sec_uid = str(sec_uid or "").strip()
+        if not sec_uid:
+            return ""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT content, nickname, profile_signature FROM comments
+                   WHERE sec_uid = ? ORDER BY rowid ASC""", (sec_uid,)
+            ).fetchall()
+        for row in rows:
+            for value in row:
+                match = _PHONE_PATTERN.search(str(value or ""))
+                if match:
+                    phone = re.sub(r"[\s-]", "", match.group(0))
+                    if len(phone) == 11:
+                        return phone
+        return ""
+
+    def mark_phone_attempt(self, sec_uid: str, status: str, error_message: str = "") -> int:
+        """Persist the result of one profile lookup for every comment by user."""
+        sec_uid = str(sec_uid or "").strip()
+        if not sec_uid:
+            return 0
+        status = status if status in {"matched", "empty", "failed"} else "failed"
+        now = utc_now()
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """UPDATE comments SET phone_status = ?, phone_checked_at = ?,
+                    phone_attempts = COALESCE(phone_attempts, 0) + 1,
+                    phone_error = ?, updated_at = ? WHERE sec_uid = ?""",
+                (status, now, str(error_message or "")[:400], now, sec_uid),
+            )
+            connection.commit()
+            return max(0, int(cursor.rowcount))
 
     def list_comments(self, aweme_id: Optional[str] = None):
         with self.connect() as connection:

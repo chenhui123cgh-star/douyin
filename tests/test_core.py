@@ -625,6 +625,25 @@ class DatabaseTests(unittest.TestCase):
             ["sec-phone-1"],
         )
 
+    def test_phone_queue_remembers_checked_empty_users(self) -> None:
+        self.database.save_comment_batch([
+            CommentRecord("phone-empty", "v-empty", sec_uid="sec-empty"),
+        ])
+        self.assertEqual(self.database.mark_phone_attempt("sec-empty", "empty"), 1)
+        self.assertEqual(self.database.list_comment_sec_uids_missing_phone(), [])
+
+    def test_phone_queue_uses_number_already_in_stored_comment(self) -> None:
+        self.database.save_comment_batch([
+            CommentRecord(
+                "phone-local", "v-local", content="联系 13800138000",
+                sec_uid="sec-local",
+            ),
+        ])
+        self.assertEqual(
+            self.database.find_local_phone_for_sec_uid("sec-local"),
+            "13800138000",
+        )
+
     def test_comment_records_survive_legacy_video_delete_cascade(self) -> None:
         legacy_database = Database(Path(self.temp_dir.name) / "legacy-cascade.db")
         with legacy_database.connect() as connection:

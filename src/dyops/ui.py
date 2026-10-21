@@ -1627,6 +1627,7 @@ class MainWindow(QMainWindow):
         self._active_surface: Optional[QWidget] = None
         self._pending_video_restart: Optional[str] = None
         self._pending_video_verification: Optional[str] = None
+        self._pending_comment_verification: Optional[str] = None
 
         self.setWindowTitle("数据运营台")
         self.setMinimumSize(980, 640)
@@ -1896,8 +1897,11 @@ class MainWindow(QMainWindow):
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
         include_replies = self.comment_page.replies_option.isChecked()
+        phone_requested = self.comment_page.phone_option.isChecked()
 
         def task(stop, progress):
+            if phone_requested:
+                progress("本次评论采集已隔离手机号读取；手机号只会在单独按钮启动后处理，不影响评论采集。")
             total_inserted = total_duplicates = 0
             failed_videos = 0
             last_state = None
@@ -1992,6 +1996,11 @@ class MainWindow(QMainWindow):
                     self.credentials.encrypt_json(value.storage_state),
                     status,
                 )
+            if value.status == "needs_human":
+                self.database.open_verification_incident(account.id, value.message)
+                self._pending_comment_verification = account.id
+            elif value.status == "success":
+                self.database.resolve_verification_incidents(account.id)
             self.refresh_accounts()
             self.refresh_comment_page()
             self.comment_page.operation_status.setText(value.message)
@@ -2030,6 +2039,35 @@ class MainWindow(QMainWindow):
             return
 
         def task(stop, progress):
+            remaining = []
+            local_matched = 0
+            # First inspect data already stored with the comment. This is the
+            # same source order used by the reference flow and avoids a
+            # profile request when the number is already visible in the
+            # comment, nickname, or public signature.
+            for sec_uid in sec_uids:
+                if stop.is_set():
+                    return PhoneCollectionResult(
+                        "canceled", "手机号采集已停止，已写入的数据不会丢失。",
+                        local_matched, local_matched, local_matched,
+                    )
+                local_phone = self.database.find_local_phone_for_sec_uid(sec_uid)
+                if local_phone:
+                    updated_count = self.database.enrich_comments_by_sec_uid(
+                        sec_uid, phone_contact=local_phone
+                    )
+                    self.database.mark_phone_attempt(sec_uid, "matched")
+                    local_matched += 1
+                    self.comment_batch_saved.emit("")
+                    progress("用户 {}：从已采集评论文本识别到手机号，更新 {} 条。".format(
+                        sec_uid, updated_count
+                    ))
+                else:
+                    remaining.append(sec_uid)
+            progress("手机号补采：共 {} 个用户，已从本地命中 {} 个，需读取资料 {} 个。".format(
+                len(sec_uids), local_matched, len(remaining)
+            ))
+
             def update_phone(sec_uid: str, phone: str) -> int:
                 updated = self.database.enrich_comments_by_sec_uid(
                     sec_uid, phone_contact=phone
@@ -2039,12 +2077,27 @@ class MainWindow(QMainWindow):
                 return updated
 
             try:
-                return self.browser_service.collect_user_phones(
+                remote_result = self.browser_service.collect_user_phones(
                     storage_state=storage_state,
-                    sec_uids=sec_uids,
+                    sec_uids=remaining,
                     stop_event=stop,
                     progress=progress,
                     on_phone=update_phone,
+                    on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
+                        sec_uid, status, error
+                    ),
+                )
+                return PhoneCollectionResult(
+                    remote_result.status,
+                    "手机号采集完成：本地命中 {} 个，资料读取处理 {} 个，识别手机号 {} 个，更新 {} 条。".format(
+                        local_matched, remote_result.processed_count,
+                        local_matched + remote_result.matched_count,
+                        local_matched + remote_result.updated_count,
+                    ),
+                    local_matched + remote_result.processed_count,
+                    local_matched + remote_result.matched_count,
+                    local_matched + remote_result.updated_count,
+                    remote_result.storage_state,
                 )
             except Exception as error:
                 return PhoneCollectionResult(
@@ -2668,6 +2721,16 @@ class MainWindow(QMainWindow):
                 0,
                 lambda task_id=verification_task_id: self.start_video_verification(
                     task_id
+                ),
+            )
+            return
+        comment_verification_account = self._pending_comment_verification
+        self._pending_comment_verification = None
+        if comment_verification_account:
+            QTimer.singleShot(
+                0,
+                lambda account_id=comment_verification_account: self.start_verification(
+                    account_id
                 ),
             )
 
