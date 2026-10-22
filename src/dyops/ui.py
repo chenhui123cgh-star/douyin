@@ -267,6 +267,15 @@ class CommentCollectionPage(QWidget):
         self.configure_filter_button.setObjectName("secondaryButton")
         self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
         controls_layout.addWidget(self.configure_filter_button)
+        controls_layout.addWidget(QLabel("采集方式"))
+        self.collection_mode = QComboBox()
+        self.collection_mode.addItem("快速模式（一般）", "fast")
+        self.collection_mode.addItem("全量模式（较慢）", "full")
+        self.collection_mode.setFixedWidth(142)
+        self.collection_mode.setToolTip(
+            "快速模式保留当前评论采集流程；全量模式按正式版 8.0 的评论、用户资料和手机号接口链路执行，速度较慢。"
+        )
+        controls_layout.addWidget(self.collection_mode)
         controls_layout.addStretch(1)
         self.operation_status = QLabel("等待推送视频")
         self.operation_status.setObjectName("mutedLabel")
@@ -1954,12 +1963,22 @@ class MainWindow(QMainWindow):
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
         include_replies = self.comment_page.replies_option.isChecked()
+        collection_mode = str(
+            self.comment_page.collection_mode.currentData() or "fast"
+        )
+        full_mode = collection_mode == "full"
         def task(stop, progress):
             total_inserted = total_duplicates = 0
             failed_videos = 0
             last_state = None
             final_status = "success"
             messages = []
+            progress(
+                "采集方式：{}。".format(
+                    "全量模式（较慢，包含用户资料和手机号接口链路）"
+                    if full_mode else "快速模式（一般）"
+                )
+            )
             for index, aweme_id in enumerate(video_ids, start=1):
                 if stop.is_set():
                     final_status = "canceled"
@@ -2026,6 +2045,88 @@ class MainWindow(QMainWindow):
                         "failed", str(error).splitlines()[0][:400]
                     )
                 last_state = result.storage_state or last_state
+
+                if full_mode and result.status == "success":
+                    # The full 8.0 flow resolves phones after the comment
+                    # pages have produced SecUIDs.  Reuse the same reference,
+                    # desktop and public-page fallbacks as the standalone
+                    # phone collector, while updating this video's rows.
+                    comment_rows = self.database.list_comments(aweme_id)
+                    sec_uids = list(dict.fromkeys(
+                        str(row.get("sec_uid") or "").strip()
+                        for row in comment_rows
+                        if str(row.get("sec_uid") or "").strip()
+                        and not str(row.get("phone_contact") or "").strip()
+                        and str(row.get("phone_status") or "pending") in {"pending", "failed"}
+                    ))
+                    if sec_uids:
+                        progress(
+                            "全量模式：按正式版 8.0 接口链路读取 {} 个评论用户手机号...".format(
+                                len(sec_uids)
+                            )
+                        )
+
+                        remaining_uids = []
+                        local_matched = 0
+                        for sec_uid in sec_uids:
+                            local_phone = self.database.find_local_phone_for_sec_uid(sec_uid)
+                            if local_phone:
+                                updated = self.database.enrich_comments_by_sec_uid(
+                                    sec_uid, phone_contact=local_phone
+                                )
+                                self.database.mark_phone_attempt(sec_uid, "matched")
+                                local_matched += 1
+                                if updated:
+                                    self.comment_batch_saved.emit("")
+                            else:
+                                remaining_uids.append(sec_uid)
+                        if local_matched:
+                            progress(
+                                "全量模式：从已有昵称、评论和简介中命中 {} 个手机号。".format(
+                                    local_matched
+                                )
+                            )
+
+                        def save_full_phone(sec_uid, phone):
+                            updated = self.database.enrich_comments_by_sec_uid(
+                                sec_uid, phone_contact=phone
+                            )
+                            if updated:
+                                self.comment_batch_saved.emit("")
+                            return updated
+
+                        try:
+                            phone_result = self.browser_service.collect_user_phones(
+                                storage_state=last_state or storage_state,
+                                sec_uids=remaining_uids,
+                                stop_event=stop,
+                                progress=progress,
+                                on_phone=save_full_phone,
+                                on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
+                                    sec_uid, status, error
+                                ),
+                            )
+                            last_state = phone_result.storage_state or last_state
+                            progress(
+                                "全量模式手机号处理完成：本地命中 {} 个，接口识别 {} 个，更新 {} 条。".format(
+                                    local_matched,
+                                    phone_result.matched_count,
+                                    phone_result.updated_count,
+                                )
+                            )
+                            if phone_result.status == "canceled":
+                                result = CommentCollectionResult(
+                                    "canceled", phone_result.message,
+                                    result.collected_count,
+                                    result.duplicate_count,
+                                    last_state,
+                                )
+                        except Exception as error:
+                            progress(
+                                "全量模式手机号读取失败，评论数据已保留：{}".format(
+                                    str(error).splitlines()[0][:300]
+                                )
+                            )
                 total_inserted += result.collected_count
                 total_duplicates += result.duplicate_count
                 status = {

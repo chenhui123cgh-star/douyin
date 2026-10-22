@@ -84,6 +84,11 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(window.comment_page.phone_option.isEnabled())
             self.assertFalse(window.comment_page.phone_option.isChecked())
             self.assertTrue(window.comment_page.replies_option.isChecked())
+            self.assertEqual(
+                [window.comment_page.collection_mode.itemData(i) for i in range(window.comment_page.collection_mode.count())],
+                ["fast", "full"],
+            )
+            self.assertEqual(window.comment_page.collection_mode.currentData(), "fast")
             self.assertFalse(window.comment_page.filter_panel.isHidden())
             window.comment_page.set_comments([
                 {"aweme_id": "v-1", "comment_id": "c-1", "content": "匹配内容" * 50},
