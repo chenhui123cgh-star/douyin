@@ -258,7 +258,7 @@ class CommentCollectionPage(QWidget):
         limit_row.addWidget(self.replies_option)
         self.phone_option = _TickCheckBox("采集手机号")
         self.phone_option.setToolTip(
-            "勾选后评论采集会在后台补全手机号；单独按钮可处理历史数据"
+            "仅供“开始采集手机号”按钮使用；评论采集时请取消勾选"
         )
         limit_row.addWidget(self.phone_option)
         controls_layout.addLayout(limit_row)
@@ -398,6 +398,9 @@ class CommentCollectionPage(QWidget):
         if limit < 1:
             self.operation_status.setText("采集上限必须是正整数")
             return
+        if self.phone_option.isChecked():
+            self._show_phone_collection_guard()
+            return
         if not self._queue_rows:
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
             return
@@ -409,6 +412,33 @@ class CommentCollectionPage(QWidget):
             self.operation_status.show()
             return
         self.phone_start_requested.emit()
+
+    def _show_phone_collection_guard(self) -> None:
+        dialog = QMessageBox(self)
+        dialog.setObjectName("phoneCollectionGuard")
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("采集方式提示")
+        dialog.setText("请取消“采集手机号”后，再开始评论采集")
+        dialog.setInformativeText(
+            "“采集手机号”仅供“开始采集手机号”按钮使用。\n"
+            "评论采集和手机号采集是两个独立流程，请先取消勾选。"
+        )
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setMinimumWidth(470)
+        dialog.setStyleSheet(
+            "QMessageBox#phoneCollectionGuard { background: #f7f9fb; }"
+            "QMessageBox#phoneCollectionGuard QLabel { color: #1f2d38; }"
+            "QMessageBox#phoneCollectionGuard QLabel#qt_msgbox_label "
+            "{ font-size: 15px; font-weight: 600; }"
+            "QMessageBox#phoneCollectionGuard QLabel#qt_msgbox_informativelabel "
+            "{ color: #63727d; font-size: 13px; line-height: 1.4; }"
+            "QMessageBox#phoneCollectionGuard QPushButton "
+            "{ min-width: 86px; min-height: 30px; padding: 0 18px; "
+            "color: #ffffff; background: #2f7eaa; border: 0; border-radius: 5px; }"
+            "QMessageBox#phoneCollectionGuard QPushButton:hover { background: #25698d; }"
+        )
+        dialog.exec()
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
