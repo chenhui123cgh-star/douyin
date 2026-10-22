@@ -1687,11 +1687,11 @@ class EdgeBrowserService:
                         added, repeated = on_batch(batch)
                         for item in batch:
                             if fetch_user_detail and item.sec_uid and item.sec_uid not in queued_sec_uids and (
-                                not item.profile_signature or extract_phone
+                                not item.profile_signature or not item.unique_id or extract_phone
                             ):
                                 queued_sec_uids.add(item.sec_uid)
                                 cached = get_cached_user_detail(item.sec_uid) if get_cached_user_detail else None
-                                if cached and cached.get("profile_signature") and (
+                                if cached and cached.get("profile_signature") and cached.get("unique_id") and (
                                     not extract_phone or cached.get("phone_contact")
                                 ):
                                     profile_cache_hits += 1
