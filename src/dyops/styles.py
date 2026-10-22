@@ -139,8 +139,8 @@ QFrame#collectionControls {
 }
 
 QFrame#collectionLogPanel {
-    background: #eef2f4;
-    border: 1px solid #c9d3da;
+    background: #ffffff;
+    border: 1px solid #d5dde3;
     border-radius: 8px;
 }
 
@@ -217,7 +217,7 @@ QTextBrowser#collectionLogOutput {
 }
 
 #collectionLogPanel QLabel#collectionLogTitle {
-    font-size: 13px;
+    font-size: 12px;
 }
 
 #compactSectionTitle {
@@ -247,7 +247,7 @@ QTextBrowser#collectionLogOutput {
 #queueTitle {
     background: transparent;
     color: #56636e;
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 600;
 }
 

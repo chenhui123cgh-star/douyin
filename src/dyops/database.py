@@ -146,6 +146,7 @@ class Database:
                     comment_id TEXT NOT NULL,
                     content TEXT NOT NULL DEFAULT '',
                     nickname TEXT NOT NULL DEFAULT '',
+                    unique_id TEXT NOT NULL DEFAULT '',
                     uid TEXT NOT NULL DEFAULT '',
                     sec_uid TEXT NOT NULL DEFAULT '',
                     create_time INTEGER NOT NULL DEFAULT 0,
@@ -318,6 +319,7 @@ class Database:
             "parent_comment_id": "TEXT NOT NULL DEFAULT ''",
             "root_comment_id": "TEXT NOT NULL DEFAULT ''",
             "reply_id": "TEXT NOT NULL DEFAULT ''",
+            "unique_id": "TEXT NOT NULL DEFAULT ''",
             "profile_signature": "TEXT NOT NULL DEFAULT ''",
             "sec_uid": "TEXT NOT NULL DEFAULT ''",
             "gender": "TEXT NOT NULL DEFAULT ''",
@@ -341,7 +343,7 @@ class Database:
         if not foreign_keys:
             return
         columns = [
-            "aweme_id", "comment_id", "content", "nickname", "uid", "sec_uid", "create_time",
+            "aweme_id", "comment_id", "content", "nickname", "unique_id", "uid", "sec_uid", "create_time",
             "digg_count", "reply_count", "parent_comment_id", "root_comment_id",
             "reply_id", "profile_signature", "gender", "ip_label", "phone_contact",
             "phone_status", "phone_checked_at", "phone_attempts", "phone_error",
@@ -354,6 +356,7 @@ class Database:
                 comment_id TEXT NOT NULL,
                 content TEXT NOT NULL DEFAULT '',
                 nickname TEXT NOT NULL DEFAULT '',
+                unique_id TEXT NOT NULL DEFAULT '',
                 uid TEXT NOT NULL DEFAULT '',
                 sec_uid TEXT NOT NULL DEFAULT '',
                 create_time INTEGER NOT NULL DEFAULT 0,
@@ -1124,18 +1127,19 @@ class Database:
                 cursor = connection.execute(
                     """
                     INSERT OR IGNORE INTO comments(
-                        aweme_id, comment_id, content, nickname, uid, sec_uid, create_time,
+                        aweme_id, comment_id, content, nickname, unique_id, uid, sec_uid, create_time,
                         digg_count, reply_count, parent_comment_id, root_comment_id,
                         reply_id, profile_signature, gender, ip_label, phone_contact,
                         phone_status, phone_checked_at, phone_attempts, phone_error,
                         wechat_contact, first_collected_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.aweme_id,
                         item.comment_id,
                         item.content,
                         item.nickname,
+                        item.unique_id,
                         item.uid,
                         item.sec_uid,
                         item.create_time,
@@ -1162,7 +1166,7 @@ class Database:
                 else:
                     duplicate += 1
                     if (
-                        item.sec_uid or item.profile_signature
+                        item.unique_id or item.sec_uid or item.profile_signature
                         or item.phone_contact or item.wechat_contact
                     ):
                         connection.execute(
@@ -1170,6 +1174,8 @@ class Database:
                             UPDATE comments
                             SET sec_uid = CASE
                                     WHEN sec_uid = '' AND ? <> '' THEN ? ELSE sec_uid END,
+                                unique_id = CASE
+                                    WHEN unique_id = '' AND ? <> '' THEN ? ELSE unique_id END,
                                 profile_signature = CASE
                                     WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
                                 phone_contact = CASE
@@ -1185,6 +1191,7 @@ class Database:
                             """,
                             (
                                 item.sec_uid, item.sec_uid,
+                                item.unique_id, item.unique_id,
                                 item.profile_signature, item.profile_signature,
                                 item.phone_contact, item.phone_contact,
                                 item.phone_contact, item.phone_contact, now,
@@ -1202,6 +1209,7 @@ class Database:
         profile_signature: str = "",
         phone_contact: str = "",
         wechat_contact: str = "",
+        unique_id: str = "",
     ) -> int:
         sec_uid = str(sec_uid or "").strip()
         if not sec_uid:
@@ -1211,6 +1219,7 @@ class Database:
             cursor = connection.execute(
                 """UPDATE comments SET
                     nickname = CASE WHEN nickname = '' AND ? <> '' THEN ? ELSE nickname END,
+                    unique_id = CASE WHEN unique_id = '' AND ? <> '' THEN ? ELSE unique_id END,
                     profile_signature = CASE WHEN profile_signature = '' AND ? <> '' THEN ? ELSE profile_signature END,
                     phone_contact = CASE WHEN phone_contact = '' AND ? <> '' THEN ? ELSE phone_contact END,
                     phone_status = CASE WHEN ? <> '' THEN 'matched' ELSE phone_status END,
@@ -1219,14 +1228,15 @@ class Database:
                     updated_at = ?
                     WHERE sec_uid = ? AND (
                         (nickname = '' AND ? <> '') OR
+                        (unique_id = '' AND ? <> '') OR
                         (profile_signature = '' AND ? <> '') OR
                         (phone_contact = '' AND ? <> '') OR
                         (wechat_contact = '' AND ? <> '')
                     )""",
                 (
-                    nickname, nickname, profile_signature, profile_signature,
+                    nickname, nickname, unique_id, unique_id, profile_signature, profile_signature,
                     phone_contact, phone_contact, phone_contact, phone_contact, now,
-                    wechat_contact, wechat_contact, now, sec_uid, nickname, profile_signature, phone_contact,
+                    wechat_contact, wechat_contact, now, sec_uid, nickname, unique_id, profile_signature, phone_contact,
                     wechat_contact,
                 ),
             )
@@ -1239,7 +1249,7 @@ class Database:
             return None
         with self.connect() as connection:
             row = connection.execute(
-                """SELECT nickname, profile_signature, phone_contact, wechat_contact
+                """SELECT nickname, unique_id, profile_signature, phone_contact, wechat_contact
                    FROM comments WHERE sec_uid = ? AND profile_signature <> ''
                    ORDER BY updated_at DESC LIMIT 1""",
                 (sec_uid,),

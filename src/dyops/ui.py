@@ -187,9 +187,9 @@ class CommentCollectionPage(QWidget):
         heading = QLabel("评论采集")
         heading.setObjectName("pageTitle")
         root.addWidget(heading)
-        self.result_table = QTableWidget(0, 14)
+        self.result_table = QTableWidget(0, 15)
         self.result_table.setHorizontalHeaderLabels(
-            ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号",
+            ["序号", "发布时间", "评论内容", "评论用户", "抖音号", "IP属地", "简介", "手机号",
              "视频ID", "父回复ID", "根评论ID", "子评论ID", "子评论数",
              "评论用户UID", "性别"]
         )
@@ -203,18 +203,19 @@ class CommentCollectionPage(QWidget):
         self.result_table.horizontalHeader().setStretchLastSection(True)
         self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for column, width in {
-            0: 76, 1: 132, 3: 150, 4: 105, 5: 190, 6: 130,
-            7: 150, 8: 135, 9: 135, 10: 135, 11: 76, 12: 145, 13: 62,
+            0: 52, 1: 132, 3: 145, 4: 125, 5: 105, 6: 190, 7: 130,
+            8: 150, 9: 135, 10: 135, 11: 135, 12: 76, 13: 145, 14: 62,
         }.items():
             self.result_table.setColumnWidth(column, width)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
-        self.result_table.horizontalHeaderItem(6).setToolTip(
+        self.result_table.horizontalHeaderItem(7).setToolTip(
             "按已有用户 ID 单独采集手机号后填写"
         )
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         queue_panel = QFrame()
         queue_panel.setObjectName("panel")
+        queue_panel.setFixedHeight(220)
         queue_layout = QVBoxLayout(queue_panel)
         queue_layout.setContentsMargins(9, 8, 9, 8)
         queue_title_row = QHBoxLayout()
@@ -560,7 +561,7 @@ class CommentCollectionPage(QWidget):
         elif action is delete_selected:
             selected = []
             for index in self.result_table.selectionModel().selectedRows():
-                row = self.result_table.item(index.row(), 7)
+                row = self.result_table.item(index.row(), 8)
                 comment = self.result_table.item(index.row(), 2)
                 if row and comment:
                     selected.append((str(row.data(Qt.ItemDataRole.UserRole) or row.text()),
@@ -618,7 +619,7 @@ class CommentCollectionPage(QWidget):
                     str(row.get("aweme_id") or ""),
                     str(row.get("comment_id") or ""),
                 ), row_index + 1)), created_label, str(row.get("content") or ""),
-                str(row.get("nickname") or ""),
+                str(row.get("nickname") or ""), str(row.get("unique_id") or ""),
                 str(row.get("ip_label") or ""), str(row.get("profile_signature") or ""),
                 str(row.get("phone_contact") or ""), str(row.get("aweme_id") or ""),
                 str(row.get("parent_comment_id") or ""), str(row.get("root_comment_id") or ""),
@@ -629,7 +630,7 @@ class CommentCollectionPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 7:
+                if column == 8:
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("aweme_id") or ""))
                 if column == 2:
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
@@ -999,7 +1000,7 @@ class CollectionLogPanel(QFrame):
         header.setSpacing(6)
         self.title_label = QLabel("采集日志")
         self.title_label.setObjectName("collectionLogTitle")
-        self.count_label = QLabel("0")
+        self.count_label = QLabel("| 0")
         self.count_label.setObjectName("collectionLogCount")
         self.auto_scroll = QCheckBox("自动滚动")
         self.auto_scroll.setChecked(True)
@@ -1057,7 +1058,7 @@ class CollectionLogPanel(QFrame):
             )
         )
         self._count += 1
-        self.count_label.setText(str(self._count))
+        self.count_label.setText("| {}".format(self._count))
         if self.auto_scroll.isChecked():
             self.output.verticalScrollBar().setValue(
                 self.output.verticalScrollBar().maximum()
@@ -1083,7 +1084,7 @@ class CollectionLogPanel(QFrame):
     def clear(self) -> None:
         self.output.clear()
         self._count = 0
-        self.count_label.setText("0")
+        self.count_label.setText("| 0")
 
     def eventFilter(self, watched, event) -> bool:
         if self._draggable and watched in (

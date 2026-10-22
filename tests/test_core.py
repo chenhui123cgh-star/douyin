@@ -550,12 +550,24 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.database.list_comments("v-1")[0]["wechat_contact"], "")
         self.assertEqual(
             self.database.save_comment_batch([
+                CommentRecord("c-unique", "v-1", unique_id="douyin_user")
+            ]),
+            (1, 0),
+        )
+        self.assertEqual(
+            next(row for row in self.database.list_comments("v-1")
+                 if row["comment_id"] == "c-unique")["unique_id"],
+            "douyin_user",
+        )
+        self.assertEqual(
+            self.database.save_comment_batch([
                 CommentRecord("c-1", "v-1", sec_uid="sec-enrich")
             ]),
             (0, 1),
         )
         self.assertEqual(
-            self.database.list_comments("v-1")[0]["sec_uid"], "sec-enrich"
+            next(row for row in self.database.list_comments("v-1")
+                 if row["comment_id"] == "c-1")["sec_uid"], "sec-enrich"
         )
         enriched_first = CommentRecord(
             "c-1", "v-1", phone_contact="13800138000", wechat_contact="wxid_ab1234"

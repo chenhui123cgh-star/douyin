@@ -335,6 +335,7 @@ def user_details_from_payload(payload: Any, target_sec_uid: str = "") -> Dict[st
                 candidate = {
                     "sec_uid": sec_uid or target_sec_uid,
                     "nickname": _clean_text(value.get("nickname") or value.get("display_name")),
+                    "unique_id": _clean_text(value.get("unique_id") or value.get("short_id")),
                     "signature": signature,
                     "contact_text": contact_text,
                 }
@@ -604,6 +605,9 @@ def comment_records_from_payload(
                         aweme_id=aweme_id,
                         content=content,
                         nickname=nickname,
+                        unique_id=_clean_text(
+                            _profile_value(user_nodes, ("unique_id", "short_id", "unique_id_str"))
+                        ),
                         uid=_clean_text(
                             _profile_value(
                                 user_nodes,
@@ -1441,7 +1445,7 @@ class EdgeBrowserService:
         stop_event: threading.Event,
         progress: ProgressCallback,
         on_batch: Callable[[Sequence[CommentRecord]], Tuple[int, int]],
-        on_user_detail: Optional[Callable[[str, str, str, str, str], int]] = None,
+        on_user_detail: Optional[Callable[[str, str, str, str, str, str], int]] = None,
         on_phone_result: Optional[Callable[[str, str, str], None]] = None,
         get_cached_user_detail: Optional[Callable[[str], Optional[Dict[str, str]]]] = None,
         fetch_user_detail: bool = True,
@@ -1657,6 +1661,7 @@ class EdgeBrowserService:
                                 details.get("signature", ""),
                                 phone,
                                 wechat,
+                                details.get("unique_id", ""),
                             )
                             if on_user_detail else 0
                         )
@@ -1702,6 +1707,7 @@ class EdgeBrowserService:
                                             _extract_wechat(cached["profile_signature"])
                                             if extract_wechat else ""
                                         ),
+                                        cached.get("unique_id", ""),
                                     ) if on_user_detail else 0
                                 else:
                                     pending_sec_uids.append(item.sec_uid)

@@ -98,6 +98,7 @@ class CommentRecord:
     content: str = ""
     nickname: str = ""
     uid: str = ""
+    unique_id: str = ""
     sec_uid: str = ""
     create_time: int = 0
     digg_count: int = 0

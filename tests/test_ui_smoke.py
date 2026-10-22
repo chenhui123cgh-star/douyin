@@ -58,10 +58,10 @@ class UiSmokeTests(unittest.TestCase):
                 for index in range(window.comment_page.result_table.columnCount())
             ]
             self.assertEqual(
-                comment_headers[:7],
-                ["序号", "发布时间", "评论内容", "评论用户", "IP属地", "简介", "手机号"],
+                comment_headers[:8],
+                ["序号", "发布时间", "评论内容", "评论用户", "抖音号", "IP属地", "简介", "手机号"],
             )
-            self.assertEqual(comment_headers[7], "视频ID")
+            self.assertEqual(comment_headers[8], "视频ID")
             self.assertEqual(
                 window.comment_page.result_table.selectionMode(),
                 window.comment_page.result_table.SelectionMode.ExtendedSelection,
@@ -117,7 +117,7 @@ class UiSmokeTests(unittest.TestCase):
             window.video_page.begin_collection_logs("正在启动无头 Edge...")
             window.video_page.append_collection_log("关键词：风景，已收到搜索结果")
             self.assertFalse(window.video_page.log_panel.isHidden())
-            self.assertEqual(window.video_page.log_panel.count_label.text(), "2")
+            self.assertEqual(window.video_page.log_panel.count_label.text(), "| 2")
             self.assertIn("关键词：风景", window.video_page.log_panel.output.toPlainText())
             window.video_page.log_panel.close_button.click()
             self.assertTrue(window.video_page.log_panel.isHidden())
@@ -219,7 +219,7 @@ class UiSmokeTests(unittest.TestCase):
             window.comment_page.begin_collection_logs("评论队列已启动")
             window.comment_page.append_collection_log("视频 v-1：评论批次新增 3，重复 1")
             self.assertFalse(window.comment_page.log_panel.isHidden())
-            self.assertEqual(window.comment_page.log_panel.count_label.text(), "2")
+            self.assertEqual(window.comment_page.log_panel.count_label.text(), "| 2")
             self.assertIn("新增 3", window.comment_page.log_panel.output.toPlainText())
             window.comment_page.log_panel.close_button.click()
             self.assertTrue(window.comment_page.log_panel.isHidden())
