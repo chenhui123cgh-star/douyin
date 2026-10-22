@@ -1980,6 +1980,28 @@ class MainWindow(QMainWindow):
                     )
                     return counts
 
+                def save_profile_detail(
+                    sec_uid, nickname, profile_signature, phone_contact,
+                    wechat_contact, unique_id,
+                ):
+                    # Douyin's comment response contains the commenter and
+                    # IDs, but the public signature is returned by the
+                    # profile endpoint.  Dija reads that endpoint in the
+                    # same collection pass.  Persist and refresh each batch
+                    # as soon as it arrives so the 简介 column fills while
+                    # collection is still running.
+                    updated = self.database.enrich_comments_by_sec_uid(
+                        sec_uid,
+                        nickname,
+                        profile_signature,
+                        phone_contact,
+                        wechat_contact,
+                        unique_id,
+                    )
+                    if updated:
+                        self.comment_batch_saved.emit(aweme_id)
+                    return updated
+
                 try:
                     result = self.browser_service.collect_video_comments(
                         storage_state=last_state or storage_state,
@@ -1988,12 +2010,13 @@ class MainWindow(QMainWindow):
                         stop_event=stop,
                         progress=progress,
                         on_batch=save_incrementally,
-                        # The comment response is the source for the comment
-                        # row, including the public signature when Douyin
-                        # returns it.  Do not enqueue a second profile request
-                        # for every missing field: that made collection slow
-                        # and changed the meaning of the separate phone task.
-                        fetch_user_detail=False,
+                        # The comment response supplies IDs and basic fields;
+                        # the public signature is returned by the profile
+                        # endpoint.  Read it in the same batched collection
+                        # pass, as the reference application does.
+                        on_user_detail=save_profile_detail,
+                        get_cached_user_detail=self.database.get_cached_comment_profile,
+                        fetch_user_detail=True,
                         extract_phone=False,
                         extract_wechat=False,
                         include_replies=include_replies,

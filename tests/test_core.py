@@ -262,6 +262,15 @@ class VideoParserTests(unittest.TestCase):
         self.assertEqual(details["signature"], "公开简介")
         self.assertEqual(details["sec_uid"], "sec-target")
 
+    def test_user_detail_parser_accepts_profile_description_aliases(self) -> None:
+        payload = {"user": {
+            "sec_uid": "sec-desc",
+            "nickname": "用户",
+            "description": "接口简介",
+        }}
+        details = user_details_from_payload(payload, "sec-desc")
+        self.assertEqual(details["signature"], "接口简介")
+
     def test_user_detail_api_matches_reference_profile_endpoint(self) -> None:
         url = user_detail_api_url("sec-user-1")
         self.assertIn("www-hj.douyin.com", url)

@@ -324,7 +324,9 @@ def user_details_from_payload(payload: Any, target_sec_uid: str = "") -> Dict[st
             ) or inherited_sec_uid
             signature = _clean_text(
                 value.get("signature") or value.get("profile_signature")
-                or value.get("signature_desc")
+                or value.get("signature_desc") or value.get("bio")
+                or value.get("desc") or value.get("description")
+                or value.get("intro") or value.get("intro_desc")
             )
             auth_title = ""
             auth_info = value.get("special_state_info") or value.get("authentication_info")
