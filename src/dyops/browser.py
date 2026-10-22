@@ -326,13 +326,19 @@ def user_details_from_payload(payload: Any, target_sec_uid: str = "") -> Dict[st
                 value.get("signature") or value.get("profile_signature")
                 or value.get("signature_desc")
             )
-            if signature and (not target_sec_uid or not sec_uid or sec_uid == target_sec_uid):
+            auth_title = ""
+            auth_info = value.get("special_state_info") or value.get("authentication_info")
+            if isinstance(auth_info, dict):
+                auth_title = _clean_text(auth_info.get("title") or auth_info.get("custom_verify"))
+            contact_text = " ".join(item for item in (signature, auth_title) if item)
+            if contact_text and (not target_sec_uid or not sec_uid or sec_uid == target_sec_uid):
                 candidate = {
                     "sec_uid": sec_uid or target_sec_uid,
                     "nickname": _clean_text(value.get("nickname") or value.get("display_name")),
                     "signature": signature,
+                    "contact_text": contact_text,
                 }
-                if len(candidate["signature"]) > len(best.get("signature", "")):
+                if len(candidate["contact_text"]) > len(best.get("contact_text", "")):
                     best = candidate
             for child in value.values():
                 visit(child, depth + 1, sec_uid)
@@ -364,6 +370,18 @@ def user_detail_api_url(sec_uid: str) -> str:
 def reference_user_detail_api_url(sec_uid: str) -> str:
     """The same profile endpoint on the primary Douyin web origin."""
     return user_detail_api_url(sec_uid).replace(PROFILE_API_ORIGIN, REFERENCE_PROFILE_API_ORIGIN, 1)
+
+
+def client_user_detail_api_url(sec_uid: str) -> str:
+    """Client-compatible profile endpoint used as a second public source."""
+    query = urlencode({
+        "aid": "339757",
+        "device_id": "7184690798967999755",
+        "version_name": "1.0.0",
+        "device_platform": "win32",
+        "sec_user_id": sec_uid,
+    })
+    return "https://imdesktop.douyin.com/aweme/v1/web/user/profile/other/?{}".format(query)
 
 
 def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -> List[str]:
@@ -450,6 +468,7 @@ WECHAT_CANDIDATE_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{5,19}(?![A-Za-z0-9
 PROFILE_CONTAINER_KEYS = {
     "user", "user_info", "user_profile", "profile", "profile_user",
     "author", "author_info", "comment_user", "user_data",
+    "special_state_info", "authentication_info",
 }
 PROFILE_SIGNATURE_KEYS = (
     "signature", "profile_signature", "signature_desc", "user_signature",
@@ -570,6 +589,9 @@ def comment_records_from_payload(
                     user_nodes,
                     PROFILE_SIGNATURE_KEYS,
                 )
+                auth_title = _profile_value(
+                    user_nodes, ("title", "custom_verify", "enterprise_verify_reason")
+                )
                 is_reply = bool(
                     reply_context
                     or current_parent
@@ -608,7 +630,8 @@ def comment_records_from_payload(
                             or _profile_value(user_nodes, ("ip_label", "ip_location"))
                         ),
                         phone_contact=(
-                            _extract_phone(content, nickname, signature) if extract_phone else ""
+                            _extract_phone(content, nickname, signature, auth_title)
+                            if extract_phone else ""
                         ),
                         wechat_contact=(
                             _extract_wechat(signature) if extract_wechat else ""
@@ -1419,6 +1442,7 @@ class EdgeBrowserService:
         progress: ProgressCallback,
         on_batch: Callable[[Sequence[CommentRecord]], Tuple[int, int]],
         on_user_detail: Optional[Callable[[str, str, str, str, str], int]] = None,
+        on_phone_result: Optional[Callable[[str, str, str], None]] = None,
         get_cached_user_detail: Optional[Callable[[str], Optional[Dict[str, str]]]] = None,
         fetch_user_detail: bool = True,
         extract_phone: bool = False,
@@ -1559,6 +1583,15 @@ class EdgeBrowserService:
                     results = fetch_profile_batch(profile_batch)
                     for sec_uid, result in zip(profile_batch, results):
                         if not isinstance(result, dict) or not result.get("ok"):
+                            if extract_phone and on_phone_result:
+                                on_phone_result(
+                                    sec_uid,
+                                    "failed",
+                                    "HTTP {}".format(
+                                        result.get("status", 0)
+                                        if isinstance(result, dict) else 0
+                                    ),
+                                )
                             progress(
                                 "用户简介读取失败：{}（HTTP {}），继续评论采集。".format(
                                     sec_uid, result.get("status", 0) if isinstance(result, dict) else 0
@@ -1566,14 +1599,47 @@ class EdgeBrowserService:
                             )
                             continue
                         details = user_details_from_payload(result.get("payload"), sec_uid)
+                        if extract_phone and not _extract_phone(
+                            details.get("nickname", ""),
+                            details.get("contact_text", details.get("signature", "")),
+                        ):
+                            # The reference build also tries the desktop
+                            # profile endpoint. Keep it as a fallback so the
+                            # normal comment path remains unchanged.
+                            try:
+                                fallback_response = context.request.get(
+                                    client_user_detail_api_url(sec_uid),
+                                    timeout=10000,
+                                    headers={
+                                        "accept": "application/json, text/plain, */*",
+                                        "referer": DOUYIN_ORIGIN + "/",
+                                    },
+                                )
+                                if fallback_response.ok:
+                                    fallback_details = user_details_from_payload(
+                                        fallback_response.json(), sec_uid
+                                    )
+                                    if len(fallback_details.get("contact_text", "")) > len(
+                                        details.get("contact_text", "")
+                                    ):
+                                        details = fallback_details
+                            except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
+                                pass
                         if not details:
+                            if extract_phone and on_phone_result:
+                                on_phone_result(sec_uid, "empty", "资料未返回公开简介")
                             progress("用户简介接口未返回可用简介：{}。".format(sec_uid))
                             continue
                         profile_fetch_success += 1
                         phone = (
-                            _extract_phone(details.get("nickname", ""), details.get("signature", ""))
+                            _extract_phone(
+                                details.get("nickname", ""),
+                                details.get("contact_text", details.get("signature", "")),
+                            )
                             if extract_phone else ""
                         )
+                        if extract_phone and on_phone_result:
+                            on_phone_result(sec_uid, "matched" if phone else "empty", "")
                         wechat = (
                             _extract_wechat(details.get("signature", ""))
                             if extract_wechat else ""
@@ -1609,17 +1675,21 @@ class EdgeBrowserService:
                         batch = batch[: limit - inserted]
                         added, repeated = on_batch(batch)
                         for item in batch:
-                            if fetch_user_detail and item.sec_uid and not item.profile_signature and item.sec_uid not in queued_sec_uids:
+                            if fetch_user_detail and item.sec_uid and item.sec_uid not in queued_sec_uids and (
+                                not item.profile_signature or extract_phone
+                            ):
                                 queued_sec_uids.add(item.sec_uid)
                                 cached = get_cached_user_detail(item.sec_uid) if get_cached_user_detail else None
-                                if cached and cached.get("profile_signature"):
+                                if cached and cached.get("profile_signature") and (
+                                    not extract_phone or cached.get("phone_contact")
+                                ):
                                     profile_cache_hits += 1
                                     profile_updated += on_user_detail(
                                         item.sec_uid,
                                         cached.get("nickname", ""),
                                         cached["profile_signature"],
                                         cached.get("phone_contact", "") or (
-                                            _extract_phone(item.nickname, cached["profile_signature"])
+                                            _extract_phone(item.content, item.nickname, cached["profile_signature"])
                                             if extract_phone else ""
                                         ),
                                         cached.get("wechat_contact", "") or (
@@ -1789,6 +1859,7 @@ class EdgeBrowserService:
                     for profile_url in (
                         reference_user_detail_api_url(sec_uid),
                         user_detail_api_url(sec_uid),
+                        client_user_detail_api_url(sec_uid),
                     ):
                         try:
                             response = context.request.get(

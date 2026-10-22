@@ -30,6 +30,7 @@ from dyops.browser import (
     profile_phone_sources_from_payload,
     profile_phone_sources_from_rsc,
     reference_user_detail_api_url,
+    client_user_detail_api_url,
     user_details_from_payload,
     user_detail_api_url,
     video_records_from_payload,
@@ -268,6 +269,19 @@ class VideoParserTests(unittest.TestCase):
         self.assertIn("sec_user_id=sec-user-1", url)
         self.assertIn("aid=6383", url)
         self.assertIn("www.douyin.com", reference_user_detail_api_url("sec-user-1"))
+        self.assertIn("imdesktop.douyin.com", client_user_detail_api_url("sec-user-1"))
+
+    def test_user_detail_parser_keeps_authentication_title_for_phone_scan(self) -> None:
+        details = user_details_from_payload(
+            {"data": {"user": {
+                "sec_uid": "sec-auth",
+                "nickname": "用户",
+                "special_state_info": {"title": "联系 13800138000"},
+            }}},
+            "sec-auth",
+        )
+        self.assertEqual(details["signature"], "")
+        self.assertIn("13800138000", details["contact_text"])
 
     def test_profile_phone_sources_use_public_profile_fields(self) -> None:
         payload = {
@@ -340,6 +354,19 @@ class VideoParserTests(unittest.TestCase):
         self.assertEqual(rows[0].profile_signature, "旅行 🌍 wxid_alias1")
         self.assertEqual(rows[0].phone_contact, "13800138000")
         self.assertEqual(rows[0].wechat_contact, "wxid_alias1")
+
+    def test_comment_contact_extraction_reads_authentication_title(self) -> None:
+        rows = comment_records_from_payload(
+            {"comments": [{
+                "cid": "contact-auth", "text": "公开评论",
+                "user": {
+                    "nickname": "用户",
+                    "special_state_info": {"title": "联系 13800138000"},
+                },
+            }]},
+            "v-contact-auth", extract_phone=True,
+        )
+        self.assertEqual(rows[0].phone_contact, "13800138000")
 
     def test_chunked_search_json_is_decoded(self) -> None:
         raw = '{"data":[{"title":"风景"}],"has_more":0}'.encode("utf-8")

@@ -255,7 +255,7 @@ class CommentCollectionPage(QWidget):
         limit_row.addWidget(self.replies_option)
         self.phone_option = _TickCheckBox("采集手机号")
         self.phone_option.setToolTip(
-            "勾选后启用单独采集按钮，按已有用户 ID 读取公开资料并更新手机号"
+            "勾选后评论采集会在后台补全手机号；单独按钮可处理历史数据"
         )
         limit_row.addWidget(self.phone_option)
         controls_layout.addLayout(limit_row)
@@ -1901,7 +1901,7 @@ class MainWindow(QMainWindow):
 
         def task(stop, progress):
             if phone_requested:
-                progress("本次评论采集已隔离手机号读取；手机号只会在单独按钮启动后处理，不影响评论采集。")
+                progress("已启用手机号异步补全：评论先入库，用户资料在后台按 SecUID 去重读取。")
             total_inserted = total_duplicates = 0
             failed_videos = 0
             last_state = None
@@ -1942,8 +1942,14 @@ class MainWindow(QMainWindow):
                         on_user_detail=self.database.enrich_comments_by_sec_uid,
                         get_cached_user_detail=self.database.get_cached_comment_profile,
                         fetch_user_detail=True,
-                        extract_phone=False,
+                        extract_phone=phone_requested,
                         extract_wechat=False,
+                        on_phone_result=(
+                            lambda sec_uid, status, error: self.database.mark_phone_attempt(
+                                sec_uid, status, error
+                            )
+                            if phone_requested else None
+                        ),
                         include_replies=include_replies,
                     )
                 except Exception as error:
