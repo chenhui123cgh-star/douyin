@@ -817,8 +817,13 @@ class PrivateMessagePage(QWidget):
         root.addWidget(heading)
         root.addWidget(subtitle)
 
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
         config_panel = QFrame()
         config_panel.setObjectName("panel")
+        config_panel.setMinimumWidth(310)
+        config_panel.setMaximumWidth(390)
         config_layout = QVBoxLayout(config_panel)
         config_layout.setContentsMargins(14, 12, 14, 12)
         config_layout.setSpacing(8)
@@ -847,12 +852,9 @@ class PrivateMessagePage(QWidget):
         template_row.addWidget(QLabel("消息模板"))
         self.template_name = QLineEdit()
         self.template_name.setPlaceholderText("模板名称")
-        self.template_name.setFixedWidth(150)
+        self.template_name.setMinimumWidth(150)
         template_row.addWidget(self.template_name)
-        self.message_editor = QPlainTextEdit()
-        self.message_editor.setPlaceholderText("输入私信内容；支持 {昵称} 占位符")
-        self.message_editor.setFixedHeight(56)
-        template_row.addWidget(self.message_editor, 1)
+        template_row.addStretch(1)
         config_layout.addLayout(template_row)
 
         limits_row = QHBoxLayout()
@@ -908,7 +910,62 @@ class PrivateMessagePage(QWidget):
         self.operation_status.setObjectName("mutedLabel")
         action_row.addWidget(self.operation_status)
         config_layout.addLayout(action_row)
-        root.addWidget(config_panel, 0)
+
+        body.addWidget(config_panel, 0)
+
+        content_panel = QFrame()
+        content_panel.setObjectName("panel")
+        content_layout = QVBoxLayout(content_panel)
+        content_layout.setContentsMargins(14, 12, 14, 12)
+        content_layout.setSpacing(8)
+        content_title_row = QHBoxLayout()
+        content_title = QLabel("私信内容")
+        content_title.setObjectName("panelTitle")
+        content_title_row.addWidget(content_title)
+        content_title_row.addStretch(1)
+        self.message_count_label = QLabel("0 条")
+        self.message_count_label.setObjectName("mutedLabel")
+        content_title_row.addWidget(self.message_count_label)
+        content_layout.addLayout(content_title_row)
+        content_hint = QLabel("每行一条私信，发送时按行顺序轮换；支持 {昵称}、{抖音号} 等变量。")
+        content_hint.setObjectName("mutedLabel")
+        content_hint.setWordWrap(True)
+        content_layout.addWidget(content_hint)
+        self.message_editor = QPlainTextEdit()
+        self.message_editor.setObjectName("messageEditor")
+        self.message_editor.setPlaceholderText(
+            "每行输入一条私信内容，例如：\n你好，{昵称}\n{昵称}，这里有一份资料想分享给你。"
+        )
+        self.message_editor.setMinimumHeight(270)
+        self.message_editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        content_layout.addWidget(self.message_editor, 1)
+
+        emoji_row = QHBoxLayout()
+        emoji_row.setSpacing(7)
+        emoji_row.addWidget(QLabel("插入表情"))
+        self.emoji_combo = QComboBox()
+        for label, value in (
+            ("选择表情", ""), ("微笑", "🙂"), ("飞机", "✈️"),
+            ("太阳", "☀️"), ("地球", "🌍"), ("庆祝", "🎉"),
+            ("点赞", "👍"), ("爱心", "❤️"),
+        ):
+            self.emoji_combo.addItem(label, value)
+        self.emoji_combo.setFixedWidth(110)
+        emoji_row.addWidget(self.emoji_combo)
+        emoji_row.addWidget(QLabel("数量"))
+        self.emoji_count = QSpinBox()
+        self.emoji_count.setRange(1, 20)
+        self.emoji_count.setValue(1)
+        self.emoji_count.setFixedWidth(62)
+        emoji_row.addWidget(self.emoji_count)
+        self.insert_emoji_button = QPushButton("插入到当前行")
+        self.insert_emoji_button.setObjectName("secondaryButton")
+        self.insert_emoji_button.setToolTip("将选中的表情按数量插入到当前光标位置")
+        emoji_row.addWidget(self.insert_emoji_button)
+        emoji_row.addStretch(1)
+        content_layout.addLayout(emoji_row)
+        body.addWidget(content_panel, 1)
+        root.addLayout(body, 0)
 
         target_panel = QFrame()
         target_panel.setObjectName("panel")
@@ -950,12 +1007,36 @@ class PrivateMessagePage(QWidget):
         self.start_task_button.clicked.connect(self.start_task)
         self.pause_task_button.clicked.connect(lambda: self._set_status("任务已暂停，已入库结果保留。"))
         self.stop_task_button.clicked.connect(lambda: self._set_status("任务已停止，未发送目标保留在任务中。"))
+        self.insert_emoji_button.clicked.connect(self.insert_emoji)
+        self.message_editor.textChanged.connect(self._update_message_count)
+        self._update_message_count()
 
     def set_database(self, database) -> None:
         self._database = database
 
     def _set_status(self, message: str) -> None:
         self.operation_status.setText(message)
+
+    def message_lines(self) -> List[str]:
+        return [line.strip() for line in self.message_editor.toPlainText().splitlines() if line.strip()]
+
+    def _update_message_count(self) -> None:
+        self.message_count_label.setText("{} 条".format(len(self.message_lines())))
+
+    def insert_emoji(self) -> None:
+        emoji = str(self.emoji_combo.currentData() or "")
+        if not emoji:
+            self._set_status("请先选择要插入的表情")
+            return
+        value = " ".join([emoji] * self.emoji_count.value())
+        cursor = self.message_editor.textCursor()
+        cursor.insertText(value)
+        self.message_editor.setTextCursor(cursor)
+        self._set_status(
+            "已插入 {} 个表情到第 {} 行。".format(
+                self.emoji_count.value(), cursor.blockNumber() + 1
+            )
+        )
 
     def load_targets(self) -> None:
         if not self._database:
@@ -1034,12 +1115,15 @@ class PrivateMessagePage(QWidget):
         if not self._targets:
             self._set_status("请先加载并预览目标")
             return
-        if not self.message_editor.toPlainText().strip():
+        messages = self.message_lines()
+        if not messages:
             self._set_status("请先填写消息模板")
             return
         self._task_created = True
         self.start_task_button.setEnabled(True)
-        self._set_status("任务已创建：{} 个目标，等待启动。".format(len(self._targets)))
+        self._set_status("任务已创建：{} 个目标，{} 条私信按行轮换，等待启动。".format(
+            len(self._targets), len(messages)
+        ))
 
     def start_task(self) -> None:
         if not self._task_created:
@@ -1047,7 +1131,9 @@ class PrivateMessagePage(QWidget):
             return
         self.pause_task_button.setEnabled(True)
         self.stop_task_button.setEnabled(True)
-        self._set_status("任务已启动：发送执行器接入后将按间隔逐项校验目标。")
+        self._set_status("任务已启动：{} 条私信按顺序轮换，并按间隔逐项校验目标。".format(
+            len(self.message_lines())
+        ))
 
 
 class AccountsPage(QWidget):

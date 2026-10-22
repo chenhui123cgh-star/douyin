@@ -15,6 +15,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from dyops.browser import EdgeBrowserService
@@ -58,6 +59,14 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
             self.assertEqual(window.private_message_page.source_combo.count(), 1)
             self.assertFalse(window.private_message_page.start_task_button.isEnabled())
+            self.assertGreaterEqual(window.private_message_page.message_editor.minimumHeight(), 240)
+            window.private_message_page.message_editor.setPlainText("第一条 {昵称}\n第二条 ✈️")
+            self.assertEqual(window.private_message_page.message_lines(), ["第一条 {昵称}", "第二条 ✈️"])
+            window.private_message_page.emoji_combo.setCurrentIndex(2)
+            window.private_message_page.emoji_count.setValue(2)
+            window.private_message_page.message_editor.moveCursor(QTextCursor.MoveOperation.End)
+            window.private_message_page.insert_emoji()
+            self.assertIn("✈️ ✈️", window.private_message_page.message_editor.toPlainText())
             self.assertEqual(
                 window.private_message_page.push_comments([
                     {"sec_uid": "sec-a", "nickname": "用户 A", "unique_id": "user_a", "uid": "u-a", "aweme_id": "v-a"},

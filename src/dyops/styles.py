@@ -305,6 +305,15 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
     selection-background-color: #dbeaf4;
 }
 
+QPlainTextEdit#messageEditor {
+    background: #fbfcfd;
+    border: 1px solid #bfcbd3;
+    border-radius: 5px;
+    padding: 9px 10px;
+    selection-background-color: #b9d9ea;
+    font-size: 14px;
+}
+
 QLineEdit, QComboBox, QSpinBox {
     min-height: 22px;
 }
