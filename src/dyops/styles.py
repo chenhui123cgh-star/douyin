@@ -244,6 +244,11 @@ QTextBrowser#collectionLogOutput {
     font-weight: 600;
 }
 
+#fieldLabel {
+    color: #51606d;
+    font-size: 12px;
+}
+
 #queueTitle {
     background: transparent;
     color: #56636e;
