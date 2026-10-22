@@ -1078,8 +1078,10 @@ class Database:
     def list_pending_comment_video_ids(self) -> List[str]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT aweme_id FROM comment_queue WHERE status IN ('pending','failed','paused') "
-                "ORDER BY queued_at ASC, rowid ASC"
+                "SELECT aweme_id FROM comment_queue WHERE status IN "
+                "('pending','failed','paused','collecting') "
+                "ORDER BY CASE status WHEN 'paused' THEN 0 WHEN 'collecting' THEN 0 "
+                "WHEN 'pending' THEN 1 ELSE 2 END, queued_at ASC, rowid ASC"
             ).fetchall()
         return [str(row[0]) for row in rows]
 

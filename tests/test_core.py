@@ -729,6 +729,18 @@ class DatabaseTests(unittest.TestCase):
             self.database.list_pending_comment_video_ids(),
         )
 
+    def test_comment_queue_resume_prioritizes_paused_video(self) -> None:
+        task_id = self.database.create_video_task(None, ["k"], {})
+        self.database.save_video_batch(
+            task_id, "k", [VideoRecord(aweme_id="first"), VideoRecord(aweme_id="paused")]
+        )
+        self.database.enqueue_all_comment_videos()
+        self.database.update_comment_queue_status("first", "failed", "temporary")
+        self.database.update_comment_queue_status("paused", "paused")
+        self.assertEqual(
+            self.database.list_pending_comment_video_ids(), ["paused", "first"]
+        )
+
     def test_relogin_updates_same_identity(self) -> None:
         profile = AccountProfile(nickname="旧昵称", uid="42", sec_uid="sec-42")
         first_id = self.database.save_login(b"first", profile)

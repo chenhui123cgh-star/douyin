@@ -401,8 +401,6 @@ class CommentCollectionPage(QWidget):
         if not self._queue_rows:
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
             return
-        if self.phone_option.isChecked() and not self._confirm_phone_collection("评论采集同时采集手机号"):
-            return
         self.start_requested.emit(limit)
 
     def _request_phone_start(self) -> None:
@@ -410,22 +408,7 @@ class CommentCollectionPage(QWidget):
             self.operation_status.setText("请先勾选“采集手机号”")
             self.operation_status.show()
             return
-        if not self._confirm_phone_collection("单独采集历史评论用户手机号"):
-            return
         self.phone_start_requested.emit()
-
-    def _confirm_phone_collection(self, title: str) -> bool:
-        result = QMessageBox.question(
-            self,
-            title,
-            "启用后会读取评论中已出现的用户资料，并从公开昵称、简介等字段识别手机号。\n\n"
-            "评论采集模式：评论先实时入库，再按用户 SecUID 去重补全资料，可能增加请求次数和运行时间；\n"
-            "单独采集模式：只处理已有评论中尚未完成手机号状态的用户，不会重复处理已确认为空的用户。\n\n"
-            "是否继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return result == QMessageBox.StandardButton.Yes
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
@@ -1029,33 +1012,18 @@ class CollectionLogPanel(QFrame):
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         lowered = message.lower()
         if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
-            color, level = "#ff5f66", "异常"
+            color, level = "#d84a4a", "异常"
         elif any(word in message for word in ("验证", "等待")):
-            color, level = "#ff5f66", "警告"
-        elif any(word in message for word in ("新增", "完成", "成功", "已收到")):
-            color, level = "#63d391", "进度"
+            color, level = "#b47a00", "警告"
         else:
-            color, level = "#63d391", "信息"
+            color = "#2f9e62" if self._count % 2 == 0 else "#b47a00"
+            level = "进度" if any(word in message for word in ("新增", "完成", "成功", "已收到")) else "信息"
         formatted = escape(message)
-        formatted = re.sub(
-            r"新增\s*\d+",
-            lambda match: '<span style="color:#64b5f6">{}</span>'.format(
-                match.group(0)
-            ),
-            formatted,
-        )
-        formatted = re.sub(
-            r"去重\s*\d+",
-            lambda match: '<span style="color:#ff7277">{}</span>'.format(
-                match.group(0)
-            ),
-            formatted,
-        )
         self.output.append(
             '<span style="color:#718792">{}</span> '
             '<span style="color:{}">{}</span> '
-            '<span style="color:#63d391">{}</span>'.format(
-                timestamp, color, level, formatted
+            '<span style="color:{}">{}</span>'.format(
+                timestamp, color, level, color, formatted
             )
         )
         self._count += 1
@@ -1955,11 +1923,11 @@ class MainWindow(QMainWindow):
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
         include_replies = self.comment_page.replies_option.isChecked()
-        phone_requested = self.comment_page.phone_option.isChecked()
+        # The checkbox belongs exclusively to the separate phone collection
+        # action. Comment collection never performs phone lookups implicitly.
+        phone_requested = False
 
         def task(stop, progress):
-            if phone_requested:
-                progress("已启用手机号异步补全：评论先入库，用户资料在后台按 SecUID 去重读取。")
             total_inserted = total_duplicates = 0
             failed_videos = 0
             last_state = None

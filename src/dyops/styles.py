@@ -139,8 +139,8 @@ QFrame#collectionControls {
 }
 
 QFrame#collectionLogPanel {
-    background: #ffffff;
-    border: 1px solid #d5dde3;
+    background: #eef2f4;
+    border: 1px solid #c9d3da;
     border-radius: 8px;
 }
 
@@ -206,9 +206,9 @@ QPushButton#collectionLogButton:hover {
 }
 
 QTextBrowser#collectionLogOutput {
-    background: #ffffff;
+    background: #e5ebee;
     color: #68d391;
-    border: 1px solid #d5dde3;
+    border: 1px solid #c3ced6;
     border-radius: 4px;
     padding: 5px 4px;
     selection-background-color: #315a73;
