@@ -1448,7 +1448,10 @@ class EdgeBrowserService:
         on_user_detail: Optional[Callable[[str, str, str, str, str, str], int]] = None,
         on_phone_result: Optional[Callable[[str, str, str], None]] = None,
         get_cached_user_detail: Optional[Callable[[str], Optional[Dict[str, str]]]] = None,
-        fetch_user_detail: bool = True,
+        # Comment collection should stay on the comment response path by
+        # default.  Profile lookups are an explicit opt-in for callers that
+        # need enrichment; the UI's separate phone action owns that work.
+        fetch_user_detail: bool = False,
         extract_phone: bool = False,
         extract_wechat: bool = False,
         include_replies: bool = True,

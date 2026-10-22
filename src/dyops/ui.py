@@ -1954,10 +1954,6 @@ class MainWindow(QMainWindow):
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
         include_replies = self.comment_page.replies_option.isChecked()
-        # The checkbox belongs exclusively to the separate phone collection
-        # action. Comment collection never performs phone lookups implicitly.
-        phone_requested = False
-
         def task(stop, progress):
             total_inserted = total_duplicates = 0
             failed_videos = 0
@@ -1978,7 +1974,7 @@ class MainWindow(QMainWindow):
                         self.comment_batch_saved.emit(aweme_id)
                     signatures = sum(bool(item.profile_signature) for item in batch)
                     progress(
-                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}。手机号请使用单独采集按钮。".format(
+                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}。".format(
                             aweme_id, counts[0], counts[1], signatures
                         )
                     )
@@ -1992,21 +1988,14 @@ class MainWindow(QMainWindow):
                         stop_event=stop,
                         progress=progress,
                         on_batch=save_incrementally,
-                        # Dija's flow enriches missing public profiles inside
-                        # the same comment task.  Keep it automatic and use
-                        # the local SecUID cache before requesting the profile
-                        # endpoint, so the user never needs a second action.
-                        on_user_detail=self.database.enrich_comments_by_sec_uid,
-                        get_cached_user_detail=self.database.get_cached_comment_profile,
-                        fetch_user_detail=True,
-                        extract_phone=phone_requested,
+                        # The comment response is the source for the comment
+                        # row, including the public signature when Douyin
+                        # returns it.  Do not enqueue a second profile request
+                        # for every missing field: that made collection slow
+                        # and changed the meaning of the separate phone task.
+                        fetch_user_detail=False,
+                        extract_phone=False,
                         extract_wechat=False,
-                        on_phone_result=(
-                            lambda sec_uid, status, error: self.database.mark_phone_attempt(
-                                sec_uid, status, error
-                            )
-                            if phone_requested else None
-                        ),
                         include_replies=include_replies,
                     )
                 except Exception as error:
