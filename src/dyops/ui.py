@@ -256,12 +256,16 @@ class CommentCollectionPage(QWidget):
         self.replies_option = _TickCheckBox("采集二级评论")
         self.replies_option.setChecked(True)
         self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
-        limit_row.addWidget(self.replies_option)
         self.phone_option = _TickCheckBox("采集手机号")
         self.phone_option.setToolTip(
             "仅供“开始采集手机号”按钮使用；评论采集时请取消勾选"
         )
-        limit_row.addWidget(self.phone_option)
+        options_column = QVBoxLayout()
+        options_column.setContentsMargins(0, 0, 0, 0)
+        options_column.setSpacing(0)
+        options_column.addWidget(self.replies_option)
+        options_column.addWidget(self.phone_option)
+        limit_row.addLayout(options_column)
         controls_layout.addLayout(limit_row)
         self.configure_filter_button = QPushButton("配置筛选")
         self.configure_filter_button.setObjectName("secondaryButton")
@@ -328,6 +332,10 @@ class CommentCollectionPage(QWidget):
         self.end_date_filter.setPlaceholderText("YYYY-MM-DD")
         self.ip_filter = QLineEdit()
         self.ip_filter.setPlaceholderText("IP属地包含")
+        self.phone_filter = QComboBox()
+        self.phone_filter.addItem("否", False)
+        self.phone_filter.addItem("是", True)
+        self.phone_filter.setToolTip("仅显示已识别手机号的评论；可与 IP 属地条件同时使用")
         self.exclude_ip_filter = QLineEdit()
         self.exclude_ip_filter.setPlaceholderText("排除IP")
         self.contains_filter = QLineEdit()
@@ -337,7 +345,8 @@ class CommentCollectionPage(QWidget):
         filter_fields = [
             ("时间", self.time_filter), ("性别", self.gender_filter),
             ("日期起", self.start_date_filter), ("日期止", self.end_date_filter),
-            ("IP属地", self.ip_filter), ("排除IP", self.exclude_ip_filter),
+            ("IP属地", self.ip_filter), ("仅有手机号", self.phone_filter),
+            ("排除IP", self.exclude_ip_filter),
             ("包含", self.contains_filter), ("排除", self.excludes_filter),
         ]
         for index, (label, widget) in enumerate(filter_fields):
@@ -393,6 +402,7 @@ class CommentCollectionPage(QWidget):
         self.close_filter_button.clicked.connect(self.filter_dialog.accept)
         self.time_filter.currentIndexChanged.connect(self.apply_filters)
         self.gender_filter.currentIndexChanged.connect(self.apply_filters)
+        self.phone_filter.currentIndexChanged.connect(self.apply_filters)
         for widget in (
             self.start_date_filter, self.end_date_filter, self.ip_filter,
             self.exclude_ip_filter, self.contains_filter, self.excludes_filter,
@@ -605,11 +615,22 @@ class CommentCollectionPage(QWidget):
         if end_date:
             rows = [row for row in rows if datetime.fromtimestamp(int(row.get("create_time") or 0)).strftime("%Y-%m-%d") <= end_date]
         ip_text = self.ip_filter.text().strip().casefold()
+        ip_terms = [
+            term for term in re.split(r"[,，|、;；\s]+", ip_text) if term
+        ]
         excluded_ip = self.exclude_ip_filter.text().strip().casefold()
         contains = self.contains_filter.text().strip().casefold()
         excludes = self.excludes_filter.text().strip().casefold()
-        if ip_text:
-            rows = [row for row in rows if ip_text in str(row.get("ip_label") or "").casefold()]
+        if ip_terms:
+            rows = [
+                row for row in rows
+                if any(
+                    term in str(row.get("ip_label") or "").casefold()
+                    for term in ip_terms
+                )
+            ]
+        if bool(self.phone_filter.currentData()):
+            rows = [row for row in rows if str(row.get("phone_contact") or "").strip()]
         if excluded_ip:
             rows = [row for row in rows if excluded_ip not in str(row.get("ip_label") or "").casefold()]
         if contains:
@@ -648,6 +669,7 @@ class CommentCollectionPage(QWidget):
     def reset_filters(self) -> None:
         self.time_filter.setCurrentIndex(0)
         self.gender_filter.setCurrentIndex(0)
+        self.phone_filter.setCurrentIndex(0)
         for widget in (self.start_date_filter, self.end_date_filter, self.ip_filter,
                        self.exclude_ip_filter, self.contains_filter, self.excludes_filter):
             widget.clear()

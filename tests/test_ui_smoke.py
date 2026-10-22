@@ -108,6 +108,16 @@ class UiSmokeTests(unittest.TestCase):
             window.comment_page.contains_filter.clear()
             window.comment_page.set_comments([])
             self.assertFalse(window.comment_page.filter_panel.isHidden())
+            window.comment_page.set_comments([
+                {"aweme_id": "v-sd", "comment_id": "c-sd", "ip_label": "山东青岛", "phone_contact": "13800138000"},
+                {"aweme_id": "v-hb", "comment_id": "c-hb", "ip_label": "河北石家庄", "phone_contact": ""},
+                {"aweme_id": "v-hn", "comment_id": "c-hn", "ip_label": "河南郑州", "phone_contact": "13900139000"},
+            ])
+            window.comment_page.ip_filter.setText("山东,河南")
+            window.comment_page.phone_filter.setCurrentIndex(1)
+            self.assertEqual(window.comment_page.result_table.rowCount(), 2)
+            window.comment_page.ip_filter.clear()
+            window.comment_page.phone_filter.setCurrentIndex(0)
             window.video_page.keyword_input.setPlainText("风景\n旅行")
             keywords, collection_config = window.video_page.collection_config()
             self.assertEqual(keywords, ["风景", "旅行"])
