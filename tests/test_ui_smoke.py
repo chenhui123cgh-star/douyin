@@ -23,7 +23,7 @@ from dyops.database import Database
 from dyops.fonts import load_chinese_ui_font
 from dyops.models import VideoRecord
 from dyops.security import CredentialStore
-from dyops.ui import MainWindow
+from dyops.ui import CollectionLogPanel, MainWindow
 
 
 @unittest.skipUnless(os.name == "nt", "Windows desktop smoke test")
@@ -226,6 +226,14 @@ class UiSmokeTests(unittest.TestCase):
             window.refresh_video_results("")
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             window.close()
+
+    def test_collection_log_hides_internal_user_identifiers(self) -> None:
+        message = "用户：MS4wLjABAAAAVERYLONGTOKEN；SecUID: sec-user-123456"
+        sanitized = CollectionLogPanel._sanitize_message(message)
+        self.assertNotIn("MS4wLjABAAAAVERYLONGTOKEN", sanitized)
+        self.assertNotIn("sec-user-123456", sanitized)
+        self.assertIn("用户：已隐藏", sanitized)
+        self.assertIn("SecUID: 已隐藏", sanitized)
 
 
 if __name__ == "__main__":

@@ -401,6 +401,8 @@ class CommentCollectionPage(QWidget):
         if not self._queue_rows:
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
             return
+        if self.phone_option.isChecked() and not self._confirm_phone_collection("评论采集同时采集手机号"):
+            return
         self.start_requested.emit(limit)
 
     def _request_phone_start(self) -> None:
@@ -408,7 +410,22 @@ class CommentCollectionPage(QWidget):
             self.operation_status.setText("请先勾选“采集手机号”")
             self.operation_status.show()
             return
+        if not self._confirm_phone_collection("单独采集历史评论用户手机号"):
+            return
         self.phone_start_requested.emit()
+
+    def _confirm_phone_collection(self, title: str) -> bool:
+        result = QMessageBox.question(
+            self,
+            title,
+            "启用后会读取评论中已出现的用户资料，并从公开昵称、简介等字段识别手机号。\n\n"
+            "评论采集模式：评论先实时入库，再按用户 SecUID 去重补全资料，可能增加请求次数和运行时间；\n"
+            "单独采集模式：只处理已有评论中尚未完成手机号状态的用户，不会重复处理已确认为空的用户。\n\n"
+            "是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return result == QMessageBox.StandardButton.Yes
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
@@ -1008,6 +1025,7 @@ class CollectionLogPanel(QFrame):
         self.hide()
 
     def append(self, message: str) -> None:
+        message = self._sanitize_message(str(message or ""))
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         lowered = message.lower()
         if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
@@ -1046,6 +1064,23 @@ class CollectionLogPanel(QFrame):
             self.output.verticalScrollBar().setValue(
                 self.output.verticalScrollBar().maximum()
             )
+
+    @staticmethod
+    def _sanitize_message(message: str) -> str:
+        """Hide internal user identifiers while retaining useful progress details."""
+        hidden = "已隐藏"
+        message = re.sub(
+            r"((?:sec[_ -]?uid|uid)\s*[:：]?\s*)[A-Za-z0-9_.:-]{6,}",
+            lambda match: match.group(1) + hidden,
+            message,
+            flags=re.IGNORECASE,
+        )
+        message = re.sub(
+            r"(用户(?:简介回填)?\s*[:：]?\s*)[A-Za-z0-9_.:-]{8,}",
+            lambda match: match.group(1) + hidden,
+            message,
+        )
+        return message
 
     def clear(self) -> None:
         self.output.clear()

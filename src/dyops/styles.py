@@ -139,8 +139,8 @@ QFrame#collectionControls {
 }
 
 QFrame#collectionLogPanel {
-    background: #11171b;
-    border: 1px solid #2d3a43;
+    background: #ffffff;
+    border: 1px solid #d5dde3;
     border-radius: 8px;
 }
 
@@ -155,12 +155,12 @@ QFrame#collectionLogPanel {
 
 #collectionLogTitle, #collectionLogCount {
     background: transparent;
-    color: #eef4f7;
+    color: #1d2832;
     font-weight: 600;
 }
 
 #collectionLogCount {
-    color: #91a4af;
+    color: #71808b;
 }
 
 #resultCountLabel {
@@ -172,7 +172,7 @@ QFrame#collectionLogPanel {
 
 #collectionLogPanel QCheckBox {
     background: transparent;
-    color: #b9c8d0;
+    color: #52616b;
     spacing: 4px;
     font-size: 11px;
 }
@@ -180,8 +180,8 @@ QFrame#collectionLogPanel {
 #collectionLogPanel QCheckBox::indicator {
     width: 13px;
     height: 13px;
-    background: #182127;
-    border: 1px solid #52616b;
+    background: #ffffff;
+    border: 1px solid #aab6bf;
     border-radius: 2px;
 }
 
@@ -193,22 +193,22 @@ QFrame#collectionLogPanel {
 QPushButton#collectionLogButton {
     min-height: 22px;
     padding: 0 7px;
-    color: #d6e2e8;
-    background: #1c272e;
+    color: #35434d;
+    background: #f4f7f9;
     border: 1px solid #52616b;
     border-radius: 4px;
     font-size: 11px;
 }
 
 QPushButton#collectionLogButton:hover {
-    background: #26353e;
-    border-color: #718391;
+    background: #e9eff3;
+    border-color: #93a4b0;
 }
 
 QTextBrowser#collectionLogOutput {
-    background: #0b1013;
+    background: #ffffff;
     color: #68d391;
-    border: 1px solid #26333b;
+    border: 1px solid #d5dde3;
     border-radius: 4px;
     padding: 5px 4px;
     selection-background-color: #315a73;
