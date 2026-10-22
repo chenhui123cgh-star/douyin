@@ -1063,6 +1063,7 @@ class Database:
                 """
                 SELECT q.aweme_id, q.status, q.queued_at, q.updated_at,
                        q.error_message, v.description, v.nickname,
+                       ('https://www.douyin.com/video/' || q.aweme_id) AS video_url,
                        COUNT(c.comment_id) AS comment_count
                 FROM comment_queue q
                 JOIN videos v ON v.aweme_id = q.aweme_id

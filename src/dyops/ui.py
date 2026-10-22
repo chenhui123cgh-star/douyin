@@ -5,8 +5,8 @@ import re
 from html import escape
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QByteArray, QEvent, QItemSelectionModel, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCloseEvent, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QItemSelectionModel, QSize, Qt, QTimer, Signal, QUrl
+from PySide6.QtGui import QColor, QCloseEvent, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -223,8 +223,8 @@ class CommentCollectionPage(QWidget):
         queue_title_row.addWidget(self.queue_title)
         queue_title_row.addStretch(1)
         queue_layout.addLayout(queue_title_row)
-        self.queue_table = QTableWidget(0, 4)
-        self.queue_table.setHorizontalHeaderLabels(["序号", "视频ID", "状态", "评论数"])
+        self.queue_table = QTableWidget(0, 5)
+        self.queue_table.setHorizontalHeaderLabels(["序号", "视频ID", "视频链接", "状态", "评论数"])
         self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -233,7 +233,10 @@ class CommentCollectionPage(QWidget):
         self.queue_table.horizontalHeader().setStretchLastSection(True)
         self.queue_table.setColumnWidth(0, 42)
         self.queue_table.setColumnWidth(1, 148)
-        self.queue_table.setColumnWidth(2, 60)
+        self.queue_table.setColumnWidth(2, 235)
+        self.queue_table.setColumnWidth(3, 66)
+        self.queue_table.setColumnWidth(4, 66)
+        self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         controls_panel = QFrame()
         controls_panel.setObjectName("embeddedPanel")
@@ -417,15 +420,18 @@ class CommentCollectionPage(QWidget):
             status = str(row.get("status") or "pending")
             labels = {"pending": "待采集", "collecting": "采集中", "completed": "已完成",
                       "failed": "失败", "paused": "暂停"}
+            video_url = str(row.get("video_url") or "https://www.douyin.com/video/{}".format(aweme_id))
             for column, value in enumerate([
-                str(row_index + 1), aweme_id, labels.get(status, status),
+                str(row_index + 1), aweme_id, video_url, labels.get(status, status),
                 str(row.get("comment_count") or 0),
             ]):
                 item = QTableWidgetItem(value)
-                if column == 2:
+                if column == 3:
                     item.setToolTip(str(row.get("error_message") or labels.get(status, status)))
                 if column == 1:
                     item.setData(Qt.ItemDataRole.UserRole, aweme_id)
+                if column == 2:
+                    item.setToolTip("双击在 Edge 中打开\n" + video_url)
                 self.queue_table.setItem(row_index, column, item)
         target_row = next(
             (index for index, row in enumerate(rows) if row.get("aweme_id") == selected),
@@ -435,6 +441,11 @@ class CommentCollectionPage(QWidget):
             self.queue_table.selectRow(target_row)
         else:
             self.result_table.setRowCount(0)
+
+    def _open_queue_video(self, row: int, column: int) -> None:
+        item = self.queue_table.item(row, 2)
+        if item and item.text().strip():
+            QDesktopServices.openUrl(QUrl(item.text().strip()))
 
     def refresh_comments(self) -> None:
         self.set_comments(self._database.list_comments() if self._database else [])
@@ -474,13 +485,25 @@ class CommentCollectionPage(QWidget):
         ):
             self.queue_table.selectRow(clicked.row())
         menu = QMenu(self)
+        open_video = menu.addAction("在 Edge 中打开")
+        copy_link = menu.addAction("复制视频链接")
+        menu.addSeparator()
         select_all = menu.addAction("全选")
         delete_selected = menu.addAction("删除选中")
         delete_selected.setEnabled(bool(self.queue_table.selectionModel().selectedRows()))
         delete_all = menu.addAction("全部删除")
         delete_all.setEnabled(self.queue_table.rowCount() > 0)
         action = menu.exec(self.queue_table.viewport().mapToGlobal(position))
-        if action is select_all:
+        if action is open_video and clicked.isValid():
+            row = clicked.row()
+            item = self.queue_table.item(row, 2)
+            if item:
+                QDesktopServices.openUrl(QUrl(item.text().strip()))
+        elif action is copy_link and clicked.isValid():
+            item = self.queue_table.item(clicked.row(), 2)
+            if item:
+                QApplication.clipboard().setText(item.text().strip())
+        elif action is select_all:
             self.queue_table.selectAll()
         elif action is delete_selected:
             self._request_remove_queue()

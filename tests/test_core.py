@@ -718,6 +718,13 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(visible), 2)
         self.assertEqual({row["aweme_id"] for row in visible}, {"older", "newer"})
         self.assertEqual(
+            {row["video_url"] for row in visible},
+            {
+                "https://www.douyin.com/video/older",
+                "https://www.douyin.com/video/newer",
+            },
+        )
+        self.assertEqual(
             [row["aweme_id"] for row in visible],
             self.database.list_pending_comment_video_ids(),
         )

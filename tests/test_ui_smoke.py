@@ -76,7 +76,7 @@ class UiSmokeTests(unittest.TestCase):
                 window.comment_page.queue_table.horizontalHeaderItem(index).text()
                 for index in range(window.comment_page.queue_table.columnCount())
             ]
-            self.assertEqual(queue_headers, ["序号", "视频ID", "状态", "评论数"])
+            self.assertEqual(queue_headers, ["序号", "视频ID", "视频链接", "状态", "评论数"])
             self.assertEqual(
                 window.comment_page.queue_table.contextMenuPolicy(),
                 Qt.ContextMenuPolicy.CustomContextMenu,

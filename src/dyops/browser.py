@@ -1475,18 +1475,24 @@ class EdgeBrowserService:
                 detail_page = page
                 try:
                     progress("正在打开视频页面：{}".format(aweme_id))
+                    video_url = "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe=""))
+                    progress("视频链接：{}".format(video_url))
                     page.goto(
-                        "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe="")),
+                        video_url,
                         wait_until="domcontentloaded",
                         timeout=self.config.validation_timeout_seconds * 1000,
                     )
                     page.wait_for_timeout(2500)
-                    progress("视频页面已加载：{}".format(page.url[:180]))
+                    try:
+                        page_title = page.title().strip()[:100] or "(空)"
+                    except PlaywrightError:
+                        page_title = "(不可用)"
+                    progress("视频页面已加载：{}；标题：{}".format(page.url[:180], page_title))
                 except PlaywrightTimeoutError:
-                    progress("视频页面加载超时：{}".format(page.url[:180]))
-                    return CommentCollectionResult("failed", "视频评论页加载超时。")
+                    progress("视频页面加载超时：{}；最终地址：{}".format(video_url, page.url[:180]))
+                    return CommentCollectionResult("failed", "视频评论页加载超时；视频链接：{}。".format(video_url))
                 if page_needs_human(page):
-                    progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。")
+                    progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。视频链接：{}".format(video_url))
                     return CommentCollectionResult(
                         "needs_human", "检测到页面验证，评论采集已暂停；请先在账号管理中完成验证。",
                         storage_state=context.storage_state(),
@@ -1497,7 +1503,7 @@ class EdgeBrowserService:
                     progress("已打开视频评论入口，正在等待评论列表加载...")
                     page.wait_for_timeout(1200)
                 else:
-                    progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论...")
+                    progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论。视频链接：{}".format(video_url))
 
                 inserted = duplicate = no_growth = reply_clicks = 0
                 # The reference collector queues public profile lookups while
