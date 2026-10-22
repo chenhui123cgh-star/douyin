@@ -206,9 +206,9 @@ QPushButton#collectionLogButton:hover {
 }
 
 QTextBrowser#collectionLogOutput {
-    background: #e5ebee;
+    background: #0b0f12;
     color: #68d391;
-    border: 1px solid #c3ced6;
+    border: 1px solid #29333a;
     border-radius: 4px;
     padding: 5px 4px;
     selection-background-color: #315a73;
