@@ -1007,8 +1007,8 @@ class PrivateMessagePage(QWidget):
         config_panel = QFrame()
         config_panel.setObjectName("panel")
         config_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        config_panel.setMinimumHeight(242)
-        config_panel.setMaximumHeight(275)
+        config_panel.setMinimumHeight(190)
+        config_panel.setMaximumHeight(215)
         config_layout = QVBoxLayout(config_panel)
         config_layout.setContentsMargins(14, 12, 14, 12)
         config_layout.setSpacing(7)
@@ -1022,66 +1022,48 @@ class PrivateMessagePage(QWidget):
         self.source_combo = QComboBox()
         self.source_combo.addItem("评论采集结果", "comments")
         source_row.addWidget(self.source_combo, 1)
-        self.load_targets_button = QPushButton("刷新评论目标")
-        self.load_targets_button.setObjectName("secondaryButton")
-        self.load_targets_button.setFixedWidth(104)
-        source_row.addWidget(self.load_targets_button)
-        self.target_summary = QLabel("评论采集页右键推送后显示目标")
-        self.target_summary.setObjectName("mutedLabel")
-        self.target_summary.setWordWrap(True)
-        source_row.addWidget(self.target_summary, 1)
-        config_layout.addLayout(source_row)
-
-        template_row = QHBoxLayout()
-        template_row.setSpacing(7)
-        template_row.addWidget(QLabel("消息模板"))
+        source_row.addWidget(QLabel("消息模板"))
         self.template_combo = QComboBox()
         self.template_combo.addItem("未配置模板", "")
         self.template_combo.currentIndexChanged.connect(self._template_changed)
-        template_row.addWidget(self.template_combo, 1)
+        source_row.addWidget(self.template_combo, 1)
+        config_layout.addLayout(source_row)
+
         self.template_name = QLineEdit()
         self.template_name.setPlaceholderText("模板名称")
         self.template_name.setVisible(False)
-        config_layout.addLayout(template_row)
 
-        limits_row = QGridLayout()
-        limits_row.setHorizontalSpacing(10)
-        limits_row.setVerticalSpacing(2)
-        limits_row.setColumnStretch(1, 1)
-        limits_row.setColumnStretch(3, 1)
-        limits_row.addWidget(QLabel("单账号上限"), 0, 0)
+        limits_row = QHBoxLayout()
+        limits_row.setSpacing(5)
+        limits_row.addWidget(QLabel("单账号"))
         self.account_limit = QSpinBox()
         self.account_limit.setRange(0, 99999)
         self.account_limit.setSpecialValueText("不限")
         self.account_limit.setValue(20)
-        self.account_limit.setMinimumWidth(80)
-        limits_row.addWidget(self.account_limit, 1, 0)
-        limits_row.addWidget(QLabel("全局上限"), 0, 2)
+        self.account_limit.setFixedWidth(62)
+        limits_row.addWidget(self.account_limit)
+        limits_row.addWidget(QLabel("全局"))
         self.global_limit = QSpinBox()
         self.global_limit.setRange(0, 999999)
         self.global_limit.setSpecialValueText("不限")
         self.global_limit.setValue(0)
-        self.global_limit.setMinimumWidth(80)
-        limits_row.addWidget(self.global_limit, 1, 2)
-        limits_row.addWidget(QLabel("间隔（秒）"), 0, 4)
+        self.global_limit.setFixedWidth(62)
+        limits_row.addWidget(self.global_limit)
+        limits_row.addWidget(QLabel("间隔"))
         self.interval_seconds = QSpinBox()
         self.interval_seconds.setRange(1, 86400)
         self.interval_seconds.setValue(30)
-        self.interval_seconds.setMinimumWidth(80)
-        limits_row.addWidget(self.interval_seconds, 1, 4)
-        limits_row.addWidget(QLabel("去重范围"), 0, 6)
+        self.interval_seconds.setFixedWidth(62)
+        limits_row.addWidget(self.interval_seconds)
+        limits_row.addWidget(QLabel("去重"))
         self.dedup_scope = QComboBox()
         self.dedup_scope.addItem("全库去重", "all")
         self.dedup_scope.addItem("当前任务去重", "task")
-        self.dedup_scope.setMinimumWidth(100)
-        limits_row.addWidget(self.dedup_scope, 1, 6)
+        self.dedup_scope.setFixedWidth(86)
+        limits_row.addWidget(self.dedup_scope)
         self.skip_sent = _TickCheckBox("跳过已发送目标")
         self.skip_sent.setChecked(True)
-        limits_row.addWidget(self.skip_sent, 1, 7)
-        config_layout.addLayout(limits_row)
-
-        action_row = QHBoxLayout()
-        action_row.setSpacing(5)
+        limits_row.addWidget(self.skip_sent)
         self.preview_button = QPushButton("预览去重")
         self.preview_button.setObjectName("secondaryButton")
         self.create_task_button = QPushButton("创建任务")
@@ -1094,24 +1076,24 @@ class PrivateMessagePage(QWidget):
         self.stop_task_button = QPushButton("停止")
         self.stop_task_button.setEnabled(False)
         for button, width in (
-            (self.preview_button, 72),
-            (self.create_task_button, 72),
-            (self.start_task_button, 76),
-            (self.pause_task_button, 52),
-            (self.stop_task_button, 52),
+            (self.preview_button, 60),
+            (self.create_task_button, 60),
+            (self.start_task_button, 68),
+            (self.pause_task_button, 42),
+            (self.stop_task_button, 42),
         ):
             button.setFixedWidth(width)
         for button in (
             self.preview_button, self.create_task_button, self.start_task_button,
             self.pause_task_button, self.stop_task_button,
         ):
-            action_row.addWidget(button)
+            limits_row.addWidget(button)
         self.operation_status = QLabel("等待加载目标")
         self.operation_status.setObjectName("mutedLabel")
         self.operation_status.setWordWrap(True)
         self.operation_status.setMinimumWidth(0)
-        action_row.addWidget(self.operation_status, 1)
-        config_layout.addLayout(action_row)
+        config_layout.addLayout(limits_row)
+        self.operation_status.hide()
 
         content_panel = QFrame()
         content_panel.setObjectName("panel")
@@ -1213,7 +1195,7 @@ class PrivateMessagePage(QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        self.load_targets_button.clicked.connect(self.load_targets)
+        self.source_combo.currentIndexChanged.connect(lambda _index: self.load_targets())
         self.preview_button.clicked.connect(self.preview_targets)
         self.create_task_button.clicked.connect(self.create_task)
         self.start_task_button.clicked.connect(self.start_task)
@@ -1285,7 +1267,6 @@ class PrivateMessagePage(QWidget):
         if self.source_combo.currentData() != "comments":
             self._targets = []
             self.target_table.setRowCount(0)
-            self.target_summary.setText("该来源将在导入/选择器接入后加载")
             self._set_status("当前仅开放评论采集结果作为目标来源")
             return
         rows = self._database.list_comments()
@@ -1328,7 +1309,6 @@ class PrivateMessagePage(QWidget):
             })
             added += 1
         self._render_targets()
-        self.target_summary.setText("已推送 {} 个目标，当前去重后 {} 个".format(added, len(self._targets)))
         self._set_status("已从评论采集推送 {} 个新目标。".format(added))
         return added
 
@@ -2465,6 +2445,8 @@ class MainWindow(QMainWindow):
                 self.refresh_video_results(task_id)
         elif self.stack.widget(index) is self.comment_page:
             self.refresh_comment_page()
+        elif self.stack.widget(index) is self.private_message_page:
+            self.private_message_page.load_targets()
 
     def _video_tab_changed(self, index: int) -> None:
         if index != 1:
@@ -2507,11 +2489,6 @@ class MainWindow(QMainWindow):
         if not isinstance(rows, list):
             return
         added = self.private_message_page.push_comments(rows)
-        self.private_message_page.target_summary.setText(
-            "已推送 {} 个新目标，当前去重后 {} 个".format(
-                added, len(self.private_message_page._targets)
-            )
-        )
         self.private_message_page._set_status(
             "已从评论采集推送 {} 个新目标。请配置私信内容后创建任务。".format(added)
         )
