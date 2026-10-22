@@ -56,6 +56,16 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(window.stack.widget(4), window.private_message_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
+            self.assertEqual(window.private_message_page.source_combo.count(), 1)
+            self.assertFalse(window.private_message_page.start_task_button.isEnabled())
+            self.assertEqual(
+                window.private_message_page.push_comments([
+                    {"sec_uid": "sec-a", "nickname": "用户 A", "unique_id": "user_a", "uid": "u-a", "aweme_id": "v-a"},
+                    {"sec_uid": "sec-a", "nickname": "用户 A", "unique_id": "user_a", "uid": "u-a", "aweme_id": "v-b"},
+                ]),
+                1,
+            )
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
             comment_headers = [
                 window.comment_page.result_table.horizontalHeaderItem(index).text()
                 for index in range(window.comment_page.result_table.columnCount())

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 import re
 from html import escape
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QByteArray, QEvent, QItemSelectionModel, QSize, Qt, QTimer, Signal, QUrl
 from PySide6.QtGui import QColor, QCloseEvent, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -177,6 +177,7 @@ class CommentCollectionPage(QWidget):
     push_new_requested = Signal()
     queue_remove_requested = Signal(object)
     comments_delete_requested = Signal(object)
+    private_message_requested = Signal(object)
     video_selected = Signal(str)
 
     def __init__(self, parent=None) -> None:
@@ -573,13 +574,22 @@ class CommentCollectionPage(QWidget):
         ):
             self.result_table.selectRow(clicked.row())
         menu = QMenu(self)
+        push_selected = menu.addAction("推送选中到私信任务")
+        push_all = menu.addAction("推送当前结果到私信任务")
+        push_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
+        push_all.setEnabled(bool(self._comment_rows))
+        menu.addSeparator()
         select_all = menu.addAction("全选")
         delete_selected = menu.addAction("删除选中")
         delete_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
         delete_all = menu.addAction("删除全部")
         delete_all.setEnabled(self.result_table.rowCount() > 0)
         action = menu.exec(self.result_table.viewport().mapToGlobal(position))
-        if action is select_all:
+        if action is push_selected:
+            self.private_message_requested.emit(self._selected_comment_rows())
+        elif action is push_all:
+            self.private_message_requested.emit(list(self._comment_rows))
+        elif action is select_all:
             self.result_table.selectAll()
         elif action is delete_selected:
             selected = []
@@ -592,6 +602,21 @@ class CommentCollectionPage(QWidget):
             self.comments_delete_requested.emit(selected)
         elif action is delete_all:
             self.comments_delete_requested.emit("all")
+
+    def _selected_comment_rows(self) -> List[Dict[str, object]]:
+        selected_keys = set()
+        for index in self.result_table.selectionModel().selectedRows():
+            video_item = self.result_table.item(index.row(), 8)
+            comment_item = self.result_table.item(index.row(), 2)
+            if video_item and comment_item:
+                selected_keys.add((
+                    str(video_item.data(Qt.ItemDataRole.UserRole) or video_item.text()),
+                    str(comment_item.data(Qt.ItemDataRole.UserRole) or ""),
+                ))
+        return [
+            row for row in self._comment_rows
+            if (str(row.get("aweme_id") or ""), str(row.get("comment_id") or "")) in selected_keys
+        ]
 
     def set_comments(self, rows: List[Dict[str, object]]) -> None:
         self._comment_rows = rows
@@ -806,14 +831,12 @@ class PrivateMessagePage(QWidget):
         source_row.addWidget(QLabel("目标来源"))
         self.source_combo = QComboBox()
         self.source_combo.addItem("评论采集结果", "comments")
-        self.source_combo.addItem("视频结果中的已选用户", "videos")
-        self.source_combo.addItem("导入目标文件", "file")
         self.source_combo.setFixedWidth(190)
         source_row.addWidget(self.source_combo)
-        self.load_targets_button = QPushButton("加载目标")
+        self.load_targets_button = QPushButton("刷新评论目标")
         self.load_targets_button.setObjectName("secondaryButton")
         source_row.addWidget(self.load_targets_button)
-        self.target_summary = QLabel("尚未加载目标")
+        self.target_summary = QLabel("评论采集页右键推送后显示目标")
         self.target_summary.setObjectName("mutedLabel")
         source_row.addWidget(self.target_summary)
         source_row.addStretch(1)
@@ -870,6 +893,7 @@ class PrivateMessagePage(QWidget):
         self.create_task_button.setObjectName("secondaryButton")
         self.start_task_button = QPushButton("启动任务")
         self.start_task_button.setObjectName("primaryButton")
+        self.start_task_button.setEnabled(False)
         self.pause_task_button = QPushButton("暂停")
         self.pause_task_button.setEnabled(False)
         self.stop_task_button = QPushButton("停止")
@@ -959,7 +983,33 @@ class PrivateMessagePage(QWidget):
             }
         self._targets = list(targets.values())
         self._render_targets()
-        self._set_status("已加载 {} 个去重目标".format(len(self._targets)))
+        self._set_status("已加载 {} 个评论用户目标".format(len(self._targets)))
+
+    def push_comments(self, rows: Sequence[Dict[str, object]]) -> int:
+        existing = {
+            str(item.get("dedup_key") or "") for item in self._targets
+        }
+        added = 0
+        for row in rows:
+            key = str(
+                row.get("sec_uid") or row.get("uid") or row.get("nickname") or ""
+            ).strip()
+            if not key or key in existing:
+                continue
+            existing.add(key)
+            self._targets.append({
+                "nickname": row.get("nickname") or "",
+                "unique_id": row.get("unique_id") or "",
+                "uid": row.get("uid") or "",
+                "aweme_id": row.get("aweme_id") or "",
+                "status": "待发送",
+                "dedup_key": key,
+            })
+            added += 1
+        self._render_targets()
+        self.target_summary.setText("已推送 {} 个目标，当前去重后 {} 个".format(added, len(self._targets)))
+        self._set_status("已从评论采集推送 {} 个新目标。".format(added))
+        return added
 
     def preview_targets(self) -> None:
         if not self._targets:
@@ -2064,6 +2114,7 @@ class MainWindow(QMainWindow):
         self.comment_page.refresh_requested.connect(self.refresh_comment_page)
         self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
         self.comment_page.comments_delete_requested.connect(self.delete_comments)
+        self.comment_page.private_message_requested.connect(self.push_comments_to_private_message)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
 
@@ -2082,8 +2133,6 @@ class MainWindow(QMainWindow):
                 self.refresh_video_results(task_id)
         elif self.stack.widget(index) is self.comment_page:
             self.refresh_comment_page()
-        elif self.stack.widget(index) is self.private_message_page:
-            self.private_message_page.load_targets()
 
     def _video_tab_changed(self, index: int) -> None:
         if index != 1:
@@ -2121,8 +2170,22 @@ class MainWindow(QMainWindow):
     def refresh_comment_page(self) -> None:
         self.comment_page.set_queue(self.database.list_comment_queue())
         self.comment_page.refresh_comments()
-        if hasattr(self, "private_message_page"):
-            self.private_message_page.load_targets()
+
+    def push_comments_to_private_message(self, rows: object) -> None:
+        if not isinstance(rows, list):
+            return
+        added = self.private_message_page.push_comments(rows)
+        self.private_message_page.target_summary.setText(
+            "已推送 {} 个新目标，当前去重后 {} 个".format(
+                added, len(self.private_message_page._targets)
+            )
+        )
+        self.private_message_page._set_status(
+            "已从评论采集推送 {} 个新目标。请配置私信内容后创建任务。".format(added)
+        )
+        self._select_page(self.nav_buttons.index(next(
+            button for button in self.nav_buttons if button.text() == "私信任务"
+        )))
 
     def _video_record_saved(self, task_id: str) -> None:
         self.refresh_video_results()
