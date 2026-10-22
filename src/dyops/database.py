@@ -195,6 +195,14 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_account_usage_window
                     ON account_usage_events(account_id, task_type, started_at);
+
+                CREATE TABLE IF NOT EXISTS private_message_templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    content TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._ensure_account_columns(connection)
@@ -270,6 +278,46 @@ class Database:
                 (utc_now(),),
             )
             connection.commit()
+
+    def list_private_message_templates(self) -> List[Dict[str, str]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, name, content, created_at, updated_at "
+                "FROM private_message_templates ORDER BY updated_at DESC, name"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_private_message_template(self, name: str, content: str, template_id: str = "") -> str:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("模板名称不能为空")
+        clean_content = str(content or "").strip()
+        if not clean_content:
+            raise ValueError("模板内容不能为空")
+        now = utc_now()
+        template_id = template_id or str(uuid4())
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO private_message_templates(id, name, content, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
+                """,
+                (template_id, clean_name, clean_content, now, now),
+            )
+            row = connection.execute(
+                "SELECT id FROM private_message_templates WHERE name = ?", (clean_name,)
+            ).fetchone()
+            connection.commit()
+        return str(row["id"] if row else template_id)
+
+    def delete_private_message_template(self, template_id: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM private_message_templates WHERE id = ?", (str(template_id),)
+            )
+            connection.commit()
+        return cursor.rowcount > 0
 
     @staticmethod
     def _ensure_account_columns(connection: sqlite3.Connection) -> None:

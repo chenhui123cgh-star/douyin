@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -80,6 +82,7 @@ NAVIGATION_ICONS = {
     "评论采集": '<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8"/><path d="M8 13h6"/>',
     "用户筛选": '<path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/>',
     "私信任务": '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    "私信内容": '<path d="M4 4h16v12H5.5L4 17.5Z"/><path d="M8 8h8M8 12h5"/>',
     "任务中心": '<path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="m3 17 2 2 4-4"/><path d="M13 18h8"/><path d="M13 12h8"/>',
     "数据结果": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
     "系统设置": '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
@@ -791,6 +794,164 @@ class OverviewPage(QWidget):
         self.human_count.setText("等待验证 {}".format(human))
 
 
+class PrivateMessageContentPage(QWidget):
+    """Saved multi-line private-message template editor."""
+
+    templates_changed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._database = None
+        self._template_id = ""
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 16, 22, 18)
+        root.setSpacing(10)
+        title = QLabel("私信内容")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel("配置可复用的多行私信模板，私信任务会直接调用已保存内容。")
+        subtitle.setObjectName("pageSubtitle")
+        root.addWidget(title)
+        root.addWidget(subtitle)
+
+        panel = QFrame()
+        panel.setObjectName("panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("已保存模板"))
+        self.template_list = QListWidget()
+        self.template_list.setMinimumWidth(220)
+        self.template_list.setMaximumWidth(280)
+        self.template_list.currentItemChanged.connect(self._load_selected)
+        top.addWidget(self.template_list)
+        editor_box = QVBoxLayout()
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("模板名称"))
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("例如：首次联系")
+        name_row.addWidget(self.name_input, 1)
+        editor_box.addLayout(name_row)
+        self.editor = QPlainTextEdit()
+        self.editor.setObjectName("messageEditor")
+        self.editor.setPlaceholderText("每行输入一条私信内容；发送时按行顺序轮换。")
+        self.editor.setMinimumHeight(180)
+        self.editor.setMaximumHeight(260)
+        editor_box.addWidget(self.editor, 1)
+        emoji_row = QHBoxLayout()
+        emoji_row.addWidget(QLabel("插入表情"))
+        self.emoji_combo = QComboBox()
+        for label, value in (("选择表情", ""), ("微笑", "🙂"), ("飞机", "✈️"), ("太阳", "☀️"), ("地球", "🌍"), ("庆祝", "🎉"), ("点赞", "👍"), ("爱心", "❤️")):
+            self.emoji_combo.addItem(label, value)
+        emoji_row.addWidget(self.emoji_combo)
+        emoji_row.addWidget(QLabel("数量"))
+        self.emoji_count = QSpinBox()
+        self.emoji_count.setRange(1, 20)
+        self.emoji_count.setValue(1)
+        self.emoji_count.setFixedWidth(62)
+        emoji_row.addWidget(self.emoji_count)
+        self.insert_button = QPushButton("插入到当前行")
+        self.insert_button.setObjectName("secondaryButton")
+        self.insert_button.clicked.connect(self.insert_emoji)
+        emoji_row.addWidget(self.insert_button)
+        emoji_row.addStretch(1)
+        editor_box.addLayout(emoji_row)
+        actions = QHBoxLayout()
+        self.new_button = QPushButton("新建模板")
+        self.save_button = QPushButton("保存模板")
+        self.save_button.setObjectName("primaryButton")
+        self.delete_button = QPushButton("删除模板")
+        self.delete_button.setEnabled(False)
+        actions.addWidget(self.new_button)
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.delete_button)
+        actions.addStretch(1)
+        self.status = QLabel("请选择模板或新建模板")
+        self.status.setObjectName("mutedLabel")
+        actions.addWidget(self.status)
+        editor_box.addLayout(actions)
+        top.addLayout(editor_box, 1)
+        layout.addLayout(top, 1)
+        hint = QLabel("每行一条私信，空行会忽略；模板保存后可在私信任务的消息模板中直接调用。")
+        hint.setObjectName("mutedLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        root.addWidget(panel, 1)
+        self.new_button.clicked.connect(self.new_template)
+        self.save_button.clicked.connect(self.save_template)
+        self.delete_button.clicked.connect(self.delete_template)
+
+    def set_database(self, database) -> None:
+        self._database = database
+        self.refresh_templates()
+
+    def refresh_templates(self) -> None:
+        if not self._database:
+            return
+        current = self._template_id
+        self.template_list.blockSignals(True)
+        self.template_list.clear()
+        for row in self._database.list_private_message_templates():
+            item = QListWidgetItem(str(row.get("name") or ""))
+            item.setData(Qt.ItemDataRole.UserRole, row)
+            self.template_list.addItem(item)
+            if str(row.get("id") or "") == current:
+                self.template_list.setCurrentItem(item)
+        self.template_list.blockSignals(False)
+        if not current:
+            self.new_template()
+
+    def _load_selected(self, current, previous=None) -> None:
+        if not current:
+            return
+        row = current.data(Qt.ItemDataRole.UserRole) or {}
+        self._template_id = str(row.get("id") or "")
+        self.name_input.setText(str(row.get("name") or ""))
+        self.editor.setPlainText(str(row.get("content") or ""))
+        self.delete_button.setEnabled(bool(self._template_id))
+        self.status.setText("已加载模板")
+
+    def new_template(self) -> None:
+        self._template_id = ""
+        self.template_list.clearSelection()
+        self.name_input.clear()
+        self.editor.clear()
+        self.delete_button.setEnabled(False)
+        self.status.setText("请输入名称和多行内容")
+
+    def save_template(self) -> None:
+        if not self._database:
+            return
+        try:
+            self._template_id = self._database.save_private_message_template(
+                self.name_input.text(), self.editor.toPlainText(), self._template_id
+            )
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        self.status.setText("模板已保存")
+        self.delete_button.setEnabled(True)
+        self.refresh_templates()
+        self.templates_changed.emit()
+
+    def delete_template(self) -> None:
+        if self._database and self._template_id:
+            self._database.delete_private_message_template(self._template_id)
+            self.status.setText("模板已删除")
+            self.new_template()
+            self.refresh_templates()
+            self.templates_changed.emit()
+
+    def insert_emoji(self) -> None:
+        emoji = str(self.emoji_combo.currentData() or "")
+        if not emoji:
+            self.status.setText("请先选择表情")
+            return
+        cursor = self.editor.textCursor()
+        cursor.insertText(" ".join([emoji] * self.emoji_count.value()))
+        self.editor.setTextCursor(cursor)
+
+
 class PrivateMessagePage(QWidget):
     """Private-message task design surface.
 
@@ -857,9 +1018,13 @@ class PrivateMessagePage(QWidget):
         template_label = QLabel("消息模板")
         template_label.setObjectName("fieldLabel")
         config_layout.addWidget(template_label)
+        self.template_combo = QComboBox()
+        self.template_combo.addItem("未配置模板", "")
+        self.template_combo.currentIndexChanged.connect(self._template_changed)
+        config_layout.addWidget(self.template_combo)
         self.template_name = QLineEdit()
         self.template_name.setPlaceholderText("模板名称")
-        config_layout.addWidget(self.template_name)
+        self.template_name.setVisible(False)
 
         limits_row = QGridLayout()
         limits_row.setHorizontalSpacing(10)
@@ -942,8 +1107,6 @@ class PrivateMessagePage(QWidget):
         status_row.addStretch(1)
         config_layout.addLayout(status_row)
 
-        body.addWidget(config_panel, 1)
-
         content_panel = QFrame()
         content_panel.setObjectName("panel")
         content_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -1002,7 +1165,12 @@ class PrivateMessagePage(QWidget):
         emoji_row.addWidget(self.insert_emoji_button)
         emoji_row.addStretch(1)
         content_layout.addLayout(emoji_row)
-        body.addWidget(content_panel, 1)
+        # The editor is owned by the dedicated "私信内容" page. Keep this
+        # compatibility buffer hidden so task creation always uses a saved template.
+        content_panel.setParent(self)
+        content_panel.setVisible(False)
+        self._legacy_content_panel = content_panel
+        body.addWidget(config_panel, 1)
         root.addLayout(body, 0)
 
         target_panel = QFrame()
@@ -1048,9 +1216,37 @@ class PrivateMessagePage(QWidget):
         self.insert_emoji_button.clicked.connect(self.insert_emoji)
         self.message_editor.textChanged.connect(self._update_message_count)
         self._update_message_count()
+        self.refresh_templates()
 
     def set_database(self, database) -> None:
         self._database = database
+        if hasattr(self, "message_editor"):
+            self.refresh_templates()
+
+    def refresh_templates(self) -> None:
+        if not self._database:
+            return
+        selected = self.template_combo.currentData()
+        rows = self._database.list_private_message_templates()
+        self.template_combo.blockSignals(True)
+        self.template_combo.clear()
+        self.template_combo.addItem("未配置模板", "")
+        for row in rows:
+            self.template_combo.addItem(str(row.get("name") or ""), row)
+        index = self.template_combo.findData(selected, Qt.ItemDataRole.UserRole)
+        self.template_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.template_combo.blockSignals(False)
+        self._template_changed(self.template_combo.currentIndex())
+
+    def _template_changed(self, index: int) -> None:
+        row = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole)
+        if isinstance(row, dict):
+            self.template_name.setText(str(row.get("name") or ""))
+            self.message_editor.setPlainText(str(row.get("content") or ""))
+        else:
+            self.template_name.clear()
+            self.message_editor.clear()
+        self._update_message_count()
 
     def _set_status(self, message: str) -> None:
         self.operation_status.setText(message)
@@ -2158,12 +2354,15 @@ class MainWindow(QMainWindow):
         self.comment_page.set_database(database)
         self.private_message_page = PrivateMessagePage()
         self.private_message_page.set_database(database)
+        self.private_message_content_page = PrivateMessageContentPage()
+        self.private_message_content_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
             ("视频采集", self.video_page),
             ("评论采集", self.comment_page),
             ("私信任务", self.private_message_page),
+            ("私信内容", self.private_message_content_page),
             ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
             ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
             ("系统设置", PlaceholderPage("系统设置", "代理池集中配置和账号自动分配待实现；自动租用需要代理供应商 API。")),
@@ -2171,8 +2370,8 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons: List[QPushButton] = []
         for index, (label, page) in enumerate(pages):
-            if index in (0, 2, 5):
-                section_text = {0: "工作台", 2: "采集流程", 5: "系统"}[index]
+            if index in (0, 2, 6):
+                section_text = {0: "工作台", 2: "采集流程", 6: "系统"}[index]
                 section = QLabel(section_text)
                 section.setObjectName("navSection")
                 sidebar_layout.addWidget(section)
@@ -2239,6 +2438,9 @@ class MainWindow(QMainWindow):
         self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
         self.comment_page.comments_delete_requested.connect(self.delete_comments)
         self.comment_page.private_message_requested.connect(self.push_comments_to_private_message)
+        self.private_message_content_page.templates_changed.connect(
+            self.private_message_page.refresh_templates
+        )
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
 

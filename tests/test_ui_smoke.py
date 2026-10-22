@@ -50,13 +50,24 @@ class UiSmokeTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 8)
+            self.assertEqual(window.stack.count(), 9)
             self.assertEqual(window.windowTitle(), "数据运营台")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
             self.assertEqual(window.stack.widget(4), window.private_message_page)
+            self.assertEqual(window.stack.widget(5), window.private_message_content_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
+            self.assertIn("私信内容", [button.text() for button in window.nav_buttons])
+            template_id = database.save_private_message_template(
+                "首次联系", "你好，{昵称}\n欢迎关注"
+            )
+            self.assertTrue(template_id)
+            window.private_message_page.refresh_templates()
+            self.assertEqual(window.private_message_page.template_combo.count(), 2)
+            self.assertEqual(window.private_message_page.template_combo.itemText(1), "首次联系")
+            window.private_message_page.template_combo.setCurrentIndex(1)
+            self.assertEqual(window.private_message_page.message_lines(), ["你好，{昵称}", "欢迎关注"])
             self.assertEqual(window.private_message_page.source_combo.count(), 1)
             self.assertFalse(window.private_message_page.start_task_button.isEnabled())
             self.assertGreaterEqual(window.private_message_page.message_editor.minimumHeight(), 90)
