@@ -49,10 +49,13 @@ class UiSmokeTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 9)
+            self.assertEqual(window.stack.count(), 8)
             self.assertEqual(window.windowTitle(), "数据运营台")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
+            self.assertEqual(window.stack.widget(4), window.private_message_page)
+            self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
+            self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
             comment_headers = [
                 window.comment_page.result_table.horizontalHeaderItem(index).text()
                 for index in range(window.comment_page.result_table.columnCount())
@@ -178,7 +181,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(window.accounts_page.validate_button.icon().isNull())
             self.assertTrue(any(button.text() == "登录账号" for button in buttons))
             self.assertFalse(any(button.text() == "编辑备注" for button in buttons))
-            self.assertFalse(any(button.text() == "创建任务" for button in buttons))
+            self.assertTrue(any(button.text() == "创建任务" for button in buttons))
             self.assertFalse(any(button.text() == "日志审计" for button in buttons))
             self.assertFalse(hasattr(window.video_page, "account_combo"))
             account_id = database.create_account("分页测试账号", b"state")

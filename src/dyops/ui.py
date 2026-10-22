@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QSizePolicy,
+    QSpinBox,
     QStyle,
     QStyleOptionButton,
     QStackedWidget,
@@ -747,7 +748,7 @@ class OverviewPage(QWidget):
         panel_layout.addWidget(panel_title)
         details = QLabel(
             "已实现：账号数据库、DPAPI 加密、Microsoft Edge 登录、会话校验和关键词视频采集。\n\n"
-            "评论采集现已可从累计视频中单独启动；用户筛选和私信任务仍未实现。"
+            "评论采集现已可从累计视频中单独启动；私信任务已进入目标预览和任务配置阶段。"
         )
         details.setWordWrap(True)
         details.setObjectName("mutedLabel")
@@ -763,6 +764,240 @@ class OverviewPage(QWidget):
         self.account_count.setText("账号 {}".format(len(accounts)))
         self.valid_count.setText("有效会话 {}".format(valid))
         self.human_count.setText("等待验证 {}".format(human))
+
+
+class PrivateMessagePage(QWidget):
+    """Private-message task design surface.
+
+    The page follows the documented flow: choose targets, preview de-duplication,
+    configure the template and rate limits, then create and start an independent
+    task.  The transport runner is deliberately kept behind these controls so
+    the page never presents a preview as a sent message.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._database = None
+        self._targets: List[Dict[str, object]] = []
+        self._task_created = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 16, 22, 18)
+        root.setSpacing(10)
+
+        heading = QLabel("私信任务")
+        heading.setObjectName("pageTitle")
+        subtitle = QLabel("从已采集结果中选择目标，预览去重后创建独立私信任务。")
+        subtitle.setObjectName("pageSubtitle")
+        root.addWidget(heading)
+        root.addWidget(subtitle)
+
+        config_panel = QFrame()
+        config_panel.setObjectName("panel")
+        config_layout = QVBoxLayout(config_panel)
+        config_layout.setContentsMargins(14, 12, 14, 12)
+        config_layout.setSpacing(8)
+
+        config_title = QLabel("任务参数")
+        config_title.setObjectName("panelTitle")
+        config_layout.addWidget(config_title)
+        source_row = QHBoxLayout()
+        source_row.setSpacing(8)
+        source_row.addWidget(QLabel("目标来源"))
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("评论采集结果", "comments")
+        self.source_combo.addItem("视频结果中的已选用户", "videos")
+        self.source_combo.addItem("导入目标文件", "file")
+        self.source_combo.setFixedWidth(190)
+        source_row.addWidget(self.source_combo)
+        self.load_targets_button = QPushButton("加载目标")
+        self.load_targets_button.setObjectName("secondaryButton")
+        source_row.addWidget(self.load_targets_button)
+        self.target_summary = QLabel("尚未加载目标")
+        self.target_summary.setObjectName("mutedLabel")
+        source_row.addWidget(self.target_summary)
+        source_row.addStretch(1)
+        config_layout.addLayout(source_row)
+
+        template_row = QHBoxLayout()
+        template_row.setSpacing(8)
+        template_row.addWidget(QLabel("消息模板"))
+        self.template_name = QLineEdit()
+        self.template_name.setPlaceholderText("模板名称")
+        self.template_name.setFixedWidth(150)
+        template_row.addWidget(self.template_name)
+        self.message_editor = QPlainTextEdit()
+        self.message_editor.setPlaceholderText("输入私信内容；支持 {昵称} 占位符")
+        self.message_editor.setFixedHeight(56)
+        template_row.addWidget(self.message_editor, 1)
+        config_layout.addLayout(template_row)
+
+        limits_row = QHBoxLayout()
+        limits_row.setSpacing(10)
+        limits_row.addWidget(QLabel("单账号上限"))
+        self.account_limit = QSpinBox()
+        self.account_limit.setRange(0, 99999)
+        self.account_limit.setSpecialValueText("不限")
+        self.account_limit.setValue(20)
+        limits_row.addWidget(self.account_limit)
+        limits_row.addWidget(QLabel("全局上限"))
+        self.global_limit = QSpinBox()
+        self.global_limit.setRange(0, 999999)
+        self.global_limit.setSpecialValueText("不限")
+        self.global_limit.setValue(0)
+        limits_row.addWidget(self.global_limit)
+        limits_row.addWidget(QLabel("间隔（秒）"))
+        self.interval_seconds = QSpinBox()
+        self.interval_seconds.setRange(1, 86400)
+        self.interval_seconds.setValue(30)
+        limits_row.addWidget(self.interval_seconds)
+        limits_row.addWidget(QLabel("去重范围"))
+        self.dedup_scope = QComboBox()
+        self.dedup_scope.addItem("全库去重", "all")
+        self.dedup_scope.addItem("当前任务去重", "task")
+        limits_row.addWidget(self.dedup_scope)
+        self.skip_sent = _TickCheckBox("跳过已发送目标")
+        self.skip_sent.setChecked(True)
+        limits_row.addWidget(self.skip_sent)
+        limits_row.addStretch(1)
+        config_layout.addLayout(limits_row)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(7)
+        self.preview_button = QPushButton("预览去重")
+        self.preview_button.setObjectName("secondaryButton")
+        self.create_task_button = QPushButton("创建任务")
+        self.create_task_button.setObjectName("secondaryButton")
+        self.start_task_button = QPushButton("启动任务")
+        self.start_task_button.setObjectName("primaryButton")
+        self.pause_task_button = QPushButton("暂停")
+        self.pause_task_button.setEnabled(False)
+        self.stop_task_button = QPushButton("停止")
+        self.stop_task_button.setEnabled(False)
+        for button in (
+            self.preview_button, self.create_task_button, self.start_task_button,
+            self.pause_task_button, self.stop_task_button,
+        ):
+            action_row.addWidget(button)
+        action_row.addStretch(1)
+        self.operation_status = QLabel("等待加载目标")
+        self.operation_status.setObjectName("mutedLabel")
+        action_row.addWidget(self.operation_status)
+        config_layout.addLayout(action_row)
+        root.addWidget(config_panel, 0)
+
+        target_panel = QFrame()
+        target_panel.setObjectName("panel")
+        target_layout = QVBoxLayout(target_panel)
+        target_layout.setContentsMargins(12, 10, 12, 12)
+        target_title_row = QHBoxLayout()
+        target_title = QLabel("目标预览")
+        target_title.setObjectName("panelTitle")
+        target_title_row.addWidget(target_title)
+        target_title_row.addStretch(1)
+        target_title_row.addWidget(QLabel("发送前会再次校验目标身份和重复状态"))
+        target_layout.addLayout(target_title_row)
+        self.target_table = QTableWidget(0, 7)
+        self.target_table.setHorizontalHeaderLabels(
+            ["序号", "评论用户", "抖音号", "UID", "来源视频", "状态", "去重键"]
+        )
+        self.target_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.target_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.target_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.target_table.verticalHeader().hide()
+        self.target_table.setAlternatingRowColors(True)
+        self.target_table.horizontalHeader().setStretchLastSection(True)
+        for column, width in {0: 48, 1: 150, 2: 130, 3: 150, 4: 150, 5: 82}.items():
+            self.target_table.setColumnWidth(column, width)
+        target_layout.addWidget(self.target_table, 1)
+        root.addWidget(target_panel, 1)
+
+        hint = QLabel(
+            "交互顺序：加载目标 → 预览去重 → 配置模板与频率 → 创建任务 → 启动。"
+            "评论采集完成后不会自动发送私信。"
+        )
+        hint.setObjectName("mutedLabel")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        self.load_targets_button.clicked.connect(self.load_targets)
+        self.preview_button.clicked.connect(self.preview_targets)
+        self.create_task_button.clicked.connect(self.create_task)
+        self.start_task_button.clicked.connect(self.start_task)
+        self.pause_task_button.clicked.connect(lambda: self._set_status("任务已暂停，已入库结果保留。"))
+        self.stop_task_button.clicked.connect(lambda: self._set_status("任务已停止，未发送目标保留在任务中。"))
+
+    def set_database(self, database) -> None:
+        self._database = database
+
+    def _set_status(self, message: str) -> None:
+        self.operation_status.setText(message)
+
+    def load_targets(self) -> None:
+        if not self._database:
+            self._set_status("数据库尚未就绪")
+            return
+        if self.source_combo.currentData() != "comments":
+            self._targets = []
+            self.target_table.setRowCount(0)
+            self.target_summary.setText("该来源将在导入/选择器接入后加载")
+            self._set_status("当前仅开放评论采集结果作为目标来源")
+            return
+        rows = self._database.list_comments()
+        targets: Dict[str, Dict[str, object]] = {}
+        for row in rows:
+            key = str(row.get("sec_uid") or row.get("uid") or row.get("nickname") or "").strip()
+            if not key or key in targets:
+                continue
+            targets[key] = {
+                "nickname": row.get("nickname") or "",
+                "unique_id": row.get("unique_id") or "",
+                "uid": row.get("uid") or "",
+                "aweme_id": row.get("aweme_id") or "",
+                "status": "待发送",
+                "dedup_key": key,
+            }
+        self._targets = list(targets.values())
+        self._render_targets()
+        self._set_status("已加载 {} 个去重目标".format(len(self._targets)))
+
+    def preview_targets(self) -> None:
+        if not self._targets:
+            self.load_targets()
+        self._set_status("目标预览完成：可新增 {} 个，重复目标已合并。".format(len(self._targets)))
+
+    def _render_targets(self) -> None:
+        self.target_table.setRowCount(len(self._targets))
+        for index, row in enumerate(self._targets, start=1):
+            values = (
+                str(index), str(row.get("nickname") or ""),
+                str(row.get("unique_id") or ""), str(row.get("uid") or ""),
+                str(row.get("aweme_id") or ""), str(row.get("status") or "待发送"),
+                str(row.get("dedup_key") or ""),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.target_table.setItem(index - 1, column, item)
+
+    def create_task(self) -> None:
+        if not self._targets:
+            self._set_status("请先加载并预览目标")
+            return
+        if not self.message_editor.toPlainText().strip():
+            self._set_status("请先填写消息模板")
+            return
+        self._task_created = True
+        self.start_task_button.setEnabled(True)
+        self._set_status("任务已创建：{} 个目标，等待启动。".format(len(self._targets)))
+
+    def start_task(self) -> None:
+        if not self._task_created:
+            self._set_status("请先创建任务，再启动私信任务")
+            return
+        self.pause_task_button.setEnabled(True)
+        self.stop_task_button.setEnabled(True)
+        self._set_status("任务已启动：发送执行器接入后将按间隔逐项校验目标。")
 
 
 class AccountsPage(QWidget):
@@ -1747,13 +1982,14 @@ class MainWindow(QMainWindow):
         self.video_page = VideoCollectionPage()
         self.comment_page = CommentCollectionPage()
         self.comment_page.set_database(database)
+        self.private_message_page = PrivateMessagePage()
+        self.private_message_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
             ("视频采集", self.video_page),
             ("评论采集", self.comment_page),
-            ("用户筛选", PlaceholderPage("用户筛选", "评论数据入库后独立实现。")),
-            ("私信任务", PlaceholderPage("私信任务", "操作员选择目标后独立创建和启动。")),
+            ("私信任务", self.private_message_page),
             ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
             ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
             ("系统设置", PlaceholderPage("系统设置", "代理池集中配置和账号自动分配待实现；自动租用需要代理供应商 API。")),
@@ -1761,8 +1997,8 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons: List[QPushButton] = []
         for index, (label, page) in enumerate(pages):
-            if index in (0, 2, 6):
-                section_text = {0: "工作台", 2: "采集流程", 6: "系统"}[index]
+            if index in (0, 2, 5):
+                section_text = {0: "工作台", 2: "采集流程", 5: "系统"}[index]
                 section = QLabel(section_text)
                 section.setObjectName("navSection")
                 sidebar_layout.addWidget(section)
@@ -1846,6 +2082,8 @@ class MainWindow(QMainWindow):
                 self.refresh_video_results(task_id)
         elif self.stack.widget(index) is self.comment_page:
             self.refresh_comment_page()
+        elif self.stack.widget(index) is self.private_message_page:
+            self.private_message_page.load_targets()
 
     def _video_tab_changed(self, index: int) -> None:
         if index != 1:
@@ -1883,6 +2121,8 @@ class MainWindow(QMainWindow):
     def refresh_comment_page(self) -> None:
         self.comment_page.set_queue(self.database.list_comment_queue())
         self.comment_page.refresh_comments()
+        if hasattr(self, "private_message_page"):
+            self.private_message_page.load_targets()
 
     def _video_record_saved(self, task_id: str) -> None:
         self.refresh_video_results()
