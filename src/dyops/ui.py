@@ -1007,11 +1007,11 @@ class PrivateMessagePage(QWidget):
         config_panel = QFrame()
         config_panel.setObjectName("panel")
         config_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        config_panel.setMinimumHeight(190)
-        config_panel.setMaximumHeight(215)
+        config_panel.setMinimumHeight(205)
+        config_panel.setMaximumHeight(225)
         config_layout = QVBoxLayout(config_panel)
-        config_layout.setContentsMargins(14, 12, 14, 12)
-        config_layout.setSpacing(7)
+        config_layout.setContentsMargins(14, 10, 14, 10)
+        config_layout.setSpacing(6)
 
         config_title = QLabel("任务参数")
         config_title.setObjectName("panelTitle")
@@ -1032,37 +1032,48 @@ class PrivateMessagePage(QWidget):
         self.template_name.setPlaceholderText("模板名称")
         self.template_name.setVisible(False)
 
-        limits_row = QHBoxLayout()
-        limits_row.setSpacing(5)
-        limits_row.addWidget(QLabel("单账号上限"))
+        limits_row = QGridLayout()
+        limits_row.setContentsMargins(0, 0, 0, 0)
+        limits_row.setHorizontalSpacing(12)
+        limits_row.setVerticalSpacing(3)
+        for column, stretch in enumerate((1, 1, 1, 1, 1)):
+            limits_row.setColumnStretch(column, stretch)
+        for column, text in enumerate(("单账号上限", "全局上限", "间隔（秒）", "去重范围", "发送策略")):
+            label = QLabel(text)
+            label.setObjectName("fieldLabel")
+            limits_row.addWidget(label, 0, column)
         self.account_limit = QSpinBox()
         self.account_limit.setRange(0, 99999)
         self.account_limit.setSpecialValueText("不限")
         self.account_limit.setValue(20)
-        self.account_limit.setFixedWidth(58)
-        limits_row.addWidget(self.account_limit)
-        limits_row.addWidget(QLabel("全局上限"))
+        self.account_limit.setMinimumWidth(0)
+        self.account_limit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        limits_row.addWidget(self.account_limit, 1, 0)
         self.global_limit = QSpinBox()
         self.global_limit.setRange(0, 999999)
         self.global_limit.setSpecialValueText("不限")
         self.global_limit.setValue(0)
-        self.global_limit.setFixedWidth(58)
-        limits_row.addWidget(self.global_limit)
-        limits_row.addWidget(QLabel("间隔（秒）"))
+        self.global_limit.setMinimumWidth(0)
+        self.global_limit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        limits_row.addWidget(self.global_limit, 1, 1)
         self.interval_seconds = QSpinBox()
         self.interval_seconds.setRange(1, 86400)
         self.interval_seconds.setValue(30)
-        self.interval_seconds.setFixedWidth(58)
-        limits_row.addWidget(self.interval_seconds)
-        limits_row.addWidget(QLabel("去重范围"))
+        self.interval_seconds.setMinimumWidth(0)
+        self.interval_seconds.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        limits_row.addWidget(self.interval_seconds, 1, 2)
         self.dedup_scope = QComboBox()
         self.dedup_scope.addItem("全库去重", "all")
         self.dedup_scope.addItem("当前任务去重", "task")
-        self.dedup_scope.setFixedWidth(88)
-        limits_row.addWidget(self.dedup_scope)
+        self.dedup_scope.setMinimumWidth(0)
+        limits_row.addWidget(self.dedup_scope, 1, 3)
         self.skip_sent = _TickCheckBox("跳过已发送目标")
         self.skip_sent.setChecked(True)
-        limits_row.addWidget(self.skip_sent)
+        limits_row.addWidget(self.skip_sent, 1, 4, alignment=Qt.AlignmentFlag.AlignVCenter)
+        config_layout.addLayout(limits_row)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(7)
         self.preview_button = QPushButton("预览去重")
         self.preview_button.setObjectName("secondaryButton")
         self.create_task_button = QPushButton("创建任务")
@@ -1075,23 +1086,24 @@ class PrivateMessagePage(QWidget):
         self.stop_task_button = QPushButton("停止")
         self.stop_task_button.setEnabled(False)
         for button, width in (
-            (self.preview_button, 60),
-            (self.create_task_button, 60),
-            (self.start_task_button, 68),
-            (self.pause_task_button, 42),
-            (self.stop_task_button, 42),
+            (self.preview_button, 82),
+            (self.create_task_button, 82),
+            (self.start_task_button, 90),
+            (self.pause_task_button, 64),
+            (self.stop_task_button, 64),
         ):
             button.setFixedWidth(width)
         for button in (
             self.preview_button, self.create_task_button, self.start_task_button,
             self.pause_task_button, self.stop_task_button,
         ):
-            limits_row.addWidget(button)
+            action_row.addWidget(button)
         self.operation_status = QLabel("等待加载目标")
         self.operation_status.setObjectName("mutedLabel")
         self.operation_status.setWordWrap(True)
         self.operation_status.setMinimumWidth(0)
-        config_layout.addLayout(limits_row)
+        action_row.addStretch(1)
+        config_layout.addLayout(action_row)
         self.operation_status.hide()
 
         content_panel = QFrame()
