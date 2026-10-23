@@ -207,6 +207,19 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(window.private_message_page._last_push_stats["pushed"], 1)
             self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
             self.assertIn("1 个目标", window.private_message_page.target_count_label.text())
+            self.assertTrue(hasattr(window.private_message_page, "target_search"))
+            self.assertTrue(hasattr(window.private_message_page, "target_status_filter"))
+            window.private_message_page.target_search.setText("用户 A")
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
+            window.private_message_page.target_search.setText("不存在")
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 0)
+            window.private_message_page.target_search.clear()
+            window.private_message_page.target_status_filter.setCurrentIndex(
+                window.private_message_page.target_status_filter.findData("已发送")
+            )
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 0)
+            window.private_message_page.target_status_filter.setCurrentIndex(0)
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
             window.private_message_page.target_table.selectRow(0)
             window.private_message_page.load_targets()
             self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
@@ -231,6 +244,8 @@ class UiSmokeTests(unittest.TestCase):
             )
             self.assertEqual(window.private_message_page._targets[0]["dedup_key"], "unique_without_sec_uid")
             self.assertEqual(window.private_message_page._targets[0]["uid"], "")
+            self.assertEqual(window.private_message_page._targets[0]["sec_uid"], "")
+            self.assertEqual(len(window.private_message_page._targets), 1)
             self.assertEqual(window.private_message_page._last_push_stats["duplicates"], 1)
             self.assertEqual(window.private_message_page._last_push_stats["filtered"], 1)
             self.assertEqual(window.private_message_page._last_push_stats["pushed"], 0)
@@ -286,9 +301,19 @@ class UiSmokeTests(unittest.TestCase):
             )
             window.private_message_page._targets[0]["status"] = "已发送"
             window.private_message_page._targets[0]["sender_account"] = names[1]
-            window.private_message_page.skip_sent.setChecked(True)
+            window.private_message_page._targets[0]["sent_at"] = "2026-10-23 10:00:00"
+            self.assertFalse(hasattr(window.private_message_page, "skip_sent"))
             window.private_message_page._prepare_target_assignments(accounts)
             self.assertEqual(window.private_message_page._targets[0]["status"], "已发送")
+            sent_target_count = len(window.private_message_page._targets)
+            self.assertEqual(
+                window.private_message_page.push_comments([
+                    {"sec_uid": "sec-b", "nickname": "用户 B 改名", "uid": "u-b"},
+                ]),
+                0,
+            )
+            self.assertEqual(window.private_message_page._targets[0]["status"], "已发送")
+            self.assertEqual(len(window.private_message_page._targets), sent_target_count)
             before_cancelled_clear = len(window.private_message_page._targets)
             with patch.object(window.private_message_page, "_confirm_delete_all_targets", return_value=False):
                 window.private_message_page.remove_all_targets()

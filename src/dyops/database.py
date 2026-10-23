@@ -9,6 +9,8 @@ import sqlite3
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
+from .private_message_store import PrivateMessageStoreMixin
+from .private_targets import utc_now
 from .models import (
     AccountProfile,
     AccountRecord,
@@ -19,14 +21,10 @@ from .models import (
 )
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 _PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
 
-class Database:
+class Database(PrivateMessageStoreMixin):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
@@ -210,6 +208,7 @@ class Database:
                     nickname TEXT NOT NULL DEFAULT '',
                     unique_id TEXT NOT NULL DEFAULT '',
                     uid TEXT NOT NULL DEFAULT '',
+                    sec_uid TEXT NOT NULL DEFAULT '',
                     aweme_id TEXT NOT NULL DEFAULT '',
                     sender_account TEXT NOT NULL DEFAULT '',
                     sent_at TEXT NOT NULL DEFAULT '',
@@ -224,6 +223,8 @@ class Database:
             self._ensure_account_columns(connection)
             self._ensure_video_columns(connection)
             self._ensure_comment_columns(connection)
+            self._ensure_private_message_target_columns(connection)
+            self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
             connection.execute(
                 "UPDATE comments SET phone_status = 'matched' "
@@ -295,138 +296,6 @@ class Database:
             )
             connection.commit()
 
-    def list_private_message_templates(self) -> List[Dict[str, str]]:
-        with self.connect() as connection:
-            rows = connection.execute(
-                "SELECT id, name, content, created_at, updated_at "
-                "FROM private_message_templates ORDER BY updated_at DESC, name"
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def save_private_message_template(self, name: str, content: str, template_id: str = "") -> str:
-        clean_name = str(name or "").strip()
-        if not clean_name:
-            raise ValueError("模板名称不能为空")
-        clean_content = str(content or "").strip()
-        if not clean_content:
-            raise ValueError("模板内容不能为空")
-        now = utc_now()
-        template_id = template_id or str(uuid4())
-        with self.connect() as connection:
-            if connection.execute(
-                "SELECT 1 FROM private_message_templates WHERE id = ?", (template_id,)
-            ).fetchone():
-                name_owner = connection.execute(
-                    "SELECT id FROM private_message_templates WHERE name = ?", (clean_name,)
-                ).fetchone()
-                if name_owner and str(name_owner["id"]) != template_id:
-                    raise ValueError("模板名称已存在")
-                connection.execute(
-                    "UPDATE private_message_templates SET name = ?, content = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (clean_name, clean_content, now, template_id),
-                )
-                connection.commit()
-                return template_id
-            connection.execute(
-                """
-                INSERT INTO private_message_templates(id, name, content, created_at, updated_at)
-                VALUES(?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
-                """,
-                (template_id, clean_name, clean_content, now, now),
-            )
-            row = connection.execute(
-                "SELECT id FROM private_message_templates WHERE name = ?", (clean_name,)
-            ).fetchone()
-            connection.commit()
-        return str(row["id"] if row else template_id)
-
-    def delete_private_message_template(self, template_id: str) -> bool:
-        with self.connect() as connection:
-            cursor = connection.execute(
-                "DELETE FROM private_message_templates WHERE id = ?", (str(template_id),)
-            )
-            connection.commit()
-        return cursor.rowcount > 0
-
-    def list_private_message_targets(self) -> List[Dict[str, str]]:
-        with self.connect() as connection:
-            rows = connection.execute(
-                "SELECT id, dedup_key, nickname, unique_id, uid, aweme_id, "
-                "sender_account, sent_at, status, created_at, updated_at "
-                "FROM private_message_targets ORDER BY created_at, id"
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def upsert_private_message_targets(self, rows: Sequence[Dict[str, object]]) -> int:
-        now = utc_now()
-        inserted = 0
-        with self.connect() as connection:
-            for row in rows:
-                dedup_key = str(row.get("dedup_key") or "").strip()
-                if not dedup_key:
-                    continue
-                cursor = connection.execute(
-                    """
-                    INSERT INTO private_message_targets(
-                        id, dedup_key, nickname, unique_id, uid, aweme_id,
-                        sender_account, sent_at, status, created_at, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(dedup_key) DO UPDATE SET
-                        nickname = CASE WHEN excluded.nickname <> '' THEN excluded.nickname ELSE nickname END,
-                        unique_id = CASE WHEN excluded.unique_id <> '' THEN excluded.unique_id ELSE unique_id END,
-                        uid = CASE WHEN excluded.uid <> '' THEN excluded.uid ELSE uid END,
-                        aweme_id = CASE WHEN excluded.aweme_id <> '' THEN excluded.aweme_id ELSE aweme_id END,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        str(row.get("id") or uuid4()), dedup_key,
-                        str(row.get("nickname") or ""), str(row.get("unique_id") or ""),
-                        str(row.get("uid") or ""), str(row.get("aweme_id") or ""),
-                        str(row.get("sender_account") or ""), str(row.get("sent_at") or ""),
-                        str(row.get("status") or "待发送"), now, now,
-                    ),
-                )
-                inserted += int(cursor.rowcount > 0)
-            connection.commit()
-        return inserted
-
-    def update_private_message_targets(self, rows: Sequence[Dict[str, object]]) -> int:
-        now = utc_now()
-        updated = 0
-        with self.connect() as connection:
-            for row in rows:
-                key = str(row.get("dedup_key") or "").strip()
-                if not key:
-                    continue
-                cursor = connection.execute(
-                    "UPDATE private_message_targets SET sender_account = ?, sent_at = ?, "
-                    "status = ?, updated_at = ? WHERE dedup_key = ?",
-                    (
-                        str(row.get("sender_account") or ""), str(row.get("sent_at") or ""),
-                        str(row.get("status") or "待发送"), now, key,
-                    ),
-                )
-                updated += cursor.rowcount
-            connection.commit()
-        return updated
-
-    def delete_private_message_targets(self, dedup_keys: Optional[Sequence[str]] = None) -> int:
-        with self.connect() as connection:
-            if dedup_keys is None:
-                cursor = connection.execute("DELETE FROM private_message_targets")
-            else:
-                keys = [str(key).strip() for key in dedup_keys if str(key).strip()]
-                if not keys:
-                    return 0
-                placeholders = ",".join("?" for _ in keys)
-                cursor = connection.execute(
-                    "DELETE FROM private_message_targets WHERE dedup_key IN ({})".format(placeholders),
-                    keys,
-                )
-            connection.commit()
-        return cursor.rowcount
 
     @staticmethod
     def _ensure_account_columns(connection: sqlite3.Connection) -> None:
@@ -445,6 +314,7 @@ class Database:
                 connection.execute(
                     "ALTER TABLE accounts ADD COLUMN {} {}".format(name, declaration)
                 )
+
 
     @staticmethod
     def _ensure_video_columns(connection: sqlite3.Connection) -> None:

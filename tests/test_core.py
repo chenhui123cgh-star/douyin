@@ -36,7 +36,7 @@ from dyops.browser import (
     video_records_from_payload,
 )
 from dyops.config import find_edge_executable
-from dyops.database import Database
+from dyops.database import Database, utc_now
 from dyops.models import AccountProfile, CommentRecord, SessionStatus, VideoRecord
 from dyops.security import CredentialStore
 
@@ -528,19 +528,20 @@ class DatabaseTests(unittest.TestCase):
         rows = [
             {
                 "dedup_key": "sec-a", "nickname": "用户 A", "unique_id": "user_a",
-                "uid": "u-a", "aweme_id": "v-a", "status": "待发送",
+                "uid": "u-a", "sec_uid": "sec-a", "aweme_id": "v-a", "status": "待发送",
             },
             {
                 "dedup_key": "sec-a", "nickname": "用户 A 新名称", "uid": "u-a",
                 "aweme_id": "v-b", "status": "待发送",
             },
         ]
-        self.database.upsert_private_message_targets(rows)
+        self.assertEqual(self.database.upsert_private_message_targets(rows), 1)
         stored = self.database.list_private_message_targets()
         self.assertEqual(len(stored), 1)
-        self.assertEqual(stored[0]["nickname"], "用户 A 新名称")
+        self.assertEqual(stored[0]["nickname"], "用户 A")
         self.assertEqual(stored[0]["unique_id"], "user_a")
-        self.assertEqual(stored[0]["aweme_id"], "v-b")
+        self.assertEqual(stored[0]["sec_uid"], "sec-a")
+        self.assertEqual(stored[0]["aweme_id"], "v-a")
         stored[0]["sender_account"] = "发送账号"
         stored[0]["status"] = "已分配（未发送）"
         self.assertEqual(self.database.update_private_message_targets(stored), 1)
@@ -549,6 +550,89 @@ class DatabaseTests(unittest.TestCase):
         )
         self.assertEqual(self.database.delete_private_message_targets(["sec-a"]), 1)
         self.assertEqual(self.database.list_private_message_targets(), [])
+
+    def test_private_message_target_dedupes_across_identifier_fields(self) -> None:
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "unique-only", "nickname": "无 SecUID 用户",
+                "unique_id": "unique-only", "status": "待发送",
+            }]),
+            1,
+        )
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "sec-enriched", "sec_uid": "sec-enriched", "uid": "uid-enriched",
+                "unique_id": "unique-only", "nickname": "无 SecUID 用户", "status": "待发送",
+            }]),
+            0,
+        )
+        stored = self.database.list_private_message_targets()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["dedup_key"], "unique-only")
+        self.assertEqual(stored[0]["uid"], "")
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "昵称用户", "nickname": "昵称用户", "status": "待发送",
+            }]),
+            1,
+        )
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "昵称用户", "nickname": "昵称用户", "status": "待发送",
+            }]),
+            0,
+        )
+
+    def test_sent_private_message_target_never_returns_to_queue(self) -> None:
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "sec-sent", "sec_uid": "sec-sent", "uid": "uid-sent",
+                "nickname": "已联系用户", "status": "待发送",
+            }]),
+            1,
+        )
+        sent = self.database.list_private_message_targets()
+        sent[0]["status"] = "已发送"
+        sent[0]["sender_account"] = "发送账号"
+        sent[0]["sent_at"] = "2026-10-23 10:00:00"
+        self.assertEqual(self.database.update_private_message_targets(sent), 1)
+        self.assertEqual(
+            self.database.upsert_private_message_targets([{
+                "dedup_key": "sec-sent", "sec_uid": "sec-sent", "uid": "uid-sent",
+                "nickname": "已联系用户改名", "status": "待发送",
+            }]),
+            0,
+        )
+        stored = self.database.list_private_message_targets()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["status"], "已发送")
+        self.assertEqual(stored[0]["sent_at"], "2026-10-23 10:00:00")
+        stored[0]["sender_account"] = ""
+        stored[0]["sent_at"] = ""
+        stored[0]["status"] = "未分配（超出上限）"
+        self.assertEqual(self.database.update_private_message_targets(stored), 0)
+        self.assertEqual(
+            self.database.list_private_message_targets()[0]["status"], "已发送"
+        )
+
+    def test_initialization_collapses_existing_duplicate_targets(self) -> None:
+        now = utc_now()
+        with self.database.connect() as connection:
+            for target_id, dedup_key, nickname, uid, status in (
+                ("t-1", "sec-dup", "用户", "u-dup", "待发送"),
+                ("t-2", "u-dup", "用户", "u-dup", "已发送"),
+            ):
+                connection.execute(
+                    "INSERT INTO private_message_targets(id, dedup_key, nickname, unique_id, "
+                    "uid, sec_uid, aweme_id, sender_account, sent_at, status, created_at, updated_at) "
+                    "VALUES(?, ?, ?, '', ?, ?, '', '发送账号', '2026-10-23 10:00:00', ?, ?, ?)",
+                    (target_id, dedup_key, nickname, uid, uid, status, now, now),
+                )
+            connection.commit()
+        self.database.initialize()
+        stored = self.database.list_private_message_targets()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["status"], "已发送")
 
     def test_account_and_verification_lifecycle(self) -> None:
         profile = AccountProfile(

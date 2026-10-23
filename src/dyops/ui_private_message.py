@@ -1,0 +1,1120 @@
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Sequence, Tuple
+
+from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+
+from .private_targets import (
+    PM_TARGET_SENT,
+    private_target_matches,
+    private_target_strong_keys,
+)
+from .models import (
+    SessionStatus,
+)
+from .ui_common import (
+    _TickCheckBox,
+    show_floating_toast,
+)
+
+
+class PrivateMessageContentPage(QWidget):
+    """Saved multi-line private-message template editor."""
+
+    templates_changed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._database = None
+        self._template_id = ""
+        self._saved_snapshot = ("", "")
+        self._changing_template = False
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 16, 22, 18)
+        root.setSpacing(10)
+        title = QLabel("私信内容")
+        title.setObjectName("pageTitle")
+        title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        title.setFixedHeight(28)
+        subtitle = QLabel("配置可复用的多行私信模板，私信任务会直接调用已保存内容。")
+        subtitle.setObjectName("pageSubtitle")
+        subtitle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        subtitle.setFixedHeight(22)
+        root.addWidget(title)
+        root.addWidget(subtitle)
+
+        panel = QFrame()
+        panel.setObjectName("panel")
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        panel.setMinimumHeight(300)
+        panel.setMaximumHeight(330)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(7)
+
+        template_row = QHBoxLayout()
+        template_row.setSpacing(7)
+        template_row.addWidget(QLabel("已保存模板"))
+        self.template_combo = QComboBox()
+        self.template_combo.addItem("选择模板", "")
+        self.template_combo.currentIndexChanged.connect(self._load_selected)
+        template_row.addWidget(self.template_combo, 1)
+        self.new_button = QPushButton("新建模板")
+        template_row.addWidget(self.new_button)
+        layout.addLayout(template_row)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(7)
+        name_row.addWidget(QLabel("模板名称"))
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("例如：首次联系")
+        name_row.addWidget(self.name_input, 1)
+        layout.addLayout(name_row)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setObjectName("messageEditor")
+        self.editor.setPlaceholderText("每行输入一条私信内容；发送时按行顺序轮换。")
+        self.editor.setMinimumHeight(85)
+        self.editor.setMaximumHeight(110)
+        layout.addWidget(self.editor)
+        self.content_metrics = QLabel("0 条有效消息 · 0 字")
+        self.content_metrics.setObjectName("mutedLabel")
+        layout.addWidget(self.content_metrics)
+
+        emoji_row = QHBoxLayout()
+        emoji_row.setSpacing(7)
+        emoji_row.addWidget(QLabel("插入表情"))
+        self.emoji_combo = QComboBox()
+        for label, value in (("选择表情", ""), ("微笑", "🙂"), ("飞机", "✈️"), ("太阳", "☀️"), ("地球", "🌍"), ("庆祝", "🎉"), ("点赞", "👍"), ("爱心", "❤️")):
+            self.emoji_combo.addItem(label, value)
+        emoji_row.addWidget(self.emoji_combo)
+        emoji_row.addWidget(QLabel("数量"))
+        self.emoji_count = QSpinBox()
+        self.emoji_count.setRange(1, 20)
+        self.emoji_count.setValue(1)
+        self.emoji_count.setFixedWidth(62)
+        emoji_row.addWidget(self.emoji_count)
+        self.insert_button = QPushButton("插入到当前行")
+        self.insert_button.setObjectName("secondaryButton")
+        self.insert_button.clicked.connect(self.insert_emoji)
+        emoji_row.addWidget(self.insert_button)
+        emoji_row.addStretch(1)
+        layout.addLayout(emoji_row)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        self.save_button = QPushButton("保存模板")
+        self.save_button.setObjectName("primaryButton")
+        self.delete_button = QPushButton("删除模板")
+        self.delete_button.setEnabled(False)
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.delete_button)
+        actions.addStretch(1)
+        self.status = QLabel("请选择模板或新建模板")
+        self.status.setObjectName("mutedLabel")
+        actions.addWidget(self.status)
+        layout.addLayout(actions)
+        self.name_input.textChanged.connect(self._update_dirty_status)
+        self.editor.textChanged.connect(self._update_dirty_status)
+        self.editor.textChanged.connect(self._update_content_metrics)
+        hint = QLabel("每行一条私信，空行会忽略；模板保存后可在私信任务的消息模板中直接调用。")
+        hint.setObjectName("mutedLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        root.addWidget(panel, 0)
+        saved_panel = QFrame()
+        saved_panel.setObjectName("panel")
+        saved_layout = QVBoxLayout(saved_panel)
+        saved_layout.setContentsMargins(14, 12, 14, 12)
+        saved_layout.setSpacing(7)
+        saved_title_row = QHBoxLayout()
+        saved_title = QLabel("已保存模板")
+        saved_title.setObjectName("panelTitle")
+        saved_title_row.addWidget(saved_title)
+        saved_title_row.addStretch(1)
+        self.saved_template_count = QLabel("0 个")
+        self.saved_template_count.setObjectName("mutedLabel")
+        saved_title_row.addWidget(self.saved_template_count)
+        saved_layout.addLayout(saved_title_row)
+        self.saved_template_table = QTableWidget(0, 3)
+        self.saved_template_table.setHorizontalHeaderLabels(["模板名称", "模板内容", "操作"])
+        self.saved_template_table.verticalHeader().hide()
+        self.saved_template_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.saved_template_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.saved_template_table.setAlternatingRowColors(True)
+        self.saved_template_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.saved_template_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.saved_template_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.saved_template_table.setMinimumHeight(130)
+        self.saved_template_table.setMaximumHeight(250)
+        saved_layout.addWidget(self.saved_template_table)
+        root.addWidget(saved_panel, 1)
+        root.addStretch(1)
+        self.new_button.clicked.connect(self.new_template)
+        self.save_button.clicked.connect(self.save_template)
+        self.delete_button.clicked.connect(self.delete_template)
+
+    def set_database(self, database) -> None:
+        self._database = database
+        self.refresh_templates()
+
+    def refresh_templates(self) -> None:
+        if not self._database:
+            return
+        current = self._template_id
+        self.template_combo.blockSignals(True)
+        self.template_combo.clear()
+        self.template_combo.addItem("选择模板", "")
+        for row in self._database.list_private_message_templates():
+            self.template_combo.addItem(str(row.get("name") or ""), row)
+        selected_index = 0
+        still_exists = not current
+        for index in range(1, self.template_combo.count()):
+            row = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole) or {}
+            if str(row.get("id") or "") == current:
+                selected_index = index
+                still_exists = True
+                break
+        self.template_combo.setCurrentIndex(selected_index)
+        self.template_combo.blockSignals(False)
+        if not current or not still_exists:
+            # 当前编辑的模板已被删除或尚未选择，清空编辑区避免残留旧内容。
+            self._template_id = ""
+            self._load_template_values("", "")
+            self.delete_button.setEnabled(False)
+            self.status.setText("请选择模板或新建模板")
+        self._render_saved_templates()
+
+    def _current_snapshot(self) -> Tuple[str, str]:
+        return (self.name_input.text().strip(), self.editor.toPlainText())
+
+    def _is_dirty(self) -> bool:
+        return self._current_snapshot() != self._saved_snapshot
+
+    def _update_dirty_status(self, *_args) -> None:
+        if self._changing_template:
+            return
+        if self._is_dirty():
+            self.status.setText("有未保存的修改")
+
+    def _update_content_metrics(self, *_args) -> None:
+        content = self.editor.toPlainText()
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        placeholders = {
+            match.group(1).strip()
+            for match in re.finditer(r"\{([^{}]+)\}", content)
+        }
+        unsupported = sorted(placeholders - {"昵称", "抖音号", "UID"})
+        unbalanced_braces = any(line.count("{") != line.count("}") for line in content.splitlines())
+        text = "{} 条有效消息 · {} 字符".format(len(lines), len(content))
+        if unsupported:
+            text += " · 未识别变量：{}".format("、".join("{{{}}}".format(item) for item in unsupported))
+        elif unbalanced_braces:
+            text += " · 大括号不成对"
+        self.content_metrics.setText(text)
+        self.content_metrics.setProperty("validationWarning", bool(unsupported) or unbalanced_braces)
+        self.content_metrics.style().unpolish(self.content_metrics)
+        self.content_metrics.style().polish(self.content_metrics)
+
+    def _confirm_pending_edits(self) -> bool:
+        if not self._is_dirty():
+            return True
+        dialog = QMessageBox(self)
+        dialog.setObjectName("templateUnsavedDialog")
+        dialog.setWindowTitle("模板尚未保存")
+        dialog.setText("当前模板有未保存的修改。要先保存再继续吗？")
+        save_button = dialog.addButton("保存并继续", QMessageBox.ButtonRole.AcceptRole)
+        discard_button = dialog.addButton("放弃修改", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_button = dialog.addButton("留在当前页", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel_button)
+        dialog.setStyleSheet(
+            "QMessageBox#templateUnsavedDialog { background: #f7f9fb; }"
+            "QMessageBox#templateUnsavedDialog QLabel { color: #20313d; min-width: 300px; }"
+            "QMessageBox#templateUnsavedDialog QPushButton { min-width: 96px; padding: 7px 10px; }"
+        )
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if clicked is save_button:
+            self.save_template()
+            return not self._is_dirty()
+        return clicked is discard_button
+
+    def _load_template_values(self, name: str, content: str) -> None:
+        self._changing_template = True
+        self.name_input.setText(name)
+        self.editor.setPlainText(content)
+        self._saved_snapshot = (name.strip(), content)
+        self._changing_template = False
+        self._update_content_metrics()
+
+    def _render_saved_templates(self) -> None:
+        if not self._database:
+            return
+        rows = self._database.list_private_message_templates()
+        self.saved_template_count.setText("{} 个".format(len(rows)))
+        self.saved_template_table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            template_id = str(row.get("id") or "")
+            name = str(row.get("name") or "")
+            content = str(row.get("content") or "")
+            name_item = QTableWidgetItem(name)
+            name_item.setToolTip(name)
+            content_item = QTableWidgetItem(content)
+            content_item.setToolTip(content)
+            self.saved_template_table.setItem(index, 0, name_item)
+            self.saved_template_table.setItem(index, 1, content_item)
+            lines = max(1, content.count("\n") + 1)
+            self.saved_template_table.setRowHeight(index, min(84, max(48, 20 * lines + 12)))
+            button = QPushButton("使用此模板")
+            button.setObjectName("secondaryButton")
+            button.setFixedWidth(90)
+            button.clicked.connect(
+                lambda _checked=False, selected_id=template_id: self.use_saved_template(selected_id)
+            )
+            self.saved_template_table.setCellWidget(index, 2, button)
+
+    def use_saved_template(self, template_id: str) -> None:
+        if not self._database:
+            return
+        if str(template_id) != self._template_id and not self._confirm_pending_edits():
+            return
+        row = next((
+            item for item in self._database.list_private_message_templates()
+            if str(item.get("id") or "") == str(template_id)
+        ), None)
+        if not row:
+            self.status.setText("模板已不存在，请刷新列表")
+            self.refresh_templates()
+            return
+        self._template_id = str(row.get("id") or "")
+        self._load_template_values(str(row.get("name") or ""), str(row.get("content") or ""))
+        self.delete_button.setEnabled(True)
+        self.template_combo.blockSignals(True)
+        for index in range(1, self.template_combo.count()):
+            item = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole) or {}
+            if str(item.get("id") or "") == self._template_id:
+                self.template_combo.setCurrentIndex(index)
+                break
+        self.template_combo.blockSignals(False)
+        self.status.setText("已载入模板，可直接编辑或保存")
+
+    def _load_selected(self, index: int) -> None:
+        if self._changing_template:
+            return
+        row = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole) or {}
+        target_id = str(row.get("id") or "")
+        if target_id != self._template_id and not self._confirm_pending_edits():
+            self.template_combo.blockSignals(True)
+            restore_index = next((
+                item_index for item_index in range(self.template_combo.count())
+                if str((self.template_combo.itemData(item_index, Qt.ItemDataRole.UserRole) or {}).get("id") or "") == self._template_id
+            ), 0)
+            self.template_combo.setCurrentIndex(restore_index)
+            self.template_combo.blockSignals(False)
+            return
+        # Saving during the guard refreshes the combo; restore the requested
+        # selection before applying the target row that triggered this change.
+        selected_id = str(
+            (self.template_combo.currentData(Qt.ItemDataRole.UserRole) or {}).get("id") or ""
+        )
+        if target_id != selected_id:
+            self.template_combo.blockSignals(True)
+            requested_index = next((
+                item_index for item_index in range(self.template_combo.count())
+                if str((self.template_combo.itemData(item_index, Qt.ItemDataRole.UserRole) or {}).get("id") or "") == target_id
+            ), -1)
+            if requested_index >= 0:
+                self.template_combo.setCurrentIndex(requested_index)
+            self.template_combo.blockSignals(False)
+        if not row:
+            self._template_id = ""
+            self._load_template_values("", "")
+            self.delete_button.setEnabled(False)
+            self.status.setText("请选择模板或新建模板")
+            return
+        self._template_id = str(row.get("id") or "")
+        self._load_template_values(str(row.get("name") or ""), str(row.get("content") or ""))
+        self.delete_button.setEnabled(bool(self._template_id))
+        self.status.setText("已加载模板")
+
+    def new_template(self) -> None:
+        if not self._confirm_pending_edits():
+            return
+        self._template_id = ""
+        self.template_combo.blockSignals(True)
+        self.template_combo.setCurrentIndex(0)
+        self.template_combo.blockSignals(False)
+        self._load_template_values("", "")
+        self.delete_button.setEnabled(False)
+        self.status.setText("请输入名称和多行内容")
+
+    def save_template(self) -> None:
+        if not self._database:
+            return
+        try:
+            self._template_id = self._database.save_private_message_template(
+                self.name_input.text(), self.editor.toPlainText(), self._template_id
+            )
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        saved = next((
+            row for row in self._database.list_private_message_templates()
+            if str(row.get("id") or "") == self._template_id
+        ), None)
+        if saved:
+            self._load_template_values(str(saved.get("name") or ""), str(saved.get("content") or ""))
+        self.status.setText("模板已保存")
+        self.delete_button.setEnabled(True)
+        self.refresh_templates()
+        self.templates_changed.emit()
+
+    def delete_template(self) -> None:
+        if self._database and self._template_id:
+            dialog = QMessageBox(self)
+            dialog.setObjectName("deleteTemplateDialog")
+            dialog.setWindowTitle("删除模板")
+            dialog.setText("确定删除模板“{}”吗？此操作不可撤销。".format(self.name_input.text().strip()))
+            dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            dialog.setDefaultButton(QMessageBox.StandardButton.No)
+            dialog.setStyleSheet(
+                "QMessageBox#deleteTemplateDialog { background: #f7f9fb; }"
+                "QMessageBox#deleteTemplateDialog QLabel { color: #20313d; min-width: 280px; }"
+                "QMessageBox#deleteTemplateDialog QPushButton { min-width: 82px; padding: 7px 10px; }"
+            )
+            if dialog.exec() != QMessageBox.StandardButton.Yes:
+                return
+            self._database.delete_private_message_template(self._template_id)
+            self.status.setText("模板已删除")
+            # Deleting a template explicitly also discards its unsaved local edits.
+            self._saved_snapshot = self._current_snapshot()
+            self.new_template()
+            self.refresh_templates()
+            self.templates_changed.emit()
+
+    def insert_emoji(self) -> None:
+        emoji = str(self.emoji_combo.currentData() or "")
+        if not emoji:
+            self.status.setText("请先选择表情")
+            return
+        cursor = self.editor.textCursor()
+        cursor.insertText(" ".join([emoji] * self.emoji_count.value()))
+        self.editor.setTextCursor(cursor)
+
+
+def _is_private_target_sent(target: Dict[str, object]) -> bool:
+    return str(target.get("status") or "").strip() == PM_TARGET_SENT
+
+
+class PrivateMessagePage(QWidget):
+    """Private-message task design surface.
+
+    The page follows a direct flow: choose targets and a saved template, configure
+    the rate limits, then start. The transport runner is deliberately kept behind these controls so
+    the page never presents a preview as a sent message.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._database = None
+        self._targets: List[Dict[str, object]] = []
+        self._visible_targets: List[Dict[str, object]] = []
+        self._send_plan: List[Dict[str, object]] = []
+        self._last_push_stats = {"input": 0, "duplicates": 0, "filtered": 0, "pushed": 0}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 16, 22, 18)
+        root.setSpacing(10)
+
+        heading = QLabel("私信任务")
+        heading.setObjectName("pageTitle")
+        heading.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        heading.setFixedHeight(28)
+        subtitle = QLabel("从已采集结果中选择目标，配置模板与发送参数后启动。")
+        subtitle.setObjectName("pageSubtitle")
+        subtitle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        subtitle.setFixedHeight(22)
+        root.addWidget(heading)
+        root.addWidget(subtitle)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        config_panel = QFrame()
+        config_panel.setObjectName("panel")
+        config_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        config_panel.setMinimumHeight(66)
+        config_panel.setMaximumHeight(78)
+        config_layout = QVBoxLayout(config_panel)
+        config_layout.setContentsMargins(14, 10, 14, 10)
+        config_layout.setSpacing(6)
+
+        self.parameters_dialog = QDialog(self)
+        self.parameters_dialog.setWindowTitle("私信任务参数")
+        self.parameters_dialog.setModal(True)
+        self.parameters_dialog.setMinimumWidth(560)
+        dialog_layout = QVBoxLayout(self.parameters_dialog)
+        dialog_layout.setContentsMargins(20, 18, 20, 16)
+        dialog_layout.setSpacing(12)
+        config_title = QLabel("任务参数")
+        config_title.setObjectName("panelTitle")
+        dialog_layout.addWidget(config_title)
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("评论采集结果", "comments")
+        self.source_combo.setVisible(False)
+        template_row = QHBoxLayout()
+        template_row.setSpacing(7)
+        template_row.addWidget(QLabel("消息模板"))
+        self.template_combo = QComboBox()
+        self.template_combo.addItem("未配置模板", "")
+        self.template_combo.currentIndexChanged.connect(self._template_changed)
+        self.template_combo.setFixedWidth(148)
+        template_row.addWidget(self.template_combo)
+        template_row.addSpacing(5)
+        template_row.addWidget(QLabel("单账号上限"))
+        self.account_limit = QSpinBox()
+        self.account_limit.setRange(0, 99999)
+        self.account_limit.setSpecialValueText("不限")
+        self.account_limit.setValue(20)
+        self.account_limit.setFixedWidth(66)
+        self.account_limit.setSuffix(" 条")
+        template_row.addWidget(self.account_limit)
+        template_row.addSpacing(5)
+        template_row.addWidget(QLabel("全局上限"))
+        self.global_limit = QSpinBox()
+        self.global_limit.setRange(0, 999999)
+        self.global_limit.setSpecialValueText("不限")
+        self.global_limit.setValue(0)
+        self.global_limit.setFixedWidth(78)
+        self.global_limit.setSuffix(" 条")
+        template_row.addWidget(self.global_limit)
+        template_row.addSpacing(5)
+        template_row.addWidget(QLabel("间隔（秒）"))
+        self.interval_min_seconds = QSpinBox()
+        self.interval_min_seconds.setRange(1, 86400)
+        self.interval_min_seconds.setValue(30)
+        self.interval_min_seconds.setFixedWidth(82)
+        template_row.addWidget(self.interval_min_seconds)
+        template_row.addWidget(QLabel("–"))
+        self.interval_max_seconds = QSpinBox()
+        self.interval_max_seconds.setRange(1, 86400)
+        self.interval_max_seconds.setValue(120)
+        self.interval_max_seconds.setFixedWidth(82)
+        template_row.addWidget(self.interval_max_seconds)
+        self.interval_min_seconds.valueChanged.connect(
+            lambda value: self.interval_max_seconds.setMinimum(value)
+        )
+        self.interval_max_seconds.valueChanged.connect(
+            lambda value: self.interval_min_seconds.setMaximum(value)
+        )
+        template_row.addStretch(1)
+        dialog_layout.addLayout(template_row)
+
+        limits_row = QHBoxLayout()
+        limits_row.setSpacing(6)
+        self.start_task_button = QPushButton("启动任务")
+        self.start_task_button.setObjectName("primaryButton")
+        self.start_task_button.setEnabled(True)
+        self.pause_task_button = QPushButton("暂停")
+        self.pause_task_button.setEnabled(False)
+        self.stop_task_button = QPushButton("停止")
+        self.stop_task_button.setEnabled(False)
+        for button, width in (
+            (self.start_task_button, 78),
+            (self.pause_task_button, 54),
+            (self.stop_task_button, 54),
+        ):
+            button.setFixedWidth(width)
+        self.operation_status = QLabel("等待加载目标")
+        self.operation_status.setObjectName("mutedLabel")
+        self.operation_status.setWordWrap(True)
+        self.operation_status.setMinimumWidth(0)
+        self.operation_status.hide()
+        self.save_params_button = QPushButton("保存参数")
+        self.save_params_button.setObjectName("secondaryButton")
+        self.save_params_button.setFixedWidth(72)
+        self.close_params_button = QPushButton("完成")
+        self.close_params_button.setObjectName("primaryButton")
+        self.close_params_button.setFixedWidth(72)
+        parameter_actions = QHBoxLayout()
+        parameter_actions.addStretch(1)
+        parameter_actions.addWidget(self.save_params_button)
+        parameter_actions.addWidget(self.close_params_button)
+
+        actions_title = QLabel("附加动作及概率")
+        actions_title.setObjectName("panelTitle")
+        dialog_layout.addWidget(actions_title)
+        actions_grid = QGridLayout()
+        actions_grid.setHorizontalSpacing(12)
+        actions_grid.setVerticalSpacing(8)
+        self.follow_option = _TickCheckBox("关注目标")
+        self.like_option = _TickCheckBox("点赞来源视频")
+        self.favorite_option = _TickCheckBox("收藏来源视频")
+        self.follow_probability = self._probability_slider()
+        self.like_probability = self._probability_slider()
+        self.favorite_probability = self._probability_slider()
+        for row, (option, slider) in enumerate((
+            (self.follow_option, self.follow_probability),
+            (self.like_option, self.like_probability),
+            (self.favorite_option, self.favorite_probability),
+        )):
+            value_label = QLabel("10%")
+            value_label.setMinimumWidth(40)
+            value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            slider.valueChanged.connect(lambda value, label=value_label: label.setText("{}%".format(value)))
+            slider.setEnabled(False)
+            option.toggled.connect(slider.setEnabled)
+            actions_grid.addWidget(option, row, 0)
+            actions_grid.addWidget(slider, row, 1)
+            actions_grid.addWidget(value_label, row, 2)
+            setattr(self, "{}_probability_label".format(("follow", "like", "favorite")[row]), value_label)
+        dialog_layout.addLayout(actions_grid)
+        dialog_layout.addLayout(parameter_actions)
+
+        top_actions = QHBoxLayout()
+        self.configure_params_button = QPushButton("配置参数")
+        self.configure_params_button.setObjectName("secondaryButton")
+        self.configure_params_button.setFixedWidth(88)
+        self.template_summary = QLabel("未选择模板")
+        self.template_summary.setObjectName("mutedLabel")
+        top_actions.addWidget(self.template_summary)
+        top_actions.addStretch(1)
+        top_actions.addWidget(self.configure_params_button)
+        for button, width in (
+            (self.start_task_button, 78),
+            (self.pause_task_button, 54),
+            (self.stop_task_button, 54),
+        ):
+            button.setFixedWidth(width)
+            top_actions.addWidget(button)
+        config_layout.addLayout(top_actions)
+        body.addWidget(config_panel, 1)
+        root.addLayout(body, 0)
+
+        target_panel = QFrame()
+        target_panel.setObjectName("panel")
+        target_layout = QVBoxLayout(target_panel)
+        target_layout.setContentsMargins(12, 10, 12, 12)
+        target_title_row = QHBoxLayout()
+        target_title = QLabel("目标预览")
+        target_title.setObjectName("panelTitle")
+        target_title_row.addWidget(target_title)
+        target_title_row.addStretch(1)
+        self.target_count_label = QLabel("0 个目标")
+        self.target_count_label.setObjectName("mutedLabel")
+        target_title_row.addWidget(self.target_count_label)
+        target_layout.addLayout(target_title_row)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        self.target_search = QLineEdit()
+        self.target_search.setPlaceholderText("搜索昵称 / 抖音号 / UID / 视频ID / 发送账号")
+        self.target_search.setClearButtonEnabled(True)
+        filter_row.addWidget(self.target_search, 1)
+        self.target_status_filter = QComboBox()
+        self.target_status_filter.addItem("全部状态", "")
+        for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败"):
+            self.target_status_filter.addItem(status, status)
+        self.target_status_filter.setFixedWidth(140)
+        filter_row.addWidget(self.target_status_filter)
+        target_layout.addLayout(filter_row)
+
+        self.target_table = QTableWidget(0, 9)
+        self.target_table.setHorizontalHeaderLabels(
+            ["序号", "评论用户", "抖音号", "UID", "来源视频", "发送账号", "发送时间", "状态", "去重键"]
+        )
+        self.target_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.target_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.target_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.target_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.target_table.verticalHeader().hide()
+        self.target_table.setAlternatingRowColors(True)
+        self.target_table.horizontalHeader().setStretchLastSection(True)
+        for column, width in {0: 48, 1: 140, 2: 120, 3: 140, 4: 130, 5: 120, 6: 145, 7: 82}.items():
+            self.target_table.setColumnWidth(column, width)
+        target_layout.addWidget(self.target_table, 1)
+        root.addWidget(target_panel, 1)
+
+        self.source_combo.currentIndexChanged.connect(lambda _index: self.load_targets())
+        self.target_search.textChanged.connect(lambda _text: self._render_targets())
+        self.target_status_filter.currentIndexChanged.connect(lambda _index: self._render_targets())
+        self.target_table.customContextMenuRequested.connect(self._target_context_menu)
+        self.start_task_button.clicked.connect(self.start_task)
+        self.save_params_button.clicked.connect(self.save_task_parameters)
+        self.close_params_button.clicked.connect(self.parameters_dialog.accept)
+        self.configure_params_button.clicked.connect(
+            lambda: self.parameters_dialog.exec()
+        )
+        self.pause_task_button.clicked.connect(self.pause_task)
+        self.stop_task_button.clicked.connect(self.stop_task)
+        self.refresh_templates()
+        self._restore_task_parameters()
+
+    @staticmethod
+    def _probability_slider() -> QSlider:
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(10)
+        slider.setMinimumWidth(220)
+        slider.setTickPosition(QSlider.TickPosition.NoTicks)
+        return slider
+
+    def _task_settings(self) -> QSettings:
+        return QSettings("LocalTools", "DataOperationsConsole")
+
+    def _restore_task_parameters(self) -> None:
+        settings = self._task_settings()
+        self.account_limit.setValue(int(settings.value("private_message/account_limit", 20)))
+        self.global_limit.setValue(int(settings.value("private_message/global_limit", 0)))
+        minimum = int(settings.value("private_message/interval_min_seconds", 30))
+        maximum = int(settings.value("private_message/interval_max_seconds", 120))
+        if maximum < minimum:
+            maximum = minimum
+        self.interval_min_seconds.setValue(minimum)
+        self.interval_max_seconds.setValue(maximum)
+        for key, option, probability in (
+            ("follow", self.follow_option, self.follow_probability),
+            ("like", self.like_option, self.like_probability),
+            ("favorite", self.favorite_option, self.favorite_probability),
+        ):
+            option.setChecked(settings.value("private_message/{}_enabled".format(key), False, type=bool))
+            probability.setValue(int(settings.value("private_message/{}_probability".format(key), 10)))
+
+    def save_task_parameters(self) -> None:
+        settings = self._task_settings()
+        settings.setValue("private_message/account_limit", self.account_limit.value())
+        settings.setValue("private_message/global_limit", self.global_limit.value())
+        settings.setValue("private_message/interval_min_seconds", self.interval_min_seconds.value())
+        settings.setValue("private_message/interval_max_seconds", self.interval_max_seconds.value())
+        template = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
+        if isinstance(template, dict) and str(template.get("id") or "").strip():
+            settings.setValue("private_message/template_id", str(template.get("id")))
+        for key, option, probability in (
+            ("follow", self.follow_option, self.follow_probability),
+            ("like", self.like_option, self.like_probability),
+            ("favorite", self.favorite_option, self.favorite_probability),
+        ):
+            settings.setValue("private_message/{}_enabled".format(key), option.isChecked())
+            settings.setValue("private_message/{}_probability".format(key), probability.value())
+        settings.sync()
+        if self.window() and hasattr(self.window(), "statusBar"):
+            self.window().statusBar().showMessage("私信任务参数已保存", 4000)
+
+    def set_database(self, database) -> None:
+        self._database = database
+        self.refresh_templates()
+        self.load_targets()
+
+    def refresh_templates(self) -> None:
+        if not self._database:
+            return
+        selected = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
+        selected_id = str(selected.get("id") or "") if isinstance(selected, dict) else ""
+        if not selected_id:
+            selected_id = str(self._task_settings().value("private_message/template_id", "") or "")
+        rows = self._database.list_private_message_templates()
+        self.template_combo.blockSignals(True)
+        self.template_combo.clear()
+        self.template_combo.addItem("未配置模板", "")
+        for row in rows:
+            self.template_combo.addItem(str(row.get("name") or ""), row)
+        index = next((
+            item_index for item_index in range(1, self.template_combo.count())
+            if str((self.template_combo.itemData(item_index, Qt.ItemDataRole.UserRole) or {}).get("id") or "") == selected_id
+        ), -1)
+        self.template_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.template_combo.blockSignals(False)
+        self._template_changed(self.template_combo.currentIndex())
+
+    def _template_changed(self, index: int) -> None:
+        row = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole)
+        if not isinstance(row, dict):
+            self._task_settings().remove("private_message/template_id")
+            self.template_summary.setText("未选择模板")
+            self.template_summary.setToolTip("")
+            return
+        self._task_settings().setValue(
+            "private_message/template_id", str(row.get("id") or "")
+        )
+        lines = self._lines_from_content(str(row.get("content") or ""))
+        name = str(row.get("name") or "未命名模板")
+        self.template_summary.setText("{} · {} 条消息".format(name, len(lines)))
+        self.template_summary.setToolTip("所选模板：{}，{} 条消息".format(name, len(lines)))
+
+    def _set_status(self, message: str) -> None:
+        self.operation_status.setText(message)
+
+    def message_lines(self) -> List[str]:
+        template = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
+        content = str(template.get("content") or "") if isinstance(template, dict) else ""
+        return self._lines_from_content(content)
+
+    @staticmethod
+    def _lines_from_content(content: str) -> List[str]:
+        return [line.strip() for line in content.splitlines() if line.strip()]
+
+    def pause_task(self) -> None:
+        self._set_status("当前仅完成发送队列预分配，没有正在运行的发送进程。")
+
+    def stop_task(self) -> None:
+        self._set_status("当前没有运行中的发送进程；目标与模板均已保留。")
+
+    def load_targets(self) -> None:
+        if not self._database:
+            self._set_status("数据库尚未就绪")
+            return
+        self._targets = [dict(row) for row in self._database.list_private_message_targets()]
+        self._render_targets()
+        self._set_status("已加载 {} 个评论用户目标".format(len(self._targets)))
+
+    def push_comments(self, rows: Sequence[Dict[str, object]]) -> int:
+        """Queue comment authors, keeping exactly one target row per user.
+
+        Users are matched by SecUID / UID / 抖音号, falling back to nickname only when the
+        stored target has no identifier at all. Duplicates are skipped instead of being
+        imported again, so re-pushing never adds a row and an existing 「已发送」 state can
+        never return to the queue.
+        """
+        candidates: List[Dict[str, object]] = []
+        for row in rows:
+            sec_uid = str(row.get("sec_uid") or "").strip()
+            uid = str(row.get("uid") or "").strip()
+            unique_id = str(row.get("unique_id") or "").strip()
+            nickname = str(row.get("nickname") or "").strip()
+            if not (sec_uid or uid or unique_id or nickname):
+                continue
+            candidates.append({
+                "sec_uid": sec_uid,
+                "nickname": nickname,
+                "unique_id": unique_id,
+                "uid": uid,
+                "aweme_id": str(row.get("aweme_id") or ""),
+                "status": "待发送",
+                "dedup_key": sec_uid or uid or unique_id or nickname,
+            })
+
+        if self._database:
+            added = self._database.upsert_private_message_targets(candidates)
+            self._targets = [
+                dict(row) for row in self._database.list_private_message_targets()
+            ]
+        else:
+            added = 0
+            for candidate in candidates:
+                strong_keys = private_target_strong_keys(candidate)
+                if any(
+                    private_target_matches(
+                        target, strong_keys, str(candidate.get("nickname") or "")
+                    )
+                    for target in self._targets
+                ):
+                    continue
+                self._targets.append(candidate)
+                added += 1
+
+        duplicate_count = len(candidates) - added
+        self._last_push_stats = {
+            "input": len(rows),
+            "duplicates": duplicate_count,
+            "filtered": duplicate_count,
+            "pushed": added,
+        }
+        self._render_targets()
+        self._set_status(
+            "推送完成：收到 {} 条，重复 {} 条已跳过导入，成功推送 {} 条。".format(
+                len(rows), duplicate_count, added
+            )
+        )
+        return added
+
+    def preview_targets(self) -> None:
+        if not self._targets:
+            self.load_targets()
+        self._set_status("目标预览完成：当前队列共 {} 个目标，重复项已跳过导入。".format(len(self._targets)))
+
+    def _filtered_targets(self) -> List[Dict[str, object]]:
+        """目标表筛选只影响显示，不修改队列数据。"""
+        text = self.target_search.text().strip().lower()
+        status = str(self.target_status_filter.currentData() or "")
+        visible: List[Dict[str, object]] = []
+        for target in self._targets:
+            if status and str(target.get("status") or "待发送") != status:
+                continue
+            if text:
+                haystack = " ".join(
+                    str(target.get(field) or "")
+                    for field in ("nickname", "unique_id", "uid", "aweme_id", "sender_account")
+                ).lower()
+                if text not in haystack:
+                    continue
+            visible.append(target)
+        return visible
+
+    def _render_targets(self) -> None:
+        self._visible_targets = self._filtered_targets()
+        self.target_table.setRowCount(len(self._visible_targets))
+        status_counts: Dict[str, int] = {}
+        for row in self._targets:
+            status = str(row.get("status") or "待发送")
+            status_counts[status] = status_counts.get(status, 0) + 1
+        for sequence, row in enumerate(self._visible_targets, start=1):
+            values = (
+                str(sequence), str(row.get("nickname") or ""),
+                str(row.get("unique_id") or ""), str(row.get("uid") or ""),
+                str(row.get("aweme_id") or ""), str(row.get("sender_account") or "—"),
+                str(row.get("sent_at") or "—"), str(row.get("status") or "待发送"),
+                str(row.get("dedup_key") or ""),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.target_table.setItem(sequence - 1, column, item)
+        shown = len(self._visible_targets)
+        visible_note = "" if shown == len(self._targets) else "（显示 {}）".format(shown)
+        self.target_count_label.setText(
+            "{} 个目标{}  ·  待发送 {}  ·  已分配 {}  ·  已发送 {}  ·  失败 {}".format(
+                len(self._targets), visible_note,
+                status_counts.get("待发送", 0),
+                status_counts.get("已分配（未发送）", 0),
+                status_counts.get("已发送", 0),
+                status_counts.get("发送失败", 0) + status_counts.get("失败", 0),
+            )
+        )
+
+    @staticmethod
+    def _unknown_template_placeholders(lines: Sequence[str]) -> List[str]:
+        supported = {"昵称", "抖音号", "UID"}
+        found = {
+            match.group(1).strip()
+            for line in lines
+            for match in re.finditer(r"\{([^{}]+)\}", line)
+            if match.group(1).strip() not in supported
+        }
+        return sorted(found)
+
+    @staticmethod
+    def _has_unbalanced_template_braces(lines: Sequence[str]) -> bool:
+        return any(line.count("{") != line.count("}") for line in lines)
+
+    def start_task(self) -> None:
+        self._send_plan = []
+        self.pause_task_button.setEnabled(False)
+        self.stop_task_button.setEnabled(False)
+        template = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
+        template_id = str(template.get("id") or "").strip() if isinstance(template, dict) else ""
+        saved_template = next((
+            row for row in self._database.list_private_message_templates()
+            if str(row.get("id") or "") == template_id
+        ), None) if self._database and template_id else None
+        saved_lines = self._lines_from_content(
+            str(saved_template.get("content") or "") if saved_template else ""
+        )
+        if not saved_template or not saved_lines:
+            show_floating_toast(self, "请先选择已保存且内容有效的私信模板")
+            self._set_status("启动检查未通过：请在私信内容中保存至少一条非空消息。")
+            return
+        unknown_placeholders = self._unknown_template_placeholders(saved_lines)
+        if unknown_placeholders:
+            self._set_status(
+                "模板包含不支持的占位符：{}。支持：{{昵称}}、{{抖音号}}、{{UID}}。".format(
+                    "、".join("{{{}}}".format(value) for value in unknown_placeholders)
+                )
+            )
+            return
+        if self._has_unbalanced_template_braces(saved_lines):
+            self._set_status("模板中存在未配对的大括号，请修正后再启动。")
+            return
+        if self.template_combo.currentData(Qt.ItemDataRole.UserRole) != saved_template:
+            index = self.template_combo.findData(saved_template, Qt.ItemDataRole.UserRole)
+            if index >= 0:
+                self.template_combo.setItemData(index, saved_template, Qt.ItemDataRole.UserRole)
+                if index == self.template_combo.currentIndex():
+                    self._template_changed(index)
+        if not self._targets:
+            self.load_targets()
+        if not self._targets:
+            self._set_status("当前没有可用目标，请先从评论采集推送用户。")
+            return
+        if self.interval_min_seconds.value() > self.interval_max_seconds.value():
+            self._set_status("发送间隔范围无效，请检查最小值和最大值。")
+            return
+        valid_accounts = [
+            account for account in self._database.list_accounts()
+            if account.session_status == SessionStatus.VALID.value
+        ] if self._database else []
+        if not valid_accounts:
+            self._set_status("没有有效登录账号，请先在账号管理中校验会话。")
+            return
+        eligible_targets = [
+            target for target in self._targets
+            if not _is_private_target_sent(target)
+        ]
+        if not eligible_targets:
+            self._set_status("启动检查未通过：队列中的目标均已发送，已按幂等规则跳过，不会重复发送。")
+            return
+        self.save_task_parameters()
+        self._prepare_target_assignments(valid_accounts)
+        self._send_plan = self.build_send_plan()
+        pending_targets = [
+            target for target in self._targets if not _is_private_target_sent(target)
+        ]
+        assigned = sum(1 for row in pending_targets if row.get("sender_account"))
+        unassigned = len(pending_targets) - assigned
+        skipped_sent = len(self._targets) - len(pending_targets)
+        self._set_status(
+            "账号轮询分配完成：{} 个有效账号，已分配 {} 个待发送目标{}"
+            "{}。已生成 {} 条发送计划；当前不会发送消息或执行关注/点赞/收藏。".format(
+                len(valid_accounts), assigned,
+                "、{} 个待发送目标因全局/单账号上限未分配".format(unassigned) if unassigned else "",
+                "；跳过 {} 个已发送目标".format(skipped_sent) if skipped_sent else "",
+                len(self._send_plan),
+            )
+        )
+
+    def build_send_plan(self) -> List[Dict[str, object]]:
+        """Build the deterministic queue consumed by a future browser sender."""
+        lines = self.message_lines()
+        if not lines:
+            return []
+        plan: List[Dict[str, object]] = []
+        for target in self._targets:
+            if not target.get("sender_account"):
+                continue
+            if _is_private_target_sent(target):
+                continue
+            sequence = len(plan)
+            message = lines[sequence % len(lines)]
+            for marker, value in (
+                ("{昵称}", target.get("nickname") or ""),
+                ("{抖音号}", target.get("unique_id") or ""),
+                ("{UID}", target.get("uid") or ""),
+            ):
+                message = message.replace(marker, str(value))
+            plan.append({
+                "sequence": sequence + 1,
+                "dedup_key": str(target.get("dedup_key") or ""),
+                "sender_account": str(target.get("sender_account") or ""),
+                "message": message,
+                "aweme_id": str(target.get("aweme_id") or ""),
+                "actions": {
+                    "follow": self.follow_probability.value() if self.follow_option.isChecked() else 0,
+                    "like": self.like_probability.value() if self.like_option.isChecked() else 0,
+                    "favorite": self.favorite_probability.value() if self.favorite_option.isChecked() else 0,
+                },
+            })
+        return plan
+
+    def _prepare_target_assignments(self, valid_accounts: Sequence[object]) -> None:
+        """Preview a fair account rotation while honoring per-account and global caps."""
+        accounts = list(valid_accounts)
+        if not accounts:
+            self._render_targets()
+            return
+        names = [
+            str(getattr(account, "nickname", "") or getattr(account, "display_name", "账号"))
+            for account in accounts
+        ]
+        account_limit = self.account_limit.value()
+        global_limit = self.global_limit.value()
+        per_account_counts = [0 for _ in accounts]
+        assigned = 0
+        settings = self._task_settings()
+        cursor = int(settings.value("private_message/account_rotation_index", 0)) % len(accounts)
+        pending_targets = [
+            target for target in self._targets if not _is_private_target_sent(target)
+        ]
+        for target in pending_targets:
+            target["sender_account"] = ""
+            target["sent_at"] = ""
+            target["status"] = "未分配（超出上限）"
+        for target in pending_targets:
+            if global_limit and assigned >= global_limit:
+                break
+            searched = 0
+            selected = None
+            while searched < len(accounts):
+                candidate = cursor % len(accounts)
+                cursor += 1
+                searched += 1
+                if account_limit == 0 or per_account_counts[candidate] < account_limit:
+                    selected = candidate
+                    break
+            if selected is None:
+                break
+            target["sender_account"] = names[selected]
+            target["status"] = "已分配（未发送）"
+            per_account_counts[selected] += 1
+            assigned += 1
+        if assigned:
+            settings.setValue("private_message/account_rotation_index", cursor % len(accounts))
+            settings.sync()
+        if self._database:
+            self._database.update_private_message_targets(self._targets)
+        self._render_targets()
+
+    def _target_context_menu(self, position) -> None:
+        menu = QMenu(self)
+        select_all = menu.addAction("全选目标")
+        delete_selected = menu.addAction("删除选中目标")
+        delete_all = menu.addAction("删除全部目标")
+        action = menu.exec(self.target_table.viewport().mapToGlobal(position))
+        if action is select_all:
+            self.target_table.selectAll()
+        elif action is delete_selected:
+            self.remove_selected_targets()
+        elif action is delete_all:
+            self.remove_all_targets()
+
+    def remove_selected_targets(self) -> None:
+        selected_rows = sorted(
+            {index.row() for index in self.target_table.selectionModel().selectedRows()},
+            reverse=True,
+        )
+        if not selected_rows:
+            self._set_status("请先选择要删除的目标")
+            return
+        keys = [
+            str(self._visible_targets[index].get("dedup_key") or "")
+            for index in selected_rows
+            if index < len(self._visible_targets)
+        ]
+        if self._database and keys:
+            self._database.delete_private_message_targets(keys)
+        key_set = set(keys)
+        self._targets = [
+            target for target in self._targets
+            if str(target.get("dedup_key") or "") not in key_set
+        ]
+        self._render_targets()
+        self._set_status("已删除 {} 个目标，其他目标保留。".format(len(keys)))
+
+    def remove_all_targets(self) -> None:
+        count = len(self._targets)
+        if not count:
+            self._set_status("当前没有可删除的私信目标。")
+            return
+        if not self._confirm_delete_all_targets(count):
+            self._set_status("已取消删除，私信目标保持不变。")
+            return
+        if self._database:
+            self._database.delete_private_message_targets()
+        self._targets.clear()
+        self._render_targets()
+        self._set_status("已删除全部 {} 个私信目标。".format(count))
+
+    def _confirm_delete_all_targets(self, count: int) -> bool:
+        dialog = QMessageBox(self)
+        dialog.setObjectName("deletePrivateTargetsDialog")
+        dialog.setWindowTitle("删除全部目标")
+        dialog.setText("确定删除全部 {} 个私信目标吗？此操作不可撤销。".format(count))
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox#deletePrivateTargetsDialog { background: #f7f9fb; }"
+            "QMessageBox#deletePrivateTargetsDialog QLabel { color: #20313d; min-width: 300px; }"
+            "QMessageBox#deletePrivateTargetsDialog QPushButton { min-width: 82px; padding: 7px 10px; }"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+
