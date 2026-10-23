@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -17,6 +18,7 @@ if str(SRC_ROOT) not in sys.path:
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QSlider
 
 from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig, find_edge_executable
@@ -63,22 +65,135 @@ class UiSmokeTests(unittest.TestCase):
                 "首次联系", "你好，{昵称}\n欢迎关注"
             )
             self.assertTrue(template_id)
+            window.private_message_content_page.refresh_templates()
             window.private_message_page.refresh_templates()
             self.assertEqual(window.private_message_page.template_combo.count(), 2)
             self.assertEqual(window.private_message_page.template_combo.itemText(1), "首次联系")
+            self.assertEqual(window.private_message_content_page.saved_template_table.rowCount(), 1)
+            use_button = window.private_message_content_page.saved_template_table.cellWidget(0, 2)
+            self.assertEqual(use_button.text(), "使用此模板")
+            window.private_message_content_page.new_template()
+            use_button.click()
+            self.assertEqual(window.private_message_content_page.name_input.text(), "首次联系")
+            self.assertEqual(
+                window.private_message_content_page.editor.toPlainText(),
+                "你好，{昵称}\n欢迎关注",
+            )
+            window.private_message_content_page.template_combo.setCurrentIndex(0)
+            self.assertEqual(window.private_message_content_page.name_input.text(), "")
+            self.assertEqual(window.private_message_content_page.editor.toPlainText(), "")
+            self.assertFalse(window.private_message_content_page.delete_button.isEnabled())
+            use_button.click()
             window.private_message_page.template_combo.setCurrentIndex(1)
             self.assertEqual(window.private_message_page.message_lines(), ["你好，{昵称}", "欢迎关注"])
+            selected_template_id = window.private_message_page.template_combo.currentData(Qt.ItemDataRole.UserRole)["id"]
+            window.private_message_page._task_settings().setValue(
+                "private_message/template_id", selected_template_id
+            )
+            window.private_message_page.refresh_templates()
+            self.assertEqual(window.private_message_page.template_combo.currentData(Qt.ItemDataRole.UserRole)["id"], selected_template_id)
+            self.assertFalse(hasattr(window.private_message_page, "message_preview"))
+            self.assertFalse(hasattr(window.private_message_page, "copy_preview_button"))
+            self.assertFalse(hasattr(window.private_message_page, "message_editor"))
+            self.assertEqual(
+                window.private_message_page._unknown_template_placeholders(
+                    ["你好，{昵称}", "{未知字段} {UID}"]
+                ),
+                ["未知字段"],
+            )
+            self.assertEqual(
+                window.private_message_page._unknown_template_placeholders(
+                    ["{昵称} {抖音号} {UID}"]
+                ),
+                [],
+            )
+            self.assertTrue(
+                window.private_message_page._has_unbalanced_template_braces(["您好，{昵称"])
+            )
+            self.assertFalse(
+                window.private_message_page._has_unbalanced_template_braces(["您好，{昵称}"])
+            )
+            self.assertIn("首次联系", window.private_message_page.template_summary.text())
+            window.private_message_page.template_combo.setCurrentIndex(0)
+            window.private_message_page.start_task()
+            self.assertTrue(window.private_message_page.findChild(QLabel, "collectionToast"))
+            window.private_message_page.template_combo.setCurrentIndex(1)
             self.assertEqual(window.private_message_page.source_combo.count(), 1)
-            self.assertFalse(window.private_message_page.start_task_button.isEnabled())
-            self.assertGreaterEqual(window.private_message_page.message_editor.minimumHeight(), 90)
-            self.assertLessEqual(window.private_message_page.message_editor.maximumHeight(), 120)
-            window.private_message_page.message_editor.setPlainText("第一条 {昵称}\n第二条 ✈️")
-            self.assertEqual(window.private_message_page.message_lines(), ["第一条 {昵称}", "第二条 ✈️"])
-            window.private_message_page.emoji_combo.setCurrentIndex(2)
-            window.private_message_page.emoji_count.setValue(2)
-            window.private_message_page.message_editor.moveCursor(QTextCursor.MoveOperation.End)
-            window.private_message_page.insert_emoji()
-            self.assertIn("✈️ ✈️", window.private_message_page.message_editor.toPlainText())
+            self.assertTrue(window.private_message_page.start_task_button.isEnabled())
+            self.assertGreaterEqual(window.private_message_page.interval_min_seconds.value(), 1)
+            self.assertGreaterEqual(
+                window.private_message_page.interval_max_seconds.value(),
+                window.private_message_page.interval_min_seconds.value(),
+            )
+            self.assertFalse(hasattr(window.private_message_page, "dedup_scope"))
+            self.assertEqual(window.private_message_page.global_limit.suffix(), " 条")
+            self.assertIsInstance(window.private_message_page.follow_probability, QSlider)
+            self.assertIsInstance(window.private_message_page.like_probability, QSlider)
+            self.assertIsInstance(window.private_message_page.favorite_probability, QSlider)
+            self.assertTrue(window.private_message_page.parameters_dialog.isModal())
+            self.assertTrue(any(
+                button.text() == "配置参数"
+                for button in window.private_message_page.findChildren(QPushButton)
+            ))
+            self.assertGreaterEqual(window.private_message_page.interval_max_seconds.width(), 80)
+            self.assertTrue(any(
+                button.text() == "保存参数"
+                for button in window.private_message_page.findChildren(QPushButton)
+            ))
+            window.private_message_page.follow_option.setChecked(False)
+            window.private_message_page.like_option.setChecked(False)
+            window.private_message_page.favorite_option.setChecked(False)
+            window.private_message_page.follow_probability.setValue(10)
+            window.private_message_page.like_probability.setValue(10)
+            window.private_message_page.favorite_probability.setValue(10)
+            self.assertFalse(window.private_message_page.follow_option.isChecked())
+            self.assertFalse(window.private_message_page.follow_probability.isEnabled())
+            self.assertFalse(window.private_message_page.like_probability.isEnabled())
+            self.assertFalse(window.private_message_page.favorite_probability.isEnabled())
+            window.private_message_page.follow_option.setChecked(True)
+            self.assertTrue(window.private_message_page.follow_probability.isEnabled())
+            self.assertEqual(window.private_message_page.follow_probability.value(), 10)
+            self.assertEqual(window.private_message_page.like_probability.maximum(), 100)
+            self.assertIn("发送账号", [
+                window.private_message_page.target_table.horizontalHeaderItem(index).text()
+                for index in range(window.private_message_page.target_table.columnCount())
+            ])
+            self.assertIn("发送时间", [
+                window.private_message_page.target_table.horizontalHeaderItem(index).text()
+                for index in range(window.private_message_page.target_table.columnCount())
+            ])
+            content_page = window.private_message_content_page
+            self.assertFalse(content_page._is_dirty())
+            content_page.name_input.setText("未保存草稿")
+            self.assertTrue(content_page._is_dirty())
+            with patch.object(content_page, "_confirm_pending_edits", return_value=False):
+                content_page.new_template()
+            self.assertEqual(content_page.name_input.text(), "未保存草稿")
+            content_page.name_input.setText("首次联系")
+            content_page.editor.setPlainText("你好，{昵称}\n欢迎关注")
+            self.assertFalse(content_page._is_dirty())
+            content_page.editor.setPlainText("第一条 {昵称}\n第二条 ")
+            self.assertIn("2 条有效消息", content_page.content_metrics.text())
+            self.assertFalse(content_page.content_metrics.property("validationWarning"))
+            content_page.editor.appendPlainText("带有 {未知变量}")
+            self.assertTrue(content_page.content_metrics.property("validationWarning"))
+            content_page.editor.setPlainText("第一条 {昵称}\n第二条 ")
+            content_page.emoji_combo.setCurrentIndex(2)
+            content_page.emoji_count.setValue(2)
+            content_page.editor.moveCursor(QTextCursor.MoveOperation.End)
+            content_page.insert_emoji()
+            self.assertIn("✈️ ✈️", content_page.editor.toPlainText())
+            content_page.name_input.setText("首次联系改名")
+            content_page.save_template()
+            self.assertFalse(content_page._is_dirty())
+            self.assertEqual(content_page.saved_template_table.rowCount(), 1)
+            self.assertEqual(window.private_message_page.template_combo.currentText(), "首次联系改名")
+            self.assertEqual(
+                window.private_message_page.message_lines(),
+                ["第一条 {昵称}", "第二条 ✈️ ✈️"],
+            )
+            content_page.name_input.setText("首次联系")
+            content_page.save_template()
             self.assertEqual(
                 window.private_message_page.push_comments([
                     {"sec_uid": "sec-a", "nickname": "用户 A", "unique_id": "user_a", "uid": "u-a", "aweme_id": "v-a"},
@@ -86,7 +201,98 @@ class UiSmokeTests(unittest.TestCase):
                 ]),
                 1,
             )
+            self.assertEqual(window.private_message_page._last_push_stats["input"], 2)
+            self.assertEqual(window.private_message_page._last_push_stats["duplicates"], 1)
+            self.assertEqual(window.private_message_page._last_push_stats["filtered"], 1)
+            self.assertEqual(window.private_message_page._last_push_stats["pushed"], 1)
             self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
+            self.assertIn("1 个目标", window.private_message_page.target_count_label.text())
+            window.private_message_page.target_table.selectRow(0)
+            window.private_message_page.load_targets()
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
+            window.private_message_page.remove_selected_targets()
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 0)
+            self.assertEqual(
+                window.private_message_page.push_comments([
+                    {"unique_id": "unique_without_sec_uid", "nickname": "无 SecUID 用户"}
+                ]),
+                1,
+            )
+            self.assertEqual(
+                window.private_message_page.push_comments([
+                    {
+                        "sec_uid": "newly_enriched_sec_uid",
+                        "uid": "newly_enriched_uid",
+                        "unique_id": "unique_without_sec_uid",
+                        "nickname": "无 SecUID 用户",
+                    }
+                ]),
+                0,
+            )
+            self.assertEqual(window.private_message_page._targets[0]["dedup_key"], "unique_without_sec_uid")
+            self.assertEqual(window.private_message_page._targets[0]["uid"], "")
+            self.assertEqual(window.private_message_page._last_push_stats["duplicates"], 1)
+            self.assertEqual(window.private_message_page._last_push_stats["filtered"], 1)
+            self.assertEqual(window.private_message_page._last_push_stats["pushed"], 0)
+            with patch.object(window.private_message_page, "_confirm_delete_all_targets", return_value=True):
+                window.private_message_page.remove_all_targets()
+            window.private_message_page.push_comments([
+                {"sec_uid": "sec-a", "nickname": "用户 A", "unique_id": "user_a", "uid": "u-a", "aweme_id": "v-a"},
+            ])
+            window.private_message_page.load_targets()
+            self.assertEqual(window.private_message_page.target_table.rowCount(), 1)
+            database.create_account("私信预检账号", b"state")
+            window.private_message_page.account_limit.setValue(1)
+            window.private_message_page.global_limit.setValue(1)
+            window.private_message_page._task_settings().setValue(
+                "private_message/account_rotation_index", 0
+            )
+            window.browser_service.validate_session = lambda *_args: (_ for _ in ()).throw(
+                AssertionError("私信任务启动不应逐个联网校验账号")
+            )
+            window.private_message_page.start_task()
+            self.assertIn("账号轮询分配完成", window.private_message_page.operation_status.text())
+            self.assertEqual(len(window.private_message_page._send_plan), 1)
+            self.assertEqual(window.private_message_page._send_plan[0]["message"], "第一条 用户 A")
+            self.assertEqual(window.private_message_page._send_plan[0]["actions"]["follow"], 10)
+            self.assertEqual(window.private_message_page.target_table.item(0, 5).text(), "私信预检账号")
+            self.assertEqual(window.private_message_page.target_table.item(0, 7).text(), "已分配（未发送）")
+            self.assertFalse(window.private_message_page.pause_task_button.isEnabled())
+            self.assertFalse(window.private_message_page.stop_task_button.isEnabled())
+            database.create_account("私信轮询账号", b"state")
+            window.private_message_page.push_comments([
+                {"sec_uid": "sec-b", "nickname": "用户 B", "uid": "u-b"},
+                {"sec_uid": "sec-c", "nickname": "用户 C", "uid": "u-c"},
+            ])
+            window.private_message_page.account_limit.setValue(2)
+            window.private_message_page.global_limit.setValue(3)
+            accounts = [
+                account for account in database.list_accounts()
+                if account.session_status == "valid"
+            ]
+            window.private_message_page._task_settings().setValue(
+                "private_message/account_rotation_index", 0
+            )
+            names = [account.nickname or account.display_name for account in accounts]
+            window.private_message_page._prepare_target_assignments(accounts)
+            self.assertEqual(
+                [target["sender_account"] for target in window.private_message_page._targets],
+                [names[0], names[1], names[0]],
+            )
+            window.private_message_page._prepare_target_assignments(accounts)
+            self.assertEqual(
+                [target["sender_account"] for target in window.private_message_page._targets],
+                [names[1], names[0], names[1]],
+            )
+            window.private_message_page._targets[0]["status"] = "已发送"
+            window.private_message_page._targets[0]["sender_account"] = names[1]
+            window.private_message_page.skip_sent.setChecked(True)
+            window.private_message_page._prepare_target_assignments(accounts)
+            self.assertEqual(window.private_message_page._targets[0]["status"], "已发送")
+            before_cancelled_clear = len(window.private_message_page._targets)
+            with patch.object(window.private_message_page, "_confirm_delete_all_targets", return_value=False):
+                window.private_message_page.remove_all_targets()
+            self.assertEqual(len(window.private_message_page._targets), before_cancelled_clear)
             comment_headers = [
                 window.comment_page.result_table.horizontalHeaderItem(index).text()
                 for index in range(window.comment_page.result_table.columnCount())
@@ -212,7 +418,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(window.accounts_page.validate_button.icon().isNull())
             self.assertTrue(any(button.text() == "登录账号" for button in buttons))
             self.assertFalse(any(button.text() == "编辑备注" for button in buttons))
-            self.assertTrue(any(button.text() == "创建任务" for button in buttons))
+            self.assertFalse(any(button.text() in ("创建任务", "预览去重") for button in buttons))
             self.assertFalse(any(button.text() == "日志审计" for button in buttons))
             self.assertFalse(hasattr(window.video_page, "account_combo"))
             account_id = database.create_account("分页测试账号", b"state")

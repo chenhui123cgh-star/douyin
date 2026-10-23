@@ -506,6 +506,50 @@ class DatabaseTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def test_private_message_template_rename_keeps_id_and_rejects_name_collision(self) -> None:
+        first_id = self.database.save_private_message_template("模板一", "第一条")
+        second_id = self.database.save_private_message_template("模板二", "第二条")
+
+        self.assertEqual(
+            self.database.save_private_message_template("模板一已改名", "更新内容", first_id),
+            first_id,
+        )
+        with self.assertRaisesRegex(ValueError, "模板名称已存在"):
+            self.database.save_private_message_template("模板二", "冲突内容", first_id)
+
+        templates = self.database.list_private_message_templates()
+        self.assertEqual(len(templates), 2)
+        first = next(row for row in templates if row["id"] == first_id)
+        second = next(row for row in templates if row["id"] == second_id)
+        self.assertEqual((first["name"], first["content"]), ("模板一已改名", "更新内容"))
+        self.assertEqual((second["name"], second["content"]), ("模板二", "第二条"))
+
+    def test_private_message_targets_are_persistent_and_deduplicated(self) -> None:
+        rows = [
+            {
+                "dedup_key": "sec-a", "nickname": "用户 A", "unique_id": "user_a",
+                "uid": "u-a", "aweme_id": "v-a", "status": "待发送",
+            },
+            {
+                "dedup_key": "sec-a", "nickname": "用户 A 新名称", "uid": "u-a",
+                "aweme_id": "v-b", "status": "待发送",
+            },
+        ]
+        self.database.upsert_private_message_targets(rows)
+        stored = self.database.list_private_message_targets()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["nickname"], "用户 A 新名称")
+        self.assertEqual(stored[0]["unique_id"], "user_a")
+        self.assertEqual(stored[0]["aweme_id"], "v-b")
+        stored[0]["sender_account"] = "发送账号"
+        stored[0]["status"] = "已分配（未发送）"
+        self.assertEqual(self.database.update_private_message_targets(stored), 1)
+        self.assertEqual(
+            self.database.list_private_message_targets()[0]["sender_account"], "发送账号"
+        )
+        self.assertEqual(self.database.delete_private_message_targets(["sec-a"]), 1)
+        self.assertEqual(self.database.list_private_message_targets(), [])
+
     def test_account_and_verification_lifecycle(self) -> None:
         profile = AccountProfile(
             nickname="测试账号",

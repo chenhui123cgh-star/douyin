@@ -96,6 +96,10 @@ QPushButton#navButton:checked {
     color: #6c7782;
 }
 
+#mutedLabel[validationWarning="true"] {
+    color: #b5473c;
+}
+
 #panel {
     background: #ffffff;
     border: 1px solid #dfe4e8;
