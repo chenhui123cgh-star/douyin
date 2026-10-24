@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import List
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .models import (
@@ -13,6 +13,9 @@ from .models import (
 
 class OverviewPage(QWidget):
     open_accounts = Signal()
+    open_video = Signal()
+    open_comments = Signal()
+    open_private_message = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -27,20 +30,12 @@ class OverviewPage(QWidget):
         root.addWidget(heading)
         root.addWidget(subheading)
 
-        band = QFrame()
-        band.setObjectName("statusBand")
-        band_layout = QHBoxLayout(band)
-        band_layout.setContentsMargins(16, 12, 16, 12)
-        self.account_count = QLabel("账号 0")
-        self.valid_count = QLabel("有效会话 0")
-        self.human_count = QLabel("等待验证 0")
-        for label in (self.account_count, self.valid_count, self.human_count):
-            band_layout.addWidget(label)
-        band_layout.addStretch(1)
-        open_button = QPushButton("前往账号管理")
-        open_button.clicked.connect(self.open_accounts)
-        band_layout.addWidget(open_button)
-        root.addWidget(band)
+        stat_row = QHBoxLayout()
+        stat_row.setSpacing(12)
+        self.account_count = self._build_stat_card(stat_row, "账号总数", "0", "neutral")
+        self.valid_count = self._build_stat_card(stat_row, "有效会话", "0", "success")
+        self.human_count = self._build_stat_card(stat_row, "等待验证", "0", "warning")
+        root.addLayout(stat_row)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -59,13 +54,46 @@ class OverviewPage(QWidget):
         panel_layout.addStretch(1)
         root.addWidget(panel, 1)
 
+        entry_row = QHBoxLayout()
+        entry_row.setSpacing(12)
+        entry_specs = (
+            ("前往账号管理", self.open_accounts),
+            ("视频采集", self.open_video),
+            ("评论采集", self.open_comments),
+            ("私信任务", self.open_private_message),
+        )
+        for text, signal in entry_specs:
+            button = QPushButton(text)
+            button.setObjectName("quickEntry")
+            button.clicked.connect(signal)
+            entry_row.addWidget(button, 1)
+        root.addLayout(entry_row)
+
+    @staticmethod
+    def _build_stat_card(
+        row: QHBoxLayout, label: str, value: str, tone: str
+    ) -> QLabel:
+        card = QFrame()
+        card.setObjectName("statCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(4)
+        value_label = QLabel(value)
+        value_label.setObjectName("statValue")
+        value_label.setProperty("statTone", tone)
+        name_label = QLabel(label)
+        name_label.setObjectName("statLabel")
+        card_layout.addWidget(value_label)
+        card_layout.addWidget(name_label)
+        card_layout.addStretch(1)
+        row.addWidget(card, 1)
+        return value_label
+
     def update_counts(self, accounts: List[AccountRecord]) -> None:
         valid = sum(1 for account in accounts if account.session_status == SessionStatus.VALID.value)
         human = sum(
             1 for account in accounts if account.session_status == SessionStatus.NEEDS_HUMAN.value
         )
-        self.account_count.setText("账号 {}".format(len(accounts)))
-        self.valid_count.setText("有效会话 {}".format(valid))
-        self.human_count.setText("等待验证 {}".format(human))
-
-
+        self.account_count.setText(str(len(accounts)))
+        self.valid_count.setText(str(valid))
+        self.human_count.setText(str(human))

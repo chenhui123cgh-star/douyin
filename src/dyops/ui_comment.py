@@ -5,8 +5,8 @@ import re
 from typing import Dict, List
 
 from PySide6.QtCore import Qt, Signal, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .database import (
     Database,
@@ -14,6 +14,8 @@ from .database import (
 from .ui_common import (
     CollectionLogPanel,
     _TickCheckBox,
+    show_confirm_dialog,
+    show_floating_toast,
 )
 
 
@@ -62,6 +64,191 @@ class CommentCollectionPage(QWidget):
         self.result_table.horizontalHeaderItem(7).setToolTip(
             "按已有用户 ID 单独采集手机号后填写"
         )
+
+        top_card = QFrame()
+        top_card.setObjectName("commentControlsCard")
+        top_card_layout = QVBoxLayout(top_card)
+        top_card_layout.setContentsMargins(14, 12, 14, 12)
+        top_card_layout.setSpacing(8)
+
+        controls_layout = QHBoxLayout()
+        controls_layout.setSpacing(10)
+        controls_title = QLabel("采集参数")
+        controls_title.setObjectName("compactSectionTitle")
+        controls_layout.addWidget(controls_title)
+        controls_layout.addSpacing(4)
+        limit_row = QHBoxLayout()
+        limit_row.setSpacing(7)
+        limit_row.addWidget(QLabel("评论上限"))
+        self.limit_input = QLineEdit("300")
+        self.limit_input.setFixedWidth(64)
+        limit_row.addWidget(self.limit_input)
+        options_column = QVBoxLayout()
+        options_column.setContentsMargins(0, 0, 0, 0)
+        options_column.setSpacing(0)
+        self.replies_option = _TickCheckBox("采集二级评论")
+        self.replies_option.setChecked(True)
+        self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
+        self.phone_option = _TickCheckBox("采集手机号")
+        self.phone_option.setToolTip(
+            "仅供“开始采集手机号”按钮使用；评论采集时请取消勾选"
+        )
+        self.phone_option._risk_confirmed = False
+        self.phone_option.toggled.connect(self._on_phone_option_toggled)
+        options_column.addWidget(self.replies_option)
+        options_column.addWidget(self.phone_option)
+        limit_row.addLayout(options_column)
+        controls_layout.addLayout(limit_row)
+        controls_layout.addWidget(QLabel("采集方式"))
+        self.collection_mode = QComboBox()
+        self.collection_mode.addItem("快速模式（一般）", "fast")
+        self.collection_mode.addItem("全量模式（较慢）", "full")
+        self.collection_mode.setFixedWidth(142)
+        self.collection_mode.setToolTip(
+            "快速模式保留当前评论采集流程；全量模式按正式版 8.0 的评论、用户资料和手机号接口链路执行，速度较慢。"
+        )
+        self.collection_mode.currentIndexChanged.connect(self._on_collection_mode_changed)
+        controls_layout.addWidget(self.collection_mode)
+        self.configure_filter_button = QPushButton("配置筛选")
+        self.configure_filter_button.setObjectName("secondaryButton")
+        self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
+        controls_layout.addWidget(self.configure_filter_button)
+        controls_layout.addSpacing(14)
+        self.start_button = QPushButton("开始运行")
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.setFixedSize(96, 36)
+        self.phone_start_button = QPushButton("开始采集手机号")
+        self.phone_start_button.setObjectName("secondaryButton")
+        self.phone_start_button.setFixedSize(118, 36)
+        self.stop_button = QPushButton("停止")
+        self.stop_button.setFixedSize(64, 36)
+        self.stop_button.setVisible(False)
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.setFixedSize(64, 36)
+        controls_layout.addWidget(self.start_button)
+        controls_layout.addWidget(self.phone_start_button)
+        controls_layout.addWidget(self.refresh_button)
+        controls_layout.addStretch(1)
+        top_card_layout.addLayout(controls_layout)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(8)
+        action_row.addWidget(self.stop_button)
+        self.operation_status = QLabel("等待推送视频")
+        self.operation_status.setObjectName("mutedLabel")
+        self.operation_status.setWordWrap(True)
+        self.operation_status.hide()
+        action_row.addWidget(self.operation_status)
+        action_row.addStretch(1)
+        top_card_layout.addLayout(action_row)
+        root.addWidget(top_card, 0)
+
+        self.filter_dialog = QDialog(self)
+        self.filter_dialog.setObjectName("filterDialog")
+        self.filter_dialog.setWindowFlags(
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
+        )
+        self.filter_dialog.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.filter_dialog.setModal(True)
+        self.filter_dialog.setMinimumSize(440, 320)
+        self.filter_dialog.resize(500, 360)
+        filter_outer = QVBoxLayout(self.filter_dialog)
+        filter_outer.setContentsMargins(16, 16, 16, 16)
+        self.filter_panel = QFrame()
+        self.filter_panel.setObjectName("dialogCard")
+        filter_outer.addWidget(self.filter_panel)
+        filter_layout = QVBoxLayout(self.filter_panel)
+        filter_layout.setContentsMargins(20, 16, 20, 16)
+        filter_layout.setSpacing(10)
+        filter_title_row = QHBoxLayout()
+        filter_title_row.setSpacing(8)
+        filter_title = QLabel("筛选")
+        filter_title.setObjectName("panelTitle")
+        filter_title_row.addWidget(filter_title)
+        filter_title_row.addStretch(1)
+        filter_close_button = QPushButton("✕")
+        filter_close_button.setObjectName("dialogCloseButton")
+        filter_close_button.setFixedSize(28, 28)
+        filter_close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        filter_close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        filter_close_button.clicked.connect(self.filter_dialog.close)
+        filter_title_row.addWidget(filter_close_button)
+        filter_layout.addLayout(filter_title_row)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        self.time_filter = QComboBox()
+        self.time_filter.addItem("不限时间", "all")
+        self.time_filter.addItem("24小时", "day")
+        self.time_filter.addItem("7天", "week")
+        self.gender_filter = QComboBox()
+        self.gender_filter.addItems(["不限", "男", "女", "未知"])
+        self.start_date_filter = QLineEdit()
+        self.start_date_filter.setPlaceholderText("YYYY-MM-DD")
+        self.start_date_filter.setMinimumWidth(140)
+        self.end_date_filter = QLineEdit()
+        self.end_date_filter.setPlaceholderText("YYYY-MM-DD")
+        self.end_date_filter.setMinimumWidth(140)
+        self.ip_filter = QLineEdit()
+        self.ip_filter.setPlaceholderText("IP属地包含")
+        self.ip_filter.setMinimumWidth(100)
+        self.phone_filter = QComboBox()
+        self.phone_filter.addItem("否", False)
+        self.phone_filter.addItem("是", True)
+        self.phone_filter.setToolTip("仅显示已识别手机号的评论；可与 IP 属地条件同时使用")
+        self.exclude_ip_filter = QLineEdit()
+        self.exclude_ip_filter.setPlaceholderText("排除IP")
+        self.exclude_ip_filter.setMinimumWidth(88)
+        self.contains_filter = QLineEdit()
+        self.contains_filter.setPlaceholderText("评论包含")
+        self.contains_filter.setMinimumWidth(88)
+        self.excludes_filter = QLineEdit()
+        self.excludes_filter.setPlaceholderText("评论不含")
+        self.excludes_filter.setMinimumWidth(88)
+        filter_fields = [
+            ("时间", self.time_filter), ("性别", self.gender_filter),
+            ("日期起", self.start_date_filter), ("日期止", self.end_date_filter),
+            ("IP属地", self.ip_filter), ("仅有手机号", self.phone_filter),
+            ("排除IP", self.exclude_ip_filter),
+            ("包含", self.contains_filter), ("排除", self.excludes_filter),
+        ]
+        for index, (label, widget) in enumerate(filter_fields):
+            row = index // 2
+            column = (index % 2) * 2
+            grid.addWidget(QLabel(label), row, column)
+            grid.addWidget(widget, row, column + 1)
+            grid.setColumnStretch(column + 1, 1)
+        filter_layout.addLayout(grid)
+        filter_actions = QHBoxLayout()
+        filter_actions.setSpacing(8)
+        self.apply_filter_button = QPushButton("应用筛选")
+        self.reset_filter_button = QPushButton("重置")
+        self.close_filter_button = QPushButton("完成")
+        for button in (
+            self.apply_filter_button,
+            self.reset_filter_button,
+            self.close_filter_button,
+        ):
+            button.setFixedHeight(32)
+        self.close_filter_button.setObjectName("primaryButton")
+        filter_actions.addStretch(1)
+        filter_actions.addWidget(self.apply_filter_button)
+        filter_actions.addWidget(self.reset_filter_button)
+        filter_actions.addWidget(self.close_filter_button)
+        filter_layout.addLayout(filter_actions)
+        filter_shadow = QGraphicsDropShadowEffect(self.filter_panel)
+        filter_shadow.setBlurRadius(40)
+        filter_shadow.setOffset(0, 10)
+        filter_shadow.setColor(QColor(15, 23, 42, 80))
+        self.filter_panel.setGraphicsEffect(filter_shadow)
+        # Keep the filter frame explicitly shown for existing integrations;
+        # the dialog itself remains closed until the user presses the button.
+        self.filter_panel.show()
+
+        root.addWidget(self.result_table, 1)
+
+        self.log_panel = CollectionLogPanel(self, draggable=False)
+        self.log_panel.show()
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         queue_panel = QFrame()
@@ -93,148 +280,6 @@ class CommentCollectionPage(QWidget):
         self.queue_table.setColumnWidth(4, 72)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
-        controls_panel = QFrame()
-        controls_panel.setObjectName("embeddedPanel")
-        controls_layout = QHBoxLayout(controls_panel)
-        controls_layout.setContentsMargins(8, 4, 8, 4)
-        controls_layout.setSpacing(8)
-        controls_title = QLabel("采集参数")
-        controls_title.setObjectName("compactSectionTitle")
-        controls_layout.addWidget(controls_title)
-        limit_row = QHBoxLayout()
-        limit_row.setSpacing(7)
-        limit_row.addWidget(QLabel("评论上限"))
-        self.limit_input = QLineEdit("300")
-        self.limit_input.setFixedWidth(64)
-        limit_row.addWidget(self.limit_input)
-        self.replies_option = _TickCheckBox("采集二级评论")
-        self.replies_option.setChecked(True)
-        self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
-        self.phone_option = _TickCheckBox("采集手机号")
-        self.phone_option.setToolTip(
-            "仅供“开始采集手机号”按钮使用；评论采集时请取消勾选"
-        )
-        options_column = QVBoxLayout()
-        options_column.setContentsMargins(0, 0, 0, 0)
-        options_column.setSpacing(0)
-        options_column.addWidget(self.replies_option)
-        options_column.addWidget(self.phone_option)
-        limit_row.addLayout(options_column)
-        controls_layout.addLayout(limit_row)
-        self.configure_filter_button = QPushButton("配置筛选")
-        self.configure_filter_button.setObjectName("secondaryButton")
-        self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
-        controls_layout.addWidget(self.configure_filter_button)
-        controls_layout.addWidget(QLabel("采集方式"))
-        self.collection_mode = QComboBox()
-        self.collection_mode.addItem("快速模式（一般）", "fast")
-        self.collection_mode.addItem("全量模式（较慢）", "full")
-        self.collection_mode.setFixedWidth(142)
-        self.collection_mode.setToolTip(
-            "快速模式保留当前评论采集流程；全量模式按正式版 8.0 的评论、用户资料和手机号接口链路执行，速度较慢。"
-        )
-        controls_layout.addWidget(self.collection_mode)
-        controls_layout.addStretch(1)
-        self.operation_status = QLabel("等待推送视频")
-        self.operation_status.setObjectName("mutedLabel")
-        self.operation_status.setWordWrap(True)
-        self.operation_status.hide()
-        action_row = QHBoxLayout()
-        self.start_button = QPushButton("开始运行")
-        self.start_button.setObjectName("primaryButton")
-        self.phone_start_button = QPushButton("开始采集手机号")
-        self.phone_start_button.setObjectName("secondaryButton")
-        self.stop_button = QPushButton("停止")
-        self.stop_button.setVisible(False)
-        self.refresh_button = QPushButton("刷新")
-        action_row.addWidget(self.start_button)
-        action_row.addWidget(self.phone_start_button)
-        action_row.addWidget(self.stop_button)
-        action_row.addWidget(self.refresh_button)
-        controls_layout.addLayout(action_row)
-
-        self.filter_dialog = QDialog(self)
-        self.filter_dialog.setObjectName("filterDialog")
-        self.filter_dialog.setWindowTitle("结果与推送筛选")
-        self.filter_dialog.setModal(True)
-        self.filter_dialog.setMinimumWidth(660)
-        filter_dialog_layout = QVBoxLayout(self.filter_dialog)
-        filter_dialog_layout.setContentsMargins(16, 14, 16, 14)
-        filter_dialog_layout.setSpacing(10)
-        filter_heading = QLabel("结果与推送筛选")
-        filter_heading.setObjectName("dialogTitle")
-        filter_dialog_layout.addWidget(filter_heading)
-        self.filter_panel = QFrame()
-        self.filter_panel.setObjectName("embeddedPanel")
-        filter_layout = QVBoxLayout(self.filter_panel)
-        filter_layout.setContentsMargins(10, 8, 10, 8)
-        filter_title = QLabel("结果与推送筛选")
-        filter_title.setObjectName("panelTitle")
-        filter_layout.addWidget(filter_title)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(5)
-        self.time_filter = QComboBox()
-        self.time_filter.addItem("不限时间", "all")
-        self.time_filter.addItem("24小时", "day")
-        self.time_filter.addItem("7天", "week")
-        self.gender_filter = QComboBox()
-        self.gender_filter.addItems(["不限", "男", "女", "未知"])
-        self.start_date_filter = QLineEdit()
-        self.start_date_filter.setPlaceholderText("YYYY-MM-DD")
-        self.end_date_filter = QLineEdit()
-        self.end_date_filter.setPlaceholderText("YYYY-MM-DD")
-        self.ip_filter = QLineEdit()
-        self.ip_filter.setPlaceholderText("IP属地包含")
-        self.phone_filter = QComboBox()
-        self.phone_filter.addItem("否", False)
-        self.phone_filter.addItem("是", True)
-        self.phone_filter.setToolTip("仅显示已识别手机号的评论；可与 IP 属地条件同时使用")
-        self.exclude_ip_filter = QLineEdit()
-        self.exclude_ip_filter.setPlaceholderText("排除IP")
-        self.contains_filter = QLineEdit()
-        self.contains_filter.setPlaceholderText("评论包含")
-        self.excludes_filter = QLineEdit()
-        self.excludes_filter.setPlaceholderText("评论不含")
-        filter_fields = [
-            ("时间", self.time_filter), ("性别", self.gender_filter),
-            ("日期起", self.start_date_filter), ("日期止", self.end_date_filter),
-            ("IP属地", self.ip_filter), ("仅有手机号", self.phone_filter),
-            ("排除IP", self.exclude_ip_filter),
-            ("包含", self.contains_filter), ("排除", self.excludes_filter),
-        ]
-        for index, (label, widget) in enumerate(filter_fields):
-            row = index // 4
-            column = (index % 4) * 2
-            grid.addWidget(QLabel(label), row, column)
-            grid.addWidget(widget, row, column + 1)
-            grid.setColumnStretch(column + 1, 1)
-        filter_layout.addLayout(grid)
-        filter_actions = QHBoxLayout()
-        self.apply_filter_button = QPushButton("应用筛选")
-        self.reset_filter_button = QPushButton("重置")
-        filter_actions.addStretch(1)
-        filter_actions.addWidget(self.apply_filter_button)
-        filter_actions.addWidget(self.reset_filter_button)
-        self.close_filter_button = QPushButton("完成")
-        filter_actions.addWidget(self.close_filter_button)
-        filter_layout.addLayout(filter_actions)
-        filter_dialog_layout.addWidget(self.filter_panel)
-        # Keep the filter frame explicitly shown for existing integrations;
-        # the dialog itself remains closed until the user presses the button.
-        self.filter_panel.show()
-        top_card = QFrame()
-        top_card.setObjectName("commentControlsCard")
-        top_card_layout = QHBoxLayout(top_card)
-        top_card_layout.setContentsMargins(8, 6, 8, 6)
-        top_card_layout.setSpacing(6)
-        top_card_layout.addWidget(controls_panel)
-        root.addWidget(top_card, 0)
-
-        root.addWidget(self.result_table, 1)
-
-        self.log_panel = CollectionLogPanel(self, draggable=False)
-        self.log_panel.show()
         bottom.addWidget(queue_panel, 2)
         bottom.addWidget(self.log_panel, 3)
         root.addLayout(bottom, 0)
@@ -251,7 +296,9 @@ class CommentCollectionPage(QWidget):
         )
         self.queue_table.currentCellChanged.connect(self._queue_selection_changed)
         self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
-        self.apply_filter_button.clicked.connect(self.apply_filters)
+        self.apply_filter_button.clicked.connect(
+            lambda _checked=False: self._apply_filter_clicked()
+        )
         self.reset_filter_button.clicked.connect(self.reset_filters)
         self.close_filter_button.clicked.connect(self.filter_dialog.accept)
         self.time_filter.currentIndexChanged.connect(self.apply_filters)
@@ -263,20 +310,63 @@ class CommentCollectionPage(QWidget):
         ):
             widget.textChanged.connect(self.apply_filters)
 
+    def _on_phone_option_toggled(self, checked: bool) -> None:
+        if not checked or self.phone_option._risk_confirmed:
+            return
+        confirmed = show_confirm_dialog(
+            self,
+            "采集手机号",
+            "该功能仅供预览学习使用，风险由使用者自行承担。是否使用？",
+            confirm_text="使用",
+            cancel_text="不使用",
+            danger=True,
+        )
+        if confirmed:
+            self.phone_option._risk_confirmed = True
+        else:
+            self.phone_option.blockSignals(True)
+            self.phone_option.setChecked(False)
+            self.phone_option.blockSignals(False)
+
+    def _on_collection_mode_changed(self, index: int) -> None:
+        if index < 0 or self.collection_mode.itemData(index) != "full":
+            return
+        if getattr(self, "_full_mode_confirmed", False):
+            return
+        confirmed = show_confirm_dialog(
+            self,
+            "全量模式",
+            "该接口可能采集到手机号，后果由使用者自行承担。是否使用？",
+            confirm_text="使用",
+            cancel_text="不使用",
+            danger=True,
+        )
+        if confirmed:
+            self._full_mode_confirmed = True
+        else:
+            self.collection_mode.blockSignals(True)
+            self.collection_mode.setCurrentIndex(
+                self.collection_mode.findData("fast")
+            )
+            self.collection_mode.blockSignals(False)
+
     def _request_start(self) -> None:
         try:
             limit = int(self.limit_input.text().strip())
         except ValueError:
             self.operation_status.setText("采集上限必须是正整数")
+            show_floating_toast(self, "采集上限必须是正整数", "warning")
             return
         if limit < 1:
             self.operation_status.setText("采集上限必须是正整数")
+            show_floating_toast(self, "采集上限必须是正整数", "warning")
             return
         if self.phone_option.isChecked():
             self._show_phone_collection_guard()
             return
         if not self._queue_rows:
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
+            show_floating_toast(self, "请先从视频结果推送视频到评论采集", "warning")
             return
         self.start_requested.emit(limit)
 
@@ -284,35 +374,18 @@ class CommentCollectionPage(QWidget):
         if not self.phone_option.isChecked():
             self.operation_status.setText("请先勾选“采集手机号”")
             self.operation_status.show()
+            show_floating_toast(self, "请先勾选“采集手机号”", "warning")
             return
         self.phone_start_requested.emit()
 
     def _show_phone_collection_guard(self) -> None:
-        dialog = QMessageBox(self)
-        dialog.setObjectName("phoneCollectionGuard")
-        dialog.setIcon(QMessageBox.Icon.Warning)
-        dialog.setWindowTitle("采集方式提示")
-        dialog.setText("请取消“采集手机号”后，再开始评论采集")
-        dialog.setInformativeText(
-            "“采集手机号”仅供“开始采集手机号”按钮使用。\n"
-            "评论采集和手机号采集是两个独立流程，请先取消勾选。"
+        show_floating_toast(
+            self,
+            "请取消“采集手机号”后，再开始评论采集\n"
+            "“采集手机号”仅供“开始采集手机号”按钮使用",
+            "warning",
+            duration=3600,
         )
-        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
-        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
-        dialog.setMinimumWidth(470)
-        dialog.setStyleSheet(
-            "QMessageBox#phoneCollectionGuard { background: #f7f9fb; }"
-            "QMessageBox#phoneCollectionGuard QLabel { color: #1f2d38; }"
-            "QMessageBox#phoneCollectionGuard QLabel#qt_msgbox_label "
-            "{ font-size: 15px; font-weight: 600; }"
-            "QMessageBox#phoneCollectionGuard QLabel#qt_msgbox_informativelabel "
-            "{ color: #63727d; font-size: 13px; line-height: 1.4; }"
-            "QMessageBox#phoneCollectionGuard QPushButton "
-            "{ min-width: 86px; min-height: 30px; padding: 0 18px; "
-            "color: #ffffff; background: #2f7eaa; border: 0; border-radius: 5px; }"
-            "QMessageBox#phoneCollectionGuard QPushButton:hover { background: #25698d; }"
-        )
-        dialog.exec()
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
@@ -544,6 +617,11 @@ class CommentCollectionPage(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
                 self.result_table.setItem(row_index, column, item)
 
+    def _apply_filter_clicked(self) -> None:
+        self.apply_filters()
+        matched = self.result_table.rowCount()
+        show_floating_toast(self, "筛选已应用，共 {} 条结果".format(matched), "success")
+
     def reset_filters(self) -> None:
         self.time_filter.setCurrentIndex(0)
         self.gender_filter.setCurrentIndex(0)
@@ -580,5 +658,3 @@ class CommentCollectionPage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-
-

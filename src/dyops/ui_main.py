@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
+
 from datetime import datetime
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QSize, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QVBoxLayout, QWidget
 
 from .browser import EdgeBrowserService
 from .database import (
@@ -24,8 +26,10 @@ from .models import (
 from .security import CredentialStore
 from .workers import BrowserTaskThread
 from .ui_common import (
+    FramelessTitleBar,
     PlaceholderPage,
     navigation_icon,
+    show_confirm_dialog,
     show_floating_toast,
     NAVIGATION_ICONS,
 )
@@ -59,25 +63,92 @@ class MainWindow(QMainWindow):
         self._pending_comment_verification: Optional[str] = None
 
         self.setWindowTitle("数据运营台")
-        self.setMinimumSize(980, 640)
-        self.resize(1180, 760)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setMinimumSize(1120, 700)
+        self.resize(1360, 840)
 
         central = QWidget()
         central.setObjectName("workspace")
-        shell = QHBoxLayout(central)
+        root_v = QVBoxLayout(central)
+        root_v.setContentsMargins(0, 0, 0, 0)
+        root_v.setSpacing(0)
+
+        self.title_bar = FramelessTitleBar(self, "数据运营台")
+        root_v.addWidget(self.title_bar)
+
+        title_status = QFrame()
+        title_status.setObjectName("titleBarStatus")
+        status_layout = QHBoxLayout(title_status)
+        status_layout.setContentsMargins(12, 0, 12, 0)
+        status_layout.setSpacing(8)
+        self.title_dot = QLabel()
+        self.title_dot.setObjectName("sidebarDot")
+        self.title_dot.setFixedSize(8, 8)
+        edge_ok = bool(edge_path) and os.path.exists(edge_path)
+        self.title_dot.setProperty("dotState", "ok" if edge_ok else "error")
+        self.title_dot.style().unpolish(self.title_dot)
+        self.title_dot.style().polish(self.title_dot)
+        status_layout.addWidget(self.title_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.title_edge_status = QLabel("Edge 已就绪" if edge_ok else "Edge 未就绪")
+        self.title_edge_status.setObjectName("titleEdgeStatus")
+        self.title_edge_status.setProperty(
+            "edgeState", "ok" if edge_ok else "error"
+        )
+        self.title_edge_status.style().unpolish(self.title_edge_status)
+        self.title_edge_status.style().polish(self.title_edge_status)
+        status_layout.addWidget(self.title_edge_status)
+        divider = QLabel("|")
+        divider.setObjectName("titleStatusDivider")
+        status_layout.addWidget(divider)
+        self.title_account_status = QLabel("账号 0")
+        self.title_account_status.setObjectName("titleAccountPill")
+        status_layout.addWidget(self.title_account_status)
+        self.title_valid_status = QLabel("有效 0")
+        self.title_valid_status.setObjectName("titleAccountPill")
+        status_layout.addWidget(self.title_valid_status)
+        self.title_verification_status = QLabel("待验证 0")
+        self.title_verification_status.setObjectName("titleAccountPill")
+        status_layout.addWidget(self.title_verification_status)
+        self.title_bar.status_host.setLayout(
+            QHBoxLayout(self.title_bar.status_host)
+        )
+        self.title_bar.status_host.layout().setContentsMargins(0, 0, 0, 0)
+        self.title_bar.status_host.layout().setSpacing(0)
+        self.title_bar.status_host.layout().addWidget(title_status)
+
+        shell = QHBoxLayout()
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
         self.setCentralWidget(central)
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(224)
+        sidebar.setFixedWidth(232)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(12, 10, 12, 12)
-        sidebar_layout.setSpacing(4)
+        sidebar_layout.setContentsMargins(12, 0, 12, 12)
+        sidebar_layout.setSpacing(2)
+
+        brand_area = QFrame()
+        brand_area.setObjectName("brandArea")
+        brand_layout = QHBoxLayout(brand_area)
+        brand_layout.setContentsMargins(8, 12, 8, 12)
+        brand_layout.setSpacing(10)
+        brand_logo = QLabel("数")
+        brand_logo.setObjectName("brandLogo")
+        brand_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_logo.setFixedSize(34, 34)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(1)
         brand = QLabel("数据运营台")
         brand.setObjectName("brandLabel")
-        sidebar_layout.addWidget(brand)
+        brand_subtitle = QLabel("抖音采集工作台")
+        brand_subtitle.setObjectName("brandSubtitle")
+        brand_text.addWidget(brand)
+        brand_text.addWidget(brand_subtitle)
+        brand_layout.addWidget(brand_logo)
+        brand_layout.addLayout(brand_text)
+        brand_layout.addStretch(1)
+        sidebar_layout.addWidget(brand_area)
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage()
@@ -120,30 +191,24 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
 
         sidebar_layout.addStretch(1)
-        sidebar_footer = QFrame()
-        sidebar_footer.setObjectName("sidebarFooter")
-        footer_layout = QVBoxLayout(sidebar_footer)
-        footer_layout.setContentsMargins(12, 12, 12, 4)
-        footer_layout.setSpacing(5)
-        footer_title = QLabel("连接状态")
-        footer_title.setObjectName("sidebarFooterTitle")
-        self.sidebar_edge_status = QLabel("Microsoft Edge  已就绪")
-        self.sidebar_edge_status.setObjectName("sidebarEdgeStatus")
-        self.sidebar_account_status = QLabel("账号 0    有效 0")
-        self.sidebar_account_status.setObjectName("sidebarMetric")
-        self.sidebar_verification_status = QLabel("待验证 0")
-        self.sidebar_verification_status.setObjectName("sidebarMetricMuted")
-        footer_layout.addWidget(footer_title)
-        footer_layout.addWidget(self.sidebar_edge_status)
-        footer_layout.addSpacing(3)
-        footer_layout.addWidget(self.sidebar_account_status)
-        footer_layout.addWidget(self.sidebar_verification_status)
-        sidebar_layout.addWidget(sidebar_footer)
 
         shell.addWidget(sidebar)
         shell.addWidget(self.stack, 1)
+        root_v.addLayout(shell, 1)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.setContentsMargins(0, 0, 0, 0)
+        self._size_grip = QSizeGrip(central)
+        self._size_grip.setFixedSize(14, 14)
+        bottom_row.addStretch(1)
+        bottom_row.addWidget(self._size_grip)
+        root_v.addLayout(bottom_row)
+        self.statusBar().hide()
 
         self.overview_page.open_accounts.connect(lambda: self._select_page(1))
+        self.overview_page.open_video.connect(lambda: self._select_page(2))
+        self.overview_page.open_comments.connect(lambda: self._select_page(3))
+        self.overview_page.open_private_message.connect(lambda: self._select_page(4))
         self.accounts_page.login_requested.connect(self.start_login)
         self.accounts_page.validate_requested.connect(self.start_validation)
         self.accounts_page.validate_all_requested.connect(self.start_validate_all)
@@ -209,11 +274,10 @@ class MainWindow(QMainWindow):
         waiting = sum(
             1 for item in accounts if item.session_status == SessionStatus.NEEDS_HUMAN.value
         )
-        self.sidebar_edge_status.setText("Microsoft Edge  已就绪")
-        self.sidebar_account_status.setText(
-            "账号 {}    有效 {}".format(len(accounts), valid)
-        )
-        self.sidebar_verification_status.setText("待验证 {}".format(waiting))
+        self.title_edge_status.setText("Edge 已就绪")
+        self.title_account_status.setText("账号 {}".format(len(accounts)))
+        self.title_valid_status.setText("有效 {}".format(valid))
+        self.title_verification_status.setText("待验证 {}".format(waiting))
 
     def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
         total = self.database.count_video_tasks()
@@ -244,6 +308,7 @@ class MainWindow(QMainWindow):
             stats["duplicates"], added
         )
         self.private_message_page._set_status(summary + "选择模板后可直接启动。")
+        self.private_message_page.append_task_log(summary + "选择模板后可直接启动。")
         show_floating_toast(self.private_message_page, summary)
 
     def _video_record_saved(self, task_id: str) -> None:
@@ -285,12 +350,11 @@ class MainWindow(QMainWindow):
         selected = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
         if not selected:
             return
-        choice = QMessageBox.question(
+        choice = show_confirm_dialog(
             self, "确认删除视频ID", "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_text="删除", cancel_text="取消", danger=True,
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        if not choice:
             return
         removed = self.database.remove_comment_queue_items(selected)
         self.refresh_comment_page()
@@ -304,24 +368,22 @@ class MainWindow(QMainWindow):
             count = self.database.count_comments()
             if not count:
                 return
-            choice = QMessageBox.question(
+            choice = show_confirm_dialog(
                 self, "确认删除评论", "将永久删除全部 {} 条评论数据，是否继续？".format(count),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                confirm_text="删除", cancel_text="取消", danger=True,
             )
-            if choice != QMessageBox.StandardButton.Yes:
+            if not choice:
                 return
             deleted = self.database.delete_all_comments()
         else:
             selected = list(keys) if isinstance(keys, (list, tuple)) else []
             if not selected:
                 return
-            choice = QMessageBox.question(
+            choice = show_confirm_dialog(
                 self, "确认删除评论", "将永久删除选中的 {} 条评论数据，是否继续？".format(len(selected)),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                confirm_text="删除", cancel_text="取消", danger=True,
             )
-            if choice != QMessageBox.StandardButton.Yes:
+            if not choice:
                 return
             deleted = self.database.delete_comments(selected)
         self.comment_page.refresh_comments()
@@ -711,14 +773,15 @@ class MainWindow(QMainWindow):
             if aweme_ids is not None
             else "确定从累计视频结果中永久删除全部 {} 条视频吗？".format(count)
         )
-        choice = QMessageBox.question(
+        choice = show_confirm_dialog(
             self,
             "删除视频结果",
             prompt + "\n\n删除后将从结果库及其关键词关联中移除。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_text="删除",
+            cancel_text="取消",
+            danger=True,
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        if not choice:
             return
         deleted = self.database.delete_all_video_results(aweme_ids)
         self.refresh_video_results()
@@ -734,16 +797,17 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._show_warning("无法删除", "请先停止或等待当前采集完成。")
             return
-        choice = QMessageBox.question(
+        choice = show_confirm_dialog(
             self,
             "删除采集记录",
             "确定删除选中的 {} 条采集记录吗？\n\n视频基础数据仍保留用于全库去重。".format(
                 len(selected_ids)
             ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_text="删除",
+            cancel_text="取消",
+            danger=True,
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        if not choice:
             return
         deleted = self.database.delete_video_tasks(selected_ids)
         self.video_page.set_selected_task_ids([])
@@ -1304,22 +1368,23 @@ class MainWindow(QMainWindow):
             raise TypeError("Unexpected login result")
         return result
 
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.title_bar._sync_maximize_icon()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             if not self.worker.wait(5000):
-                QMessageBox.information(
-                    self,
-                    "正在停止",
-                    "Edge 操作仍在结束，请稍后再次关闭窗口。",
-                )
+                show_floating_toast(self, "Edge 操作仍在结束，请稍后再次关闭窗口。", "warning")
                 event.ignore()
                 return
         event.accept()
 
     def _show_information(self, title: str, message: str) -> None:
-        QMessageBox.information(self, title, message)
+        show_floating_toast(self, message, "info")
 
     def _show_warning(self, title: str, message: str) -> None:
-        QMessageBox.warning(self, title, message)
+        show_floating_toast(self, message, "warning")
 

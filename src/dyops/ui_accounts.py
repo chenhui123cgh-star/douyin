@@ -34,18 +34,21 @@ class AccountsPage(QWidget):
         root.setContentsMargins(24, 22, 24, 24)
         root.setSpacing(14)
 
-        heading_row = QHBoxLayout()
-        heading_box = QVBoxLayout()
         heading = QLabel("账号管理")
         heading.setObjectName("pageTitle")
         subtitle = QLabel("使用 Microsoft Edge 登录、校验会话并处理人工验证。")
         subtitle.setObjectName("pageSubtitle")
-        heading_box.addWidget(heading)
-        heading_box.addWidget(subtitle)
-        heading_row.addLayout(heading_box)
-        heading_row.addStretch(1)
-        root.addLayout(heading_row)
+        root.addWidget(heading)
+        root.addWidget(subtitle)
 
+        toolbar = QFrame()
+        toolbar.setObjectName("collectionControls")
+        toolbar_layout = QVBoxLayout(toolbar)
+        toolbar_layout.setContentsMargins(14, 12, 14, 12)
+        toolbar_layout.setSpacing(10)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(8)
         self.login_button = QPushButton("登录账号")
         self.login_button.setObjectName("primaryButton")
         self.login_button.clicked.connect(self._request_login)
@@ -66,18 +69,17 @@ class AccountsPage(QWidget):
         self.refresh_button.clicked.connect(self.refresh_requested)
 
         button_widths = (
-            (self.login_button, 92),
-            (self.validate_button, 88),
-            (self.validate_all_button, 88),
-            (self.verify_button, 112),
-            (self.delete_button, 88),
-            (self.stop_button, 112),
-            (self.refresh_button, 64),
+            (self.login_button, 96),
+            (self.validate_button, 92),
+            (self.validate_all_button, 92),
+            (self.verify_button, 116),
+            (self.delete_button, 92),
+            (self.stop_button, 116),
+            (self.refresh_button, 68),
         )
         for button, width in button_widths:
             button.setFixedSize(width, 34)
 
-        action_row = QHBoxLayout()
         for button in (
             self.login_button,
             self.validate_button,
@@ -89,20 +91,20 @@ class AccountsPage(QWidget):
             action_row.addWidget(button)
         action_row.addStretch(1)
         action_row.addWidget(self.refresh_button)
-        root.addLayout(action_row)
+        toolbar_layout.addLayout(action_row)
 
-        status_band = QFrame()
-        status_band.setObjectName("statusBand")
-        status_layout = QHBoxLayout(status_band)
-        status_layout.setContentsMargins(14, 10, 14, 10)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(10)
         self.operation_status = QLabel("空闲")
+        self.operation_status.setObjectName("mutedLabel")
         self.operation_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         edge_label = QLabel("Edge：{}".format(edge_path))
         edge_label.setObjectName("mutedLabel")
         edge_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        status_layout.addWidget(self.operation_status)
-        status_layout.addWidget(edge_label)
-        root.addWidget(status_band)
+        status_row.addWidget(self.operation_status)
+        status_row.addWidget(edge_label)
+        toolbar_layout.addLayout(status_row)
+        root.addWidget(toolbar)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -153,7 +155,7 @@ class AccountsPage(QWidget):
                 sec_uid_item.setToolTip(account.sec_uid)
             account_type_item = QTableWidgetItem(self._account_type_label(account.account_type))
             status_item = QTableWidgetItem(STATUS_LABELS.get(account.session_status, account.session_status))
-            status_item.setForeground(STATUS_COLORS.get(account.session_status, QColor("#6c7782")))
+            status_item.setForeground(STATUS_COLORS.get(account.session_status, QColor("#64748b")))
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             checked_item = QTableWidgetItem(self._format_time(account.last_checked_at))
             note_item = QTableWidgetItem(account.note)
@@ -252,5 +254,3 @@ class AccountsPage(QWidget):
         if len(value) <= 12:
             return value
         return "{}...{}".format(value[:6], value[-4:])
-
-

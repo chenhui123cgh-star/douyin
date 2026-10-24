@@ -224,6 +224,7 @@ class Database(PrivateMessageStoreMixin):
             self._ensure_video_columns(connection)
             self._ensure_comment_columns(connection)
             self._ensure_private_message_target_columns(connection)
+            self._ensure_private_message_template_columns(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
             connection.execute(

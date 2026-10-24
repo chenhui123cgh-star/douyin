@@ -1,14 +1,2 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.venv/
-build/
-dist/
-*.egg-info/
-data/*.db
-data/*.db-shm
-data/*.db-wal
-data/*.log
-data/*.png
-screenshots/
-
+﻿lines_*.txt
+.creative-design/

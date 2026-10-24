@@ -8,8 +8,7 @@ from typing import Dict
 from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionButton, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionButton, QTextBrowser, QVBoxLayout, QWidget
 
 from .models import (
     SessionStatus,
@@ -25,11 +24,11 @@ STATUS_LABELS: Dict[str, str] = {
 }
 
 STATUS_COLORS: Dict[str, QColor] = {
-    SessionStatus.UNKNOWN.value: QColor("#6c7782"),
-    SessionStatus.VALID.value: QColor("#237a4b"),
-    SessionStatus.EXPIRED.value: QColor("#b03b37"),
-    SessionStatus.NEEDS_HUMAN.value: QColor("#9a6500"),
-    SessionStatus.ERROR.value: QColor("#b03b37"),
+    SessionStatus.UNKNOWN.value: QColor("#64748b"),
+    SessionStatus.VALID.value: QColor("#16a34a"),
+    SessionStatus.EXPIRED.value: QColor("#dc2626"),
+    SessionStatus.NEEDS_HUMAN.value: QColor("#d97706"),
+    SessionStatus.ERROR.value: QColor("#dc2626"),
 }
 
 NAVIGATION_ICONS = {
@@ -68,18 +67,76 @@ def navigation_icon(svg_body: str) -> QIcon:
     return icon
 
 
-def show_floating_toast(parent: QWidget, message: str) -> None:
-    toast = QLabel(message, parent)
+def show_floating_toast(
+    parent: QWidget,
+    message: str,
+    toast_type: str = "info",
+    duration: int = 2600,
+) -> None:
+    """Frosted floating toast: translucent glass card, colored by type,
+    auto-dismisses by sliding upward while fading out. Non-blocking.
+    """
+    from PySide6.QtWidgets import QGraphicsDropShadowEffect
+    from PySide6.QtCore import QPropertyAnimation, QPoint
+
+    palette = {
+        "error": ("#ef4444", "#fecaca"),
+        "success": ("#10b981", "#a7f3d0"),
+        "warning": ("#f59e0b", "#fde68a"),
+        "info": ("#3b82f6", "#bfdbfe"),
+    }
+    color, border = palette.get(toast_type, palette["info"])
+
+    toast = QLabel("●  " + str(message), parent)
     toast.setObjectName("collectionToast")
     toast.setStyleSheet(
-        "QLabel#collectionToast { background: #26333b; color: #f5f8fa; "
-        "border: 1px solid #52616b; border-radius: 5px; padding: 9px 14px; }"
+        "QLabel#collectionToast {{"
+        " background: rgba(255, 255, 255, 190);"
+        " color: {color};"
+        " border: 1px solid {border};"
+        " border-radius: 12px;"
+        " padding: 9px 16px;"
+        " font-size: 13px;"
+        " font-weight: 500;"
+        "}}".format(color=color, border=border)
     )
     toast.adjustSize()
-    toast.move(max(12, (parent.width() - toast.width()) // 2), 14)
+    margin = 16
+    target_x = max(margin, (parent.width() - toast.width()) // 2)
+    target_y = max(12, parent.height() // 12)
+    toast.move(target_x, target_y)
     toast.raise_()
     toast.show()
-    QTimer.singleShot(2600, toast.deleteLater)
+
+    shadow = QGraphicsDropShadowEffect(toast)
+    shadow.setBlurRadius(24)
+    shadow.setOffset(0, 4)
+    shadow.setColor(QColor(15, 23, 42, 55))
+    toast.setGraphicsEffect(shadow)
+
+    fade_in = QPropertyAnimation(toast, b"windowOpacity")
+    fade_in.setDuration(150)
+    fade_in.setStartValue(0.0)
+    fade_in.setEndValue(1.0)
+    toast._fade_in_anim = fade_in
+    fade_in.start()
+
+    def _fade_out() -> None:
+        fade = QPropertyAnimation(toast, b"windowOpacity")
+        fade.setDuration(340)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.finished.connect(toast.deleteLater)
+        slide = QPropertyAnimation(toast, b"pos")
+        slide.setDuration(340)
+        slide.setStartValue(toast.pos())
+        slide.setEndValue(toast.pos() + QPoint(0, -22))
+        toast._fade_anim = fade
+        toast._slide_anim = slide
+        fade.start()
+        slide.start()
+
+    QTimer.singleShot(duration, _fade_out)
 
 
 class PlaceholderPage(QWidget):
@@ -192,18 +249,20 @@ class CollectionLogPanel(QFrame):
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         lowered = message.lower()
         if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
-            color, level = "#d84a4a", "异常"
-        elif any(word in message for word in ("验证", "等待")):
-            color, level = "#b47a00", "警告"
+            level, accent = "错误", "#f87171"
+        elif any(word in lowered for word in ("警告", "注意", "上限", "跳过", "验证", "等待")):
+            level, accent = "警告", "#fbbf24"
+        elif any(word in lowered for word in ("成功", "完成", "已收到", "新增", "就绪")):
+            level, accent = "成功", "#4ade80"
         else:
-            color = "#2f9e62" if self._count % 2 == 0 else "#b47a00"
-            level = "进度" if any(word in message for word in ("新增", "完成", "成功", "已收到")) else "信息"
+            level, accent = "信息", "#60a5fa"
+        message_color = accent if level in ("错误", "警告") else "#e2e8f0"
         formatted = escape(message)
         self.output.append(
-            '<span style="color:#718792">{}</span> '
-            '<span style="color:{}">{}</span> '
+            '<span style="color:#94a3b8">{}</span> '
+            '<span style="color:{};font-weight:600">[{}]</span> '
             '<span style="color:{}">{}</span>'.format(
-                timestamp, color, level, color, formatted
+                timestamp, accent, level, message_color, formatted
             )
         )
         self._count += 1
@@ -261,5 +320,201 @@ class CollectionLogPanel(QFrame):
                 self._drag_offset = None
                 return True
         return super().eventFilter(watched, event)
+
+
+class FramelessTitleBar(QFrame):
+    """Self-drawn title bar for frameless windows.
+
+    Provides window dragging, double-click maximize/restore, and the
+    minimize / maximize / close buttons at the top-right.
+    """
+
+    def __init__(self, window: QWidget, title: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self._window = window
+        self._drag_pos = None
+        self.setObjectName("titleBar")
+        self.setFixedHeight(38)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 0, 6, 0)
+        layout.setSpacing(2)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("titleBarTitle")
+        layout.addWidget(self.title_label)
+        layout.addStretch(1)
+        self.status_host = QWidget()
+        self.status_host.setObjectName("titleBarStatusHost")
+        layout.addWidget(self.status_host)
+        self.min_button = QPushButton("─")
+        self.max_button = QPushButton("□")
+        self.close_button = QPushButton("✕")
+        for button in (self.min_button, self.max_button, self.close_button):
+            button.setObjectName("titleBarButton")
+            button.setFixedSize(42, 30)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            layout.addWidget(button)
+        self.close_button.setProperty("role", "close")
+        self.close_button.style().unpolish(self.close_button)
+        self.close_button.style().polish(self.close_button)
+        self.min_button.clicked.connect(self._minimize_window)
+        self.max_button.clicked.connect(self._toggle_maximize)
+        self.close_button.clicked.connect(self._window.close)
+
+    def _minimize_window(self) -> None:
+        self._window.showMinimized()
+
+    def _toggle_maximize(self) -> None:
+        if self._window.isMaximized():
+            self._window.showNormal()
+            self.max_button.setText("□")
+        else:
+            self._window.showMaximized()
+            self.max_button.setText("❐")
+
+    def _sync_maximize_icon(self) -> None:
+        self.max_button.setText("❐" if self._window.isMaximized() else "□")
+
+    def mousePressEvent(self, event) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self._window.isMaximized()
+        ):
+            self._drag_pos = (
+                event.globalPosition().toPoint()
+                - self._window.frameGeometry().topLeft()
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if (
+            self._drag_pos is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+            and not self._window.isMaximized()
+        ):
+            self._window.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class ConfirmDialog(QDialog):
+    """Modern frameless confirmation dialog with a soft shadow.
+
+    Supports any number of buttons, each tagged with a role:
+    ``accept`` (primary), ``destructive`` (danger red) or ``cancel``.
+    """
+
+    def __init__(
+        self,
+        parent=None,
+        title: str = "",
+        message: str = "",
+        buttons=None,
+        danger: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        self._result_role = "cancel"
+        if not buttons:
+            buttons = [("确定", "accept"), ("取消", "cancel")]
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 18, 18, 18)
+        card = QFrame()
+        card.setObjectName("confirmCard")
+        outer.addWidget(card)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 18, 24, 18)
+        layout.setSpacing(8)
+
+        icon = QLabel("⚠️" if danger else "ℹ️")
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setStyleSheet("font-size: 26px; background: transparent;")
+        layout.addWidget(icon)
+
+        title_label = QLabel(title)
+        title_label.setObjectName("confirmTitle")
+        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_label.setWordWrap(True)
+        layout.addWidget(title_label)
+
+        if message:
+            message_label = QLabel(message)
+            message_label.setObjectName("confirmMessage")
+            message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            message_label.setWordWrap(True)
+            layout.addWidget(message_label)
+
+        role_objects = {
+            "accept": "confirmPrimaryButton",
+            "destructive": "confirmDangerButton",
+            "cancel": "confirmCancelButton",
+        }
+        button_row = QHBoxLayout()
+        button_row.setSpacing(10)
+        button_row.addStretch(1)
+        for label, role in buttons:
+            button = QPushButton(label)
+            button.setObjectName(role_objects.get(role, "confirmCancelButton"))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumWidth(92)
+            button.setFixedHeight(32)
+            button.clicked.connect(
+                lambda _checked=False, selected_role=role: self._finish(selected_role)
+            )
+            button_row.addWidget(button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
+
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(36)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(15, 23, 42, 70))
+        card.setGraphicsEffect(shadow)
+
+    def _finish(self, role: str) -> None:
+        self._result_role = role
+        self.accept()
+
+    def result_role(self) -> str:
+        return self._result_role or "cancel"
+
+
+def show_confirm_dialog(
+    parent,
+    title: str,
+    message: str,
+    confirm_text: str = "确定",
+    cancel_text: str = "取消",
+    danger: bool = False,
+) -> bool:
+    """Blocking confirm helper; returns True when the confirm button was used."""
+    dialog = ConfirmDialog(
+        parent,
+        title=title,
+        message=message,
+        buttons=[(confirm_text, "accept"), (cancel_text, "cancel")],
+        danger=danger,
+    )
+    dialog.exec()
+    return dialog.result_role() == "accept"
 
 

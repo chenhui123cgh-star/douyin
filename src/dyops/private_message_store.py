@@ -7,6 +7,7 @@ comments while private-message storage lives next to the identity rules in
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Dict, List, Optional, Sequence
 from uuid import uuid4
@@ -27,10 +28,69 @@ class PrivateMessageStoreMixin:
     def list_private_message_templates(self) -> List[Dict[str, str]]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT id, name, content, created_at, updated_at "
+                "SELECT id, name, content, created_at, updated_at, call_stats "
                 "FROM private_message_templates ORDER BY updated_at DESC, name"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def record_private_message_template_usage(
+        self, template_id: str, line_indexes: Sequence[int],
+    ) -> None:
+        """Increment today's per-line call counts for a template.
+
+        Counts are stored as JSON keyed by date; counts from previous days are
+        discarded on the next use, so the label always reflects *today's* calls.
+        """
+        line_indexes = [int(index) for index in line_indexes if int(index) >= 0]
+        if not line_indexes:
+            return
+        today = utc_now()[:10]
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT call_stats FROM private_message_templates WHERE id = ?",
+                (str(template_id),),
+            ).fetchone()
+            counts: Dict[str, int] = {}
+            if row and row["call_stats"]:
+                try:
+                    loaded = json.loads(row["call_stats"])
+                except (TypeError, ValueError):
+                    loaded = {}
+                if isinstance(loaded, dict) and loaded.get("date") == today:
+                    raw_counts = loaded.get("counts") or {}
+                    if isinstance(raw_counts, dict):
+                        counts = {
+                            str(key): int(value)
+                            for key, value in raw_counts.items()
+                            if str(value).isdigit()
+                        }
+            for index in line_indexes:
+                counts[str(index)] = int(counts.get(str(index), 0)) + 1
+            payload = json.dumps({"date": today, "counts": counts}, ensure_ascii=False)
+            connection.execute(
+                "UPDATE private_message_templates SET call_stats = ?, updated_at = ? "
+                "WHERE id = ?",
+                (payload, utc_now(), str(template_id)),
+            )
+            connection.commit()
+
+    @staticmethod
+    def _template_call_stats(row: Dict[str, object]) -> Dict[str, int]:
+        raw = row.get("call_stats") or ""
+        try:
+            loaded = json.loads(raw)
+        except (TypeError, ValueError):
+            loaded = {}
+        if not isinstance(loaded, dict):
+            return {}
+        counts = loaded.get("counts") or {}
+        if not isinstance(counts, dict):
+            return {}
+        return {
+            str(key): int(value)
+            for key, value in counts.items()
+            if str(value).isdigit()
+        }
 
     def save_private_message_template(self, name: str, content: str, template_id: str = "") -> str:
         clean_name = str(name or "").strip()
@@ -195,6 +255,21 @@ class PrivateMessageStoreMixin:
             if name not in existing:
                 connection.execute(
                     "ALTER TABLE private_message_targets ADD COLUMN {} {}".format(name, declaration)
+                )
+
+    @staticmethod
+    def _ensure_private_message_template_columns(connection: sqlite3.Connection) -> None:
+        existing = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(private_message_templates)").fetchall()
+        }
+        additions = {
+            "call_stats": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, declaration in additions.items():
+            if name not in existing:
+                connection.execute(
+                    "ALTER TABLE private_message_templates ADD COLUMN {} {}".format(name, declaration)
                 )
 
     def _consolidate_private_message_targets(self, connection: sqlite3.Connection) -> int:
