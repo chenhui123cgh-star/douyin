@@ -1,2 +1,6 @@
 ﻿lines_*.txt
 .creative-design/
+.venv/
+__pycache__/
+*.pyc
+data/
