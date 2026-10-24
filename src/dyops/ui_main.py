@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from datetime import datetime
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QVBoxLayout, QWidget
 
 from .browser import EdgeBrowserService
@@ -29,7 +30,6 @@ from .ui_common import (
     FramelessTitleBar,
     PlaceholderPage,
     navigation_icon,
-    show_confirm_dialog,
     show_floating_toast,
     NAVIGATION_ICONS,
 )
@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
 
-        self.setWindowTitle("数据运营台")
+        self.setWindowTitle("抖鲸私信助手")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1120, 700)
         self.resize(1360, 840)
@@ -73,7 +73,7 @@ class MainWindow(QMainWindow):
         root_v.setContentsMargins(0, 0, 0, 0)
         root_v.setSpacing(0)
 
-        self.title_bar = FramelessTitleBar(self, "数据运营台")
+        self.title_bar = FramelessTitleBar(self, "")
         root_v.addWidget(self.title_bar)
 
         title_status = QFrame()
@@ -102,12 +102,21 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(divider)
         self.title_account_status = QLabel("账号 0")
         self.title_account_status.setObjectName("titleAccountPill")
+        self.title_account_status.setMinimumWidth(64)
         status_layout.addWidget(self.title_account_status)
         self.title_valid_status = QLabel("有效 0")
         self.title_valid_status.setObjectName("titleAccountPill")
+        self.title_valid_status.setProperty("metricState", "ok")
+        self.title_valid_status.setMinimumWidth(64)
+        self.title_valid_status.style().unpolish(self.title_valid_status)
+        self.title_valid_status.style().polish(self.title_valid_status)
         status_layout.addWidget(self.title_valid_status)
         self.title_verification_status = QLabel("待验证 0")
         self.title_verification_status.setObjectName("titleAccountPill")
+        self.title_verification_status.setProperty("metricState", "waiting")
+        self.title_verification_status.setMinimumWidth(76)
+        self.title_verification_status.style().unpolish(self.title_verification_status)
+        self.title_verification_status.style().polish(self.title_verification_status)
         status_layout.addWidget(self.title_verification_status)
         self.title_bar.status_host.setLayout(
             QHBoxLayout(self.title_bar.status_host)
@@ -133,15 +142,24 @@ class MainWindow(QMainWindow):
         brand_layout = QHBoxLayout(brand_area)
         brand_layout.setContentsMargins(8, 12, 8, 12)
         brand_layout.setSpacing(10)
-        brand_logo = QLabel("数")
+        brand_logo = QLabel()
         brand_logo.setObjectName("brandLogo")
         brand_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         brand_logo.setFixedSize(34, 34)
+        _logo_path = Path(__file__).parent / "assets" / "whale_64.png"
+        if _logo_path.exists():
+            brand_logo.setPixmap(
+                QPixmap(str(_logo_path)).scaled(
+                    34, 34,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
         brand_text = QVBoxLayout()
         brand_text.setSpacing(1)
-        brand = QLabel("数据运营台")
+        brand = QLabel("抖鲸私信助手")
         brand.setObjectName("brandLabel")
-        brand_subtitle = QLabel("抖音采集工作台")
+        brand_subtitle = QLabel("抖音私信营销工作台")
         brand_subtitle.setObjectName("brandSubtitle")
         brand_text.addWidget(brand)
         brand_text.addWidget(brand_subtitle)
@@ -193,16 +211,21 @@ class MainWindow(QMainWindow):
         sidebar_layout.addStretch(1)
 
         shell.addWidget(sidebar)
-        shell.addWidget(self.stack, 1)
-        root_v.addLayout(shell, 1)
-
-        bottom_row = QHBoxLayout()
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+        right_col.addWidget(self.stack, 1)
+        bottom_bar = QFrame()
+        bottom_bar.setObjectName("bottomBar")
+        bottom_row = QHBoxLayout(bottom_bar)
         bottom_row.setContentsMargins(0, 0, 0, 0)
-        self._size_grip = QSizeGrip(central)
+        self._size_grip = QSizeGrip(bottom_bar)
         self._size_grip.setFixedSize(14, 14)
         bottom_row.addStretch(1)
         bottom_row.addWidget(self._size_grip)
-        root_v.addLayout(bottom_row)
+        right_col.addWidget(bottom_bar)
+        shell.addLayout(right_col, 1)
+        root_v.addLayout(shell, 1)
         self.statusBar().hide()
 
         self.overview_page.open_accounts.connect(lambda: self._select_page(1))
@@ -350,11 +373,12 @@ class MainWindow(QMainWindow):
         selected = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
         if not selected:
             return
-        choice = show_confirm_dialog(
+        choice = QMessageBox.question(
             self, "确认删除视频ID", "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
-            confirm_text="删除", cancel_text="取消", danger=True,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if not choice:
+        if choice != QMessageBox.StandardButton.Yes:
             return
         removed = self.database.remove_comment_queue_items(selected)
         self.refresh_comment_page()
@@ -368,22 +392,24 @@ class MainWindow(QMainWindow):
             count = self.database.count_comments()
             if not count:
                 return
-            choice = show_confirm_dialog(
+            choice = QMessageBox.question(
                 self, "确认删除评论", "将永久删除全部 {} 条评论数据，是否继续？".format(count),
-                confirm_text="删除", cancel_text="取消", danger=True,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
-            if not choice:
+            if choice != QMessageBox.StandardButton.Yes:
                 return
             deleted = self.database.delete_all_comments()
         else:
             selected = list(keys) if isinstance(keys, (list, tuple)) else []
             if not selected:
                 return
-            choice = show_confirm_dialog(
+            choice = QMessageBox.question(
                 self, "确认删除评论", "将永久删除选中的 {} 条评论数据，是否继续？".format(len(selected)),
-                confirm_text="删除", cancel_text="取消", danger=True,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
-            if not choice:
+            if choice != QMessageBox.StandardButton.Yes:
                 return
             deleted = self.database.delete_comments(selected)
         self.comment_page.refresh_comments()
@@ -773,15 +799,14 @@ class MainWindow(QMainWindow):
             if aweme_ids is not None
             else "确定从累计视频结果中永久删除全部 {} 条视频吗？".format(count)
         )
-        choice = show_confirm_dialog(
+        choice = QMessageBox.question(
             self,
             "删除视频结果",
             prompt + "\n\n删除后将从结果库及其关键词关联中移除。",
-            confirm_text="删除",
-            cancel_text="取消",
-            danger=True,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if not choice:
+        if choice != QMessageBox.StandardButton.Yes:
             return
         deleted = self.database.delete_all_video_results(aweme_ids)
         self.refresh_video_results()
@@ -797,17 +822,16 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._show_warning("无法删除", "请先停止或等待当前采集完成。")
             return
-        choice = show_confirm_dialog(
+        choice = QMessageBox.question(
             self,
             "删除采集记录",
             "确定删除选中的 {} 条采集记录吗？\n\n视频基础数据仍保留用于全库去重。".format(
                 len(selected_ids)
             ),
-            confirm_text="删除",
-            cancel_text="取消",
-            danger=True,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if not choice:
+        if choice != QMessageBox.StandardButton.Yes:
             return
         deleted = self.database.delete_video_tasks(selected_ids)
         self.video_page.set_selected_task_ids([])

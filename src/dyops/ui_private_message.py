@@ -65,26 +65,21 @@ class PrivateMessageContentPage(QWidget):
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
-        template_label = QLabel("模板编辑")
+        template_label = QLabel("模板")
         template_label.setObjectName("fieldLabel")
         template_row.addWidget(template_label)
         self.template_combo = QComboBox()
         self.template_combo.addItem("选择模板", "")
         self.template_combo.currentIndexChanged.connect(self._load_selected)
         template_row.addWidget(self.template_combo, 1)
-        self.new_button = QPushButton("新建模板")
-        template_row.addWidget(self.new_button)
-        layout.addLayout(template_row)
-
-        name_row = QHBoxLayout()
-        name_row.setSpacing(10)
-        name_label = QLabel("模板名称")
+        name_label = QLabel("名称")
         name_label.setObjectName("fieldLabel")
-        name_row.addWidget(name_label)
+        template_row.addWidget(name_label)
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("例如：首次联系")
-        name_row.addWidget(self.name_input, 1)
-        layout.addLayout(name_row)
+        self.name_input.setMaximumWidth(220)
+        template_row.addWidget(self.name_input)
+        layout.addLayout(template_row)
 
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("messageEditor")
@@ -102,16 +97,22 @@ class PrivateMessageContentPage(QWidget):
         emoji_label.setObjectName("fieldLabel")
         emoji_row.addWidget(emoji_label)
         self.emoji_combo = QComboBox()
-        self.emoji_combo.setFixedWidth(104)
-        for label, value in (("选择表情", ""), ("微笑", "🙂"), ("飞机", "✈️"), ("太阳", "☀️"), ("地球", "🌍"), ("庆祝", "🎉"), ("点赞", "👍"), ("爱心", "❤️")):
+        self.emoji_combo.setFixedWidth(180)
+        for label, value in (
+            ("选择表情", ""),
+            ("🙂 微笑 ×1", "🙂"),
+            ("🙂 微笑 ×2", "🙂 🙂"),
+            ("✈️ 飞机 ×1", "✈️"),
+            ("✈️ 飞机 ×2", "✈️ ✈️"),
+            ("☀️ 太阳 ×1", "☀️"),
+            ("🎉 庆祝 ×2", "🎉 🎉"),
+            ("🎉 庆祝 ×3", "🎉 🎉 🎉"),
+            ("👍 点赞 ×1", "👍"),
+            ("❤️ 爱心 ×1", "❤️"),
+            ("组合 🙂✈️", "🙂 ✈️"),
+        ):
             self.emoji_combo.addItem(label, value)
         emoji_row.addWidget(self.emoji_combo)
-        emoji_row.addWidget(QLabel("数量"))
-        self.emoji_count = QSpinBox()
-        self.emoji_count.setRange(1, 20)
-        self.emoji_count.setValue(1)
-        self.emoji_count.setFixedWidth(62)
-        emoji_row.addWidget(self.emoji_count)
         self.insert_button = QPushButton("插入到当前行")
         self.insert_button.setObjectName("secondaryButton")
         self.insert_button.clicked.connect(self.insert_emoji)
@@ -168,7 +169,7 @@ class PrivateMessageContentPage(QWidget):
         self.saved_template_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.saved_template_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         self.saved_template_table.setColumnWidth(0, 120)
-        self.saved_template_table.setColumnWidth(2, 112)
+        self.saved_template_table.setColumnWidth(2, 150)
         self.saved_template_table.setMinimumHeight(130)
         self.saved_template_table.setWordWrap(True)
         saved_layout.addWidget(self.saved_template_table)
@@ -179,7 +180,7 @@ class PrivateMessageContentPage(QWidget):
         wrap.addWidget(container, 2)
         wrap.addStretch(1)
         root.addLayout(wrap)
-        self.new_button.clicked.connect(self.new_template)
+
         self.save_button.clicked.connect(self.save_template)
         self.delete_button.clicked.connect(self.delete_template)
 
@@ -466,14 +467,15 @@ class PrivateMessageContentPage(QWidget):
         self.templates_changed.emit()
 
     def insert_emoji(self) -> None:
-        emoji = str(self.emoji_combo.currentData() or "")
-        if not emoji:
+        text = str(self.emoji_combo.currentData() or "")
+        if not text:
             self.status.setText("请先选择表情")
             show_floating_toast(self, "请先选择表情", "warning")
             return
         cursor = self.editor.textCursor()
-        cursor.insertText(" ".join([emoji] * self.emoji_count.value()))
+        cursor.insertText(text)
         self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
 
 
 def _is_private_target_sent(target: Dict[str, object]) -> bool:

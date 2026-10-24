@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 import re
 from html import escape
 from typing import Dict
@@ -336,7 +337,7 @@ class FramelessTitleBar(QFrame):
         self.setObjectName("titleBar")
         self.setFixedHeight(38)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 0, 6, 0)
+        layout.setContentsMargins(20, 0, 6, 0)
         layout.setSpacing(2)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("titleBarTitle")

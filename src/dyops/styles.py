@@ -32,12 +32,8 @@ QMainWindow, #workspace, #pageSurface {
 }
 
 #brandLogo {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #2563eb, stop:1 #0ea5e9);
-    color: #ffffff;
+    background: transparent;
     border-radius: 9px;
-    font-size: 14px;
-    font-weight: 700;
 }
 
 #brandLabel {
@@ -119,6 +115,15 @@ QPushButton#navButton:checked {
     border: none;
 }
 
+#titleBarStatusHost {
+    background: transparent;
+}
+
+#bottomBar {
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+}
+
 #sidebarDot {
     background: #334155;
     border-radius: 4px;
@@ -142,7 +147,7 @@ QPushButton#navButton:checked {
 
 #titleEdgeStatus {
     background: transparent;
-    color: #e2e8f0;
+    color: #4ade80;
     font-weight: 600;
     font-size: 12px;
 }
@@ -166,6 +171,10 @@ QPushButton#navButton:checked {
 
 #titleAccountPill[metricState="ok"] {
     color: #4ade80;
+}
+
+#titleAccountPill[metricState="waiting"] {
+    color: #fbbf24;
 }
 
 /* ============ Page header ============ */

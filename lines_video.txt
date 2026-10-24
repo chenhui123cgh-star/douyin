@@ -1,0 +1,561 @@
+VIDEO_TASK_STATUS_LABELS = {
+    "pending": "待启动",
+    "running": "采集中",
+    "paused": "已暂停",
+    "needs_human": "等待验证",
+    "success": "已完成",
+    "failed": "失败",
+    "canceled": "已停止",
+}
+
+
+
+class VideoCollectionPage(QWidget):
+    start_requested = Signal()
+    stop_requested = Signal()
+    refresh_requested = Signal()
+    task_selected = Signal(str)
+    verification_requested = Signal(str)
+    delete_requested = Signal(object)
+    select_all_requested = Signal()
+    result_delete_requested = Signal(object)
+    push_all_requested = Signal()
+    push_new_requested = Signal()
+    resume_requested = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._tasks: List[VideoTaskRecord] = []
+        self._busy = False
+        self._valid_account_count = 0
+        self.task_total = 0
+        self._selected_task_ids = set()
+        self._active_result_task_id: Optional[str] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 14, 20, 18)
+        root.setSpacing(10)
+
+        form_surface = QFrame()
+        form_surface.setObjectName("collectionControls")
+        form = QVBoxLayout(form_surface)
+        form.setContentsMargins(14, 12, 14, 12)
+        form.setSpacing(9)
+
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(12)
+        heading = QLabel("视频采集")
+        heading.setObjectName("pageTitle")
+        heading_row.addWidget(heading)
+        self.account_policy_label = QLabel("自动调度：暂无有效账号")
+        self.account_policy_label.setObjectName("accountPolicyHint")
+        heading_row.addStretch(1)
+        heading_row.addWidget(self.account_policy_label)
+        form.addLayout(heading_row)
+
+        keyword_row = QHBoxLayout()
+        keyword_row.setSpacing(10)
+        keyword_label = QLabel("关键词")
+        keyword_label.setMinimumWidth(52)
+        keyword_label.setObjectName("fieldLabel")
+        self.keyword_input = QPlainTextEdit()
+        self.keyword_input.setPlaceholderText("每行一个关键词，也可用逗号分隔")
+        self.keyword_input.setFixedHeight(54)
+        self.keyword_input.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.keyword_input.textChanged.connect(self._sync_action_state)
+        keyword_row.addWidget(keyword_label)
+        keyword_row.addWidget(self.keyword_input, 1)
+        form.addLayout(keyword_row)
+
+        controls_row = QHBoxLayout()
+        self.controls_row = controls_row
+        controls_row.setSpacing(7)
+        controls_row.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        sort_label = QLabel("排序")
+        sort_label.setObjectName("fieldLabel")
+        sort_label.setFixedWidth(32)
+        controls_row.addWidget(sort_label)
+        self.sort_combo = QComboBox()
+        self.sort_combo.addItem("综合", "general")
+        self.sort_combo.addItem("最多点赞", "likes")
+        self.sort_combo.addItem("最新发布", "latest")
+        self.sort_combo.setFixedWidth(112)
+        controls_row.addWidget(self.sort_combo)
+        publish_label = QLabel("发布时间")
+        publish_label.setObjectName("fieldLabel")
+        publish_label.setFixedWidth(56)
+        controls_row.addWidget(publish_label)
+        self.publish_combo = QComboBox()
+        self.publish_combo.addItem("不限", "all")
+        self.publish_combo.addItem("一天内", "day")
+        self.publish_combo.addItem("一周内", "week")
+        self.publish_combo.addItem("半年内", "half_year")
+        self.publish_combo.setFixedWidth(105)
+        controls_row.addWidget(self.publish_combo)
+        interval_label = QLabel("翻页间隔")
+        interval_label.setObjectName("fieldLabel")
+        interval_label.setFixedWidth(58)
+        interval_label.setToolTip("每次滚动加载下一批结果后的等待时间")
+        controls_row.addWidget(interval_label)
+        interval_surface = QWidget()
+        interval_surface.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        interval_row = QHBoxLayout(interval_surface)
+        interval_row.setContentsMargins(0, 0, 0, 0)
+        interval_row.setSpacing(6)
+        self.min_interval_input = QLineEdit()
+        self.min_interval_input.setFixedWidth(66)
+        self.min_interval_input.setPlaceholderText("最小秒")
+        self.min_interval_input.setToolTip("下一批结果加载后的随机等待时间下限")
+        self.max_interval_input = QLineEdit()
+        self.max_interval_input.setFixedWidth(66)
+        self.max_interval_input.setPlaceholderText("最大秒")
+        self.max_interval_input.setToolTip("下一批结果加载后的随机等待时间上限")
+        interval_row.addWidget(self.min_interval_input)
+        interval_row.addWidget(QLabel("至"))
+        interval_row.addWidget(self.max_interval_input)
+        controls_row.addWidget(interval_surface)
+        controls_row.addSpacing(12)
+        self.start_button = QPushButton("开始采集")
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.setFixedSize(92, 32)
+        self.stop_button = QPushButton("停止")
+        self.stop_button.setFixedSize(68, 32)
+        self.stop_button.setVisible(False)
+        self.verify_button = QPushButton("继续验证")
+        self.verify_button.setFixedSize(84, 32)
+        self.verify_button.setVisible(False)
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.setFixedSize(60, 32)
+        controls_row.addWidget(self.start_button)
+        controls_row.addWidget(self.stop_button)
+        controls_row.addWidget(self.verify_button)
+        controls_row.addWidget(self.refresh_button)
+        controls_row.addStretch(1)
+        self.operation_status = QLabel("")
+        self.operation_status.setObjectName("mutedLabel")
+        self.operation_status.setVisible(False)
+        form.addLayout(controls_row)
+        self.start_button.clicked.connect(self._request_start)
+        self.stop_button.clicked.connect(self.stop_requested)
+        self.verify_button.clicked.connect(self._request_verification)
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        root.addWidget(form_surface)
+
+        self.tabs = QTabWidget()
+        task_tab = QWidget()
+        task_layout = QVBoxLayout(task_tab)
+        task_layout.setContentsMargins(0, 4, 0, 0)
+        self.task_table = QTableWidget(0, 7)
+        self.task_table.setHorizontalHeaderLabels(
+            ["序号", "状态", "关键词", "账号", "新增", "去重", "创建时间"]
+        )
+        self._configure_table(self.task_table)
+        self.task_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.task_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.task_table.itemSelectionChanged.connect(self._task_selection_changed)
+        self.task_table.customContextMenuRequested.connect(self._show_task_context_menu)
+        task_header = self.task_table.horizontalHeader()
+        task_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        task_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((0, 48), (1, 72), (3, 130), (4, 64), (5, 64), (6, 142)):
+            self.task_table.setColumnWidth(column, width)
+        self.task_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.task_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.task_table.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.task_table.verticalHeader().setDefaultSectionSize(32)
+        task_layout.addWidget(self.task_table)
+        self.tabs.addTab(task_tab, "采集记录")
+
+        result_tab = QWidget()
+        result_layout = QVBoxLayout(result_tab)
+        result_layout.setContentsMargins(0, 8, 0, 0)
+        count_row = QHBoxLayout()
+        count_row.addStretch(1)
+        self.result_count_label = QLabel("共 0 条")
+        self.result_count_label.setObjectName("resultCountLabel")
+        self.result_count_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        count_row.addWidget(self.result_count_label)
+        self.result_table = QTableWidget(0, 15)
+        self.result_table.setObjectName("denseResultTable")
+        self.result_table.setHorizontalHeaderLabels(
+            [
+                "序号", "视频标题", "账号名", "抖音号", "点赞", "评论", "关键词",
+                "发布时间", "UID", "SecUID", "视频链接", "视频 ID", "IP属地",
+                "收藏", "分享",
+            ]
+        )
+        self._configure_table(self.result_table)
+        self.result_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.result_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.result_table.customContextMenuRequested.connect(
+            self._show_result_context_menu
+        )
+        self.result_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.result_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.result_table.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        result_header = self.result_table.horizontalHeader()
+        result_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for column, width in enumerate(
+            (48, 180, 100, 100, 64, 64, 78, 122, 105, 138, 170, 124,
+             78, 64, 64)
+        ):
+            self.result_table.setColumnWidth(column, width)
+        self.result_table.verticalHeader().setDefaultSectionSize(30)
+        result_layout.addWidget(self.result_table)
+        count_row.addStretch(1)
+        result_layout.addLayout(count_row)
+        self.tabs.addTab(result_tab, "视频结果")
+        root.addWidget(self.tabs, 1)
+        self.log_panel = CollectionLogPanel(self)
+        self._sync_action_state()
+
+    def begin_collection_logs(self, message: str = "采集任务已启动") -> None:
+        self.log_panel.clear()
+        self.log_panel.append(message)
+        self.log_panel.show()
+        self.log_panel.raise_()
+
+    def show_toast(self, message: str) -> None:
+        show_floating_toast(self, message)
+
+    def append_collection_log(self, message: str) -> None:
+        self.log_panel.append(message)
+        if not self.log_panel.isVisible():
+            self.log_panel.show()
+        self.log_panel.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        margin = 18
+        self.log_panel.move(
+            max(margin, self.width() - self.log_panel.width() - margin),
+            max(margin, self.height() - self.log_panel.height() - margin),
+        )
+
+    @staticmethod
+    def _configure_table(table: QTableWidget) -> None:
+        table.setAlternatingRowColors(True)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(32)
+
+    def set_accounts(self, accounts: List[AccountRecord]) -> None:
+        self._valid_account_count = sum(
+            1 for account in accounts if account.session_status == SessionStatus.VALID.value
+        )
+        if self._valid_account_count:
+            self.account_policy_label.setText(
+                "账号自动调度：{} 个有效账号 · 单账号 30 分钟内最多 10 次".format(
+                    self._valid_account_count
+                )
+            )
+        else:
+            self.account_policy_label.setText("账号自动调度：暂无有效账号")
+        self._sync_action_state()
+
+    def normalized_keywords(self) -> List[str]:
+        parts = re.split(r"[\r\n,，]+", self.keyword_input.toPlainText())
+        return list(dict.fromkeys(item.strip() for item in parts if item.strip()))
+
+    def collection_config(self) -> Tuple[List[str], Dict[str, object]]:
+        keywords = self.normalized_keywords()
+        if not keywords:
+            raise ValueError("请至少输入一个关键词")
+        min_text = self.min_interval_input.text().strip()
+        max_text = self.max_interval_input.text().strip()
+        if bool(min_text) != bool(max_text):
+            raise ValueError("最小和最大间隔必须同时填写")
+        try:
+            min_interval = float(min_text) if min_text else 0.0
+            max_interval = float(max_text) if max_text else 0.0
+        except ValueError:
+            raise ValueError("采集间隔必须是数字")
+        if min_interval < 0 or max_interval < min_interval:
+            raise ValueError("最大间隔不能小于最小间隔")
+        config: Dict[str, object] = {
+            "mode": "n3",
+            "sort": self.sort_combo.currentData(),
+            "publish_time": self.publish_combo.currentData(),
+            "min_interval": min_interval,
+            "max_interval": max_interval,
+            "headless": True,
+            "account_window_max": 10,
+            "account_window_minutes": 30,
+            "account_max_concurrent": 1,
+            "dedupe_scope": "database",
+        }
+        return keywords, config
+
+    def set_tasks(
+        self,
+        tasks: List[VideoTaskRecord],
+        total: Optional[int] = None,
+        selected_id: Optional[str] = None,
+    ) -> None:
+        selected_id = selected_id or self.selected_task_id()
+        self._tasks = tasks
+        self.task_total = len(tasks) if total is None else total
+        self.task_table.blockSignals(True)
+        self.task_table.setRowCount(len(tasks))
+        selected_row = -1
+        for row, task in enumerate(tasks):
+            status_item = QTableWidgetItem(VIDEO_TASK_STATUS_LABELS.get(task.status, task.status))
+            status_item.setData(Qt.ItemDataRole.UserRole, task.id)
+            if task.error_message:
+                status_item.setToolTip(task.error_message)
+            keyword_text = "、".join(task.keywords[:3])
+            if len(task.keywords) > 3:
+                keyword_text += " 等{}个".format(len(task.keywords))
+            values = (
+                QTableWidgetItem(str(row + 1)),
+                status_item,
+                QTableWidgetItem(keyword_text),
+                QTableWidgetItem(task.account_name or "账号已删除"),
+                QTableWidgetItem(str(task.collected_count)),
+                QTableWidgetItem(str(task.duplicate_count)),
+                QTableWidgetItem(self._format_time(task.created_at)),
+            )
+            for column, item in enumerate(values):
+                self.task_table.setItem(row, column, item)
+            if task.id == selected_id:
+                selected_row = row
+        for row, task in enumerate(tasks):
+            if task.id in self._selected_task_ids:
+                self._select_table_row(row)
+        if selected_row >= 0:
+            self._select_table_row(selected_row)
+        elif tasks and not self.task_table.selectionModel().selectedRows():
+            self._select_table_row(0)
+        self.task_table.blockSignals(False)
+        self._task_selection_changed()
+        self._sync_action_state()
+
+    def set_results(self, rows: List[Dict[str, object]]) -> None:
+        self.result_count_label.setText("累计 {} 条".format(len(rows)))
+        self.result_table.setRowCount(len(rows))
+        for row, item in enumerate(rows):
+            description = str(item.get("description") or "-")
+            aweme_id = str(item.get("aweme_id") or "")
+            douyin_id = str(item.get("unique_id") or item.get("short_id") or "-")
+            uid = str(item.get("uid") or "-")
+            sec_uid = str(item.get("sec_uid") or "-")
+            video_url = "https://www.douyin.com/video/{}".format(aweme_id)
+            values = (
+                QTableWidgetItem(str(row + 1)),
+                QTableWidgetItem(description),
+                QTableWidgetItem(str(item.get("nickname") or "-")),
+                QTableWidgetItem(douyin_id),
+                QTableWidgetItem(str(item.get("digg_count") or 0)),
+                QTableWidgetItem(str(item.get("comment_count") or 0)),
+                QTableWidgetItem(str(item.get("keyword") or "-")),
+                QTableWidgetItem(self._format_timestamp(item.get("create_time"))),
+                QTableWidgetItem(uid),
+                QTableWidgetItem(sec_uid),
+                QTableWidgetItem(video_url),
+                QTableWidgetItem(aweme_id),
+                QTableWidgetItem(str(item.get("ip_label") or "-")),
+                QTableWidgetItem(str(item.get("collect_count") or 0)),
+                QTableWidgetItem(str(item.get("share_count") or 0)),
+            )
+            values[1].setToolTip(description)
+            values[11].setData(Qt.ItemDataRole.UserRole, aweme_id)
+            for column in (8, 9, 10, 11):
+                values[column].setToolTip(values[column].text())
+            for column, cell in enumerate(values):
+                self.result_table.setItem(row, column, cell)
+
+    def set_active_result_task(self, task_id: Optional[str]) -> None:
+        self._active_result_task_id = task_id or None
+
+    def active_result_task_id(self) -> Optional[str]:
+        return self._active_result_task_id
+
+    def selected_task_id(self) -> Optional[str]:
+        row = self.task_table.currentRow()
+        item = self.task_table.item(row, 1) if row >= 0 else None
+        return str(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def selected_task_ids(self) -> List[str]:
+        return sorted(self._selected_task_ids)
+
+    def set_selected_task_ids(self, task_ids: List[str]) -> None:
+        self._selected_task_ids = {str(item) for item in task_ids if item}
+        self.task_table.blockSignals(True)
+        self.task_table.clearSelection()
+        for row in range(self.task_table.rowCount()):
+            item = self.task_table.item(row, 1)
+            if item and str(item.data(Qt.ItemDataRole.UserRole)) in self._selected_task_ids:
+                self._select_table_row(row)
+        self.task_table.blockSignals(False)
+        self._sync_action_state()
+
+    def set_busy(self, busy: bool, message: str = "") -> None:
+        self._busy = busy
+        self.stop_button.setVisible(busy)
+        status_text = message or ("正在采集..." if busy else "")
+        self.operation_status.setText(status_text)
+        self.operation_status.hide()
+        self._sync_action_state()
+
+    def set_operation_message(self, message: str) -> None:
+        self.operation_status.setText(message)
+        self.operation_status.hide()
+
+    def _request_start(self) -> None:
+        self.start_requested.emit()
+
+    def _select_table_row(self, row: int) -> None:
+        model_index = self.task_table.model().index(row, 0)
+        self.task_table.selectionModel().select(
+            model_index,
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        self.task_table.setCurrentCell(
+            row, 0, QItemSelectionModel.SelectionFlag.NoUpdate
+        )
+
+    def _task_selection_changed(self) -> None:
+        current_page_ids = {
+            str(self.task_table.item(row, 1).data(Qt.ItemDataRole.UserRole))
+            for row in range(self.task_table.rowCount())
+            if self.task_table.item(row, 1)
+        }
+        selected_page_ids = {
+            str(self.task_table.item(index.row(), 1).data(Qt.ItemDataRole.UserRole))
+            for index in self.task_table.selectionModel().selectedRows(1)
+            if self.task_table.item(index.row(), 1)
+        }
+        self._selected_task_ids.difference_update(current_page_ids)
+        self._selected_task_ids.update(selected_page_ids)
+        task_id = self.selected_task_id()
+        if task_id:
+            self._active_result_task_id = task_id
+            self.task_selected.emit(task_id)
+        self._sync_action_state()
+
+    def _request_delete_records(self) -> None:
+        task_ids = self.selected_task_ids()
+        if task_ids:
+            self.delete_requested.emit(task_ids)
+
+    def _show_task_context_menu(self, position) -> None:
+        if self._busy:
+            return
+        row = self.task_table.rowAt(position.y())
+        if row >= 0 and not self.task_table.item(row, 1).isSelected():
+            self.task_table.clearSelection()
+            self.task_table.selectRow(row)
+        menu = QMenu(self.task_table)
+        select_all_action = menu.addAction("全选全部记录")
+        continue_action = menu.addAction("继续采集未完成关键词")
+        delete_action = menu.addAction("删除选中记录")
+        clear_action = menu.addAction("取消选择")
+        select_all_action.setEnabled(self.task_total > 0)
+        delete_action.setEnabled(bool(self._selected_task_ids))
+        clear_action.setEnabled(bool(self._selected_task_ids))
+        task_id = self.selected_task_id()
+        selected_task = next((task for task in self._tasks if task.id == task_id), None)
+        continue_action.setEnabled(bool(selected_task and selected_task.status == "paused"))
+        chosen = menu.exec(self.task_table.viewport().mapToGlobal(position))
+        if chosen == select_all_action:
+            self.select_all_requested.emit()
+        elif chosen == continue_action and task_id:
+            self.resume_requested.emit(task_id)
+        elif chosen == delete_action:
+            self._request_delete_records()
+        elif chosen == clear_action:
+            self.set_selected_task_ids([])
+
+    def _show_result_context_menu(self, position) -> None:
+        if self._busy:
+            return
+        row = self.result_table.rowAt(position.y())
+        if row >= 0 and not self.result_table.item(row, 0).isSelected():
+            self.result_table.clearSelection()
+            self.result_table.selectRow(row)
+        selected_rows = self.result_table.selectionModel().selectedRows()
+        menu = QMenu(self.result_table)
+        select_all_action = menu.addAction("全选全部结果")
+        menu.addSeparator()
+        push_all_action = menu.addAction("推送全部到评论采集")
+        push_new_action = menu.addAction("推送新视频到评论采集")
+        menu.addSeparator()
+        delete_selected_action = menu.addAction("删除选中结果")
+        delete_all_action = menu.addAction("删除全部结果")
+        select_all_action.setEnabled(self.result_table.rowCount() > 0)
+        delete_selected_action.setEnabled(bool(selected_rows))
+        delete_all_action.setEnabled(self.result_table.rowCount() > 0)
+        chosen = menu.exec(self.result_table.viewport().mapToGlobal(position))
+        if chosen == select_all_action:
+            self.result_table.selectAll()
+        elif chosen == push_all_action:
+            self.push_all_requested.emit()
+        elif chosen == push_new_action:
+            self.push_new_requested.emit()
+        elif chosen == delete_selected_action:
+            aweme_ids = []
+            for index in self.result_table.selectionModel().selectedRows():
+                item = self.result_table.item(index.row(), 11)
+                if item:
+                    aweme_ids.append(str(item.data(Qt.ItemDataRole.UserRole) or ""))
+            self.result_delete_requested.emit(
+                {"aweme_ids": aweme_ids}
+            )
+        elif chosen == delete_all_action:
+            self.result_delete_requested.emit(
+                {"aweme_ids": None}
+            )
+
+    def _request_verification(self) -> None:
+        task_id = self.selected_task_id()
+        if task_id:
+            self.verification_requested.emit(task_id)
+
+    def _sync_action_state(self) -> None:
+        task_id = self.selected_task_id()
+        selected = next((item for item in self._tasks if item.id == task_id), None)
+        self.start_button.setEnabled(
+            bool(self.normalized_keywords())
+            and self._valid_account_count > 0
+            and not self._busy
+        )
+        self.refresh_button.setEnabled(not self._busy)
+
+    @staticmethod
+    def _format_time(value: str) -> str:
+        try:
+            return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return value
+
+    @staticmethod
+    def _compact_identifier(value: str) -> str:
+        if len(value) <= 12:
+            return value
+        return "{}...{}".format(value[:6], value[-4:])
+
+    @staticmethod
+    def _format_timestamp(value: object) -> str:
+        try:
+            timestamp = int(value or 0)
+            return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S") if timestamp else "-"
+        except (TypeError, ValueError, OSError):
+            return "-"
+

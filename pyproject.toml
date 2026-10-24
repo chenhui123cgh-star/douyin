@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dy-operations-console"
 version = "0.1.0"
-description = "Desktop account and Edge session management foundation"
+description = "抖鲸私信助手 - 抖音账号管理与私信营销工作台"
 requires-python = ">=3.8"
 dependencies = [
     "PySide6==6.6.3.1",

@@ -53,7 +53,7 @@ class UiSmokeTests(unittest.TestCase):
                 edge_path=str(edge_path),
             )
             self.assertEqual(window.stack.count(), 9)
-            self.assertEqual(window.windowTitle(), "数据运营台")
+            self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
             self.assertEqual(window.stack.widget(4), window.private_message_page)

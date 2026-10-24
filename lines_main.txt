@@ -1,0 +1,1286 @@
+class MainWindow(QMainWindow):
+    video_record_saved = Signal(str)
+    comment_batch_saved = Signal(str)
+
+    def __init__(
+        self,
+        database: Database,
+        credentials: CredentialStore,
+        browser_service: EdgeBrowserService,
+        edge_path: str,
+    ) -> None:
+        super().__init__()
+        self.database = database
+        self.credentials = credentials
+        self.browser_service = browser_service
+        self.worker: Optional[BrowserTaskThread] = None
+        self._success_handler: Optional[Callable[[object], None]] = None
+        self._active_surface: Optional[QWidget] = None
+        self._pending_video_restart: Optional[str] = None
+        self._pending_video_verification: Optional[str] = None
+        self._pending_comment_verification: Optional[str] = None
+
+        self.setWindowTitle("数据运营台")
+        self.setMinimumSize(980, 640)
+        self.resize(1180, 760)
+
+        central = QWidget()
+        central.setObjectName("workspace")
+        shell = QHBoxLayout(central)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        self.setCentralWidget(central)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(224)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(12, 10, 12, 12)
+        sidebar_layout.setSpacing(4)
+        brand = QLabel("数据运营台")
+        brand.setObjectName("brandLabel")
+        sidebar_layout.addWidget(brand)
+
+        self.stack = QStackedWidget()
+        self.overview_page = OverviewPage()
+        self.accounts_page = AccountsPage(edge_path=edge_path)
+        self.video_page = VideoCollectionPage()
+        self.comment_page = CommentCollectionPage()
+        self.comment_page.set_database(database)
+        self.private_message_page = PrivateMessagePage()
+        self.private_message_page.set_database(database)
+        self.private_message_content_page = PrivateMessageContentPage()
+        self.private_message_content_page.set_database(database)
+        pages: List[Tuple[str, QWidget]] = [
+            ("概览", self.overview_page),
+            ("账号管理", self.accounts_page),
+            ("视频采集", self.video_page),
+            ("评论采集", self.comment_page),
+            ("私信任务", self.private_message_page),
+            ("私信内容", self.private_message_content_page),
+            ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
+            ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
+            ("系统设置", PlaceholderPage("系统设置", "代理池集中配置和账号自动分配待实现；自动租用需要代理供应商 API。")),
+        ]
+
+        self.nav_buttons: List[QPushButton] = []
+        for index, (label, page) in enumerate(pages):
+            if index in (0, 2, 6):
+                section_text = {0: "工作台", 2: "采集流程", 6: "系统"}[index]
+                section = QLabel(section_text)
+                section.setObjectName("navSection")
+                sidebar_layout.addWidget(section)
+            button = QPushButton(label)
+            button.setObjectName("navButton")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setIcon(navigation_icon(NAVIGATION_ICONS[label]))
+            button.setIconSize(QSize(20, 20))
+            button.clicked.connect(lambda checked=False, i=index: self._select_page(i))
+            sidebar_layout.addWidget(button)
+            self.nav_buttons.append(button)
+            self.stack.addWidget(page)
+
+        sidebar_layout.addStretch(1)
+        sidebar_footer = QFrame()
+        sidebar_footer.setObjectName("sidebarFooter")
+        footer_layout = QVBoxLayout(sidebar_footer)
+        footer_layout.setContentsMargins(12, 12, 12, 4)
+        footer_layout.setSpacing(5)
+        footer_title = QLabel("连接状态")
+        footer_title.setObjectName("sidebarFooterTitle")
+        self.sidebar_edge_status = QLabel("Microsoft Edge  已就绪")
+        self.sidebar_edge_status.setObjectName("sidebarEdgeStatus")
+        self.sidebar_account_status = QLabel("账号 0    有效 0")
+        self.sidebar_account_status.setObjectName("sidebarMetric")
+        self.sidebar_verification_status = QLabel("待验证 0")
+        self.sidebar_verification_status.setObjectName("sidebarMetricMuted")
+        footer_layout.addWidget(footer_title)
+        footer_layout.addWidget(self.sidebar_edge_status)
+        footer_layout.addSpacing(3)
+        footer_layout.addWidget(self.sidebar_account_status)
+        footer_layout.addWidget(self.sidebar_verification_status)
+        sidebar_layout.addWidget(sidebar_footer)
+
+        shell.addWidget(sidebar)
+        shell.addWidget(self.stack, 1)
+
+        self.overview_page.open_accounts.connect(lambda: self._select_page(1))
+        self.accounts_page.login_requested.connect(self.start_login)
+        self.accounts_page.validate_requested.connect(self.start_validation)
+        self.accounts_page.validate_all_requested.connect(self.start_validate_all)
+        self.accounts_page.verification_requested.connect(self.start_verification)
+        self.accounts_page.note_requested.connect(self.edit_account_note)
+        self.accounts_page.delete_requested.connect(self.delete_account)
+        self.accounts_page.refresh_requested.connect(self.refresh_accounts)
+        self.accounts_page.stop_requested.connect(self.stop_current_task)
+        self.video_page.start_requested.connect(self.quick_start_video_collection)
+        self.video_page.stop_requested.connect(self.stop_current_task)
+        self.video_page.refresh_requested.connect(self.refresh_video_page)
+        self.video_page.task_selected.connect(self.refresh_video_results)
+        self.video_page.verification_requested.connect(self.start_video_verification)
+        self.video_page.delete_requested.connect(self.delete_video_records)
+        self.video_page.select_all_requested.connect(self.select_all_video_records)
+        self.video_page.result_delete_requested.connect(self.delete_video_results)
+        self.video_page.resume_requested.connect(self.resume_video_task)
+        self.video_page.tabs.currentChanged.connect(self._video_tab_changed)
+        self.video_record_saved.connect(self._video_record_saved)
+        self.comment_batch_saved.connect(self._comment_batch_saved)
+        self.comment_page.start_requested.connect(self.start_comment_collection)
+        self.comment_page.phone_start_requested.connect(self.start_phone_collection)
+        self.comment_page.stop_requested.connect(self.stop_current_task)
+        self.comment_page.refresh_requested.connect(self.refresh_comment_page)
+        self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
+        self.comment_page.comments_delete_requested.connect(self.delete_comments)
+        self.comment_page.private_message_requested.connect(self.push_comments_to_private_message)
+        self.private_message_content_page.templates_changed.connect(
+            self.private_message_page.refresh_templates
+        )
+        self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
+        self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
+
+        self.statusBar().showMessage("就绪")
+        self._select_page(0)
+        self.refresh_accounts()
+        self.refresh_video_page()
+        self.refresh_comment_page()
+
+    def _select_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        self.nav_buttons[index].setChecked(True)
+        if self.stack.widget(index) is self.video_page:
+            task_id = self.video_page.active_result_task_id()
+            if task_id:
+                self.refresh_video_results(task_id)
+        elif self.stack.widget(index) is self.comment_page:
+            self.refresh_comment_page()
+        elif self.stack.widget(index) is self.private_message_page:
+            self.private_message_page.load_targets()
+
+    def _video_tab_changed(self, index: int) -> None:
+        if index != 1:
+            return
+        self.refresh_video_results()
+
+    def refresh_accounts(self) -> None:
+        accounts = self.database.list_accounts()
+        self.accounts_page.set_accounts(accounts)
+        self.video_page.set_accounts(accounts)
+        self.overview_page.update_counts(accounts)
+        valid = sum(1 for item in accounts if item.session_status == SessionStatus.VALID.value)
+        waiting = sum(
+            1 for item in accounts if item.session_status == SessionStatus.NEEDS_HUMAN.value
+        )
+        self.sidebar_edge_status.setText("Microsoft Edge  已就绪")
+        self.sidebar_account_status.setText(
+            "账号 {}    有效 {}".format(len(accounts), valid)
+        )
+        self.sidebar_verification_status.setText("待验证 {}".format(waiting))
+
+    def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
+        total = self.database.count_video_tasks()
+        tasks = self.database.list_video_tasks()
+        target_id = selected_id or self.video_page.active_result_task_id()
+        if target_id and not any(task.id == target_id for task in tasks):
+            target_id = None
+        self.video_page.set_tasks(tasks, total=total, selected_id=target_id)
+        self.refresh_video_results()
+
+    def refresh_video_results(self, task_id: Optional[str] = None) -> None:
+        rows = self.database.list_video_results()
+        self.video_page.set_results(rows)
+
+    def refresh_comment_page(self) -> None:
+        self.comment_page.set_queue(self.database.list_comment_queue())
+        self.comment_page.refresh_comments()
+
+    def push_comments_to_private_message(self, rows: object) -> None:
+        if not isinstance(rows, list):
+            return
+        added = self.private_message_page.push_comments(rows)
+        stats = self.private_message_page._last_push_stats
+        summary = "推送完成：重复 {} 条已跳过，成功推送 {} 条。".format(
+            stats["duplicates"], added
+        )
+        self.private_message_page._set_status(summary + "选择模板后可直接启动。")
+        self._select_page(self.nav_buttons.index(next(
+            button for button in self.nav_buttons if button.text() == "私信任务"
+        )))
+        show_floating_toast(self.private_message_page, summary)
+
+    def _video_record_saved(self, task_id: str) -> None:
+        self.refresh_video_results()
+        self.refresh_comment_page()
+
+    def _comment_batch_saved(self, aweme_id: str) -> None:
+        self.comment_page.set_queue(self.database.list_comment_queue())
+        self.comment_page.refresh_comments()
+
+    def push_all_videos_to_comments(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        added, existing = self.database.enqueue_all_comment_videos()
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText(
+            "已推送 {} 条视频；{} 条已在队列中。".format(added, existing)
+        )
+        self.video_page.show_toast(
+            "已推送 {} 条视频，{} 条已在队列中".format(added, existing)
+        )
+
+    def push_new_videos_to_comments(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        added, _existing = self.database.enqueue_new_comment_videos()
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText(
+            "已按最近采集顺序推送 {} 条尚未入队的视频。".format(added)
+        )
+        self.video_page.show_toast("已推送 {} 条新视频到评论采集".format(added))
+
+    def remove_comment_queue(self, aweme_ids: object) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        selected = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
+        if not selected:
+            return
+        choice = QMessageBox.question(
+            self, "确认删除视频ID", "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        removed = self.database.remove_comment_queue_items(selected)
+        self.refresh_comment_page()
+        self.comment_page.operation_status.setText("已从队列移除 {} 条视频。".format(removed))
+
+    def delete_comments(self, keys: object) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        if keys == "all":
+            count = self.database.count_comments()
+            if not count:
+                return
+            choice = QMessageBox.question(
+                self, "确认删除评论", "将永久删除全部 {} 条评论数据，是否继续？".format(count),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+            deleted = self.database.delete_all_comments()
+        else:
+            selected = list(keys) if isinstance(keys, (list, tuple)) else []
+            if not selected:
+                return
+            choice = QMessageBox.question(
+                self, "确认删除评论", "将永久删除选中的 {} 条评论数据，是否继续？".format(len(selected)),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+            deleted = self.database.delete_comments(selected)
+        self.comment_page.refresh_comments()
+        self.comment_page.operation_status.setText("已删除 {} 条评论数据。".format(deleted))
+
+    def start_comment_collection(self, max_count: int) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        account = next(
+            (item for item in self.database.list_accounts()
+             if item.session_status == SessionStatus.VALID.value),
+            None,
+        )
+        if not account:
+            self._show_warning("没有有效账号", "请先在账号管理中登录并校验会话。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+
+        video_ids = self.database.list_pending_comment_video_ids()
+        if not video_ids:
+            self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
+            return
+        include_replies = self.comment_page.replies_option.isChecked()
+        collection_mode = str(
+            self.comment_page.collection_mode.currentData() or "fast"
+        )
+        full_mode = collection_mode == "full"
+        def task(stop, progress):
+            total_inserted = total_duplicates = 0
+            failed_videos = 0
+            last_state = None
+            final_status = "success"
+            messages = []
+            progress(
+                "采集方式：{}。".format(
+                    "全量模式（较慢，包含用户资料和手机号接口链路）"
+                    if full_mode else "快速模式（一般）"
+                )
+            )
+            for index, aweme_id in enumerate(video_ids, start=1):
+                if stop.is_set():
+                    final_status = "canceled"
+                    break
+                self.database.update_comment_queue_status(aweme_id, "collecting")
+                self.comment_batch_saved.emit(aweme_id)
+                progress("正在处理第 {}/{} 个视频：{}".format(index, len(video_ids), aweme_id))
+
+                def save_incrementally(batch):
+                    counts = self.database.save_comment_batch(batch)
+                    if counts[0]:
+                        self.comment_batch_saved.emit(aweme_id)
+                    signatures = sum(bool(item.profile_signature) for item in batch)
+                    progress(
+                        "视频 {}：评论批次新增 {}，重复 {}；含简介 {}。".format(
+                            aweme_id, counts[0], counts[1], signatures
+                        )
+                    )
+                    return counts
+
+                def save_profile_detail(
+                    sec_uid, nickname, profile_signature, phone_contact,
+                    wechat_contact, unique_id,
+                ):
+                    # Douyin's comment response contains the commenter and
+                    # IDs, but the public signature is returned by the
+                    # profile endpoint.  Dija reads that endpoint in the
+                    # same collection pass.  Persist and refresh each batch
+                    # as soon as it arrives so the 简介 column fills while
+                    # collection is still running.
+                    updated = self.database.enrich_comments_by_sec_uid(
+                        sec_uid,
+                        nickname,
+                        profile_signature,
+                        phone_contact,
+                        wechat_contact,
+                        unique_id,
+                    )
+                    if updated:
+                        self.comment_batch_saved.emit(aweme_id)
+                    return updated
+
+                try:
+                    result = self.browser_service.collect_video_comments(
+                        storage_state=last_state or storage_state,
+                        aweme_id=aweme_id,
+                        max_count=max_count,
+                        stop_event=stop,
+                        progress=progress,
+                        on_batch=save_incrementally,
+                        # The comment response supplies IDs and basic fields;
+                        # the public signature is returned by the profile
+                        # endpoint.  Read it in the same batched collection
+                        # pass, as the reference application does.
+                        on_user_detail=save_profile_detail,
+                        get_cached_user_detail=self.database.get_cached_comment_profile,
+                        fetch_user_detail=True,
+                        extract_phone=False,
+                        extract_wechat=False,
+                        include_replies=include_replies,
+                    )
+                except Exception as error:
+                    result = CommentCollectionResult(
+                        "failed", str(error).splitlines()[0][:400]
+                    )
+                last_state = result.storage_state or last_state
+
+                if full_mode and result.status == "success":
+                    # The full 8.0 flow resolves phones after the comment
+                    # pages have produced SecUIDs.  Reuse the same reference,
+                    # desktop and public-page fallbacks as the standalone
+                    # phone collector, while updating this video's rows.
+                    comment_rows = self.database.list_comments(aweme_id)
+                    sec_uids = list(dict.fromkeys(
+                        str(row.get("sec_uid") or "").strip()
+                        for row in comment_rows
+                        if str(row.get("sec_uid") or "").strip()
+                        and not str(row.get("phone_contact") or "").strip()
+                        and str(row.get("phone_status") or "pending") in {"pending", "failed"}
+                    ))
+                    if sec_uids:
+                        progress(
+                            "全量模式：按正式版 8.0 接口链路读取 {} 个评论用户手机号...".format(
+                                len(sec_uids)
+                            )
+                        )
+
+                        remaining_uids = []
+                        local_matched = 0
+                        for sec_uid in sec_uids:
+                            local_phone = self.database.find_local_phone_for_sec_uid(sec_uid)
+                            if local_phone:
+                                updated = self.database.enrich_comments_by_sec_uid(
+                                    sec_uid, phone_contact=local_phone
+                                )
+                                self.database.mark_phone_attempt(sec_uid, "matched")
+                                local_matched += 1
+                                if updated:
+                                    self.comment_batch_saved.emit("")
+                            else:
+                                remaining_uids.append(sec_uid)
+                        if local_matched:
+                            progress(
+                                "全量模式：从已有昵称、评论和简介中命中 {} 个手机号。".format(
+                                    local_matched
+                                )
+                            )
+
+                        def save_full_phone(sec_uid, phone):
+                            updated = self.database.enrich_comments_by_sec_uid(
+                                sec_uid, phone_contact=phone
+                            )
+                            if updated:
+                                self.comment_batch_saved.emit("")
+                            return updated
+
+                        try:
+                            phone_result = self.browser_service.collect_user_phones(
+                                storage_state=last_state or storage_state,
+                                sec_uids=remaining_uids,
+                                stop_event=stop,
+                                progress=progress,
+                                on_phone=save_full_phone,
+                                on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
+                                    sec_uid, status, error
+                                ),
+                            )
+                            last_state = phone_result.storage_state or last_state
+                            progress(
+                                "全量模式手机号处理完成：本地命中 {} 个，接口识别 {} 个，更新 {} 条。".format(
+                                    local_matched,
+                                    phone_result.matched_count,
+                                    phone_result.updated_count,
+                                )
+                            )
+                            if phone_result.status == "canceled":
+                                result = CommentCollectionResult(
+                                    "canceled", phone_result.message,
+                                    result.collected_count,
+                                    result.duplicate_count,
+                                    last_state,
+                                )
+                        except Exception as error:
+                            progress(
+                                "全量模式手机号读取失败，评论数据已保留：{}".format(
+                                    str(error).splitlines()[0][:300]
+                                )
+                            )
+                total_inserted += result.collected_count
+                total_duplicates += result.duplicate_count
+                status = {
+                    "success": "completed", "needs_human": "paused",
+                    "canceled": "paused", "failed": "failed",
+                }.get(result.status, "failed")
+                self.database.update_comment_queue_status(
+                    aweme_id, status, result.message if status == "failed" else ""
+                )
+                messages.append("{}：{}".format(aweme_id, result.message))
+                progress("视频 {}：{}".format(aweme_id, result.message))
+                if result.status == "failed":
+                    failed_videos += 1
+                    progress("当前视频失败，继续处理队列中的下一个视频。")
+                    continue
+                if result.status != "success":
+                    final_status = result.status
+                    break
+            if failed_videos:
+                final_status = "failed"
+            return CommentCollectionResult(
+                final_status,
+                "队列处理结束：新增 {} 条，重复 {} 条，失败视频 {} 个。{}".format(
+                    total_inserted, total_duplicates, failed_videos,
+                    " ".join(messages[-3:])
+                ),
+                total_inserted,
+                total_duplicates,
+                last_state,
+            )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, CommentCollectionResult):
+                raise TypeError("Unexpected comment collection result")
+            if value.storage_state:
+                status = (
+                    SessionStatus.NEEDS_HUMAN
+                    if value.status == "needs_human"
+                    else SessionStatus.VALID
+                )
+                self.database.update_session(
+                    account.id,
+                    self.credentials.encrypt_json(value.storage_state),
+                    status,
+                )
+            if value.status == "needs_human":
+                self.database.open_verification_incident(account.id, value.message)
+                self._pending_comment_verification = account.id
+            elif value.status == "success":
+                self.database.resolve_verification_incidents(account.id)
+            self.refresh_accounts()
+            self.refresh_comment_page()
+            self.comment_page.operation_status.setText(value.message)
+            self.comment_page.append_collection_log(value.message)
+            self.statusBar().showMessage(value.message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "正在读取所选视频的公开评论...",
+            surface=self.comment_page,
+        )
+
+    def start_phone_collection(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        account = next(
+            (item for item in self.database.list_accounts()
+             if item.session_status == SessionStatus.VALID.value),
+            None,
+        )
+        if not account:
+            self._show_warning("没有有效账号", "请先在账号管理中登录并校验会话。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+
+        sec_uids = self.database.list_comment_sec_uids_missing_phone()
+        if not sec_uids:
+            self.comment_page.operation_status.setText("没有待采集手机号的用户 ID。")
+            self.comment_page.operation_status.show()
+            return
+
+        def task(stop, progress):
+            remaining = []
+            local_matched = 0
+            # First inspect data already stored with the comment. This is the
+            # same source order used by the reference flow and avoids a
+            # profile request when the number is already visible in the
+            # comment, nickname, or public signature.
+            for sec_uid in sec_uids:
+                if stop.is_set():
+                    return PhoneCollectionResult(
+                        "canceled", "手机号采集已停止，已写入的数据不会丢失。",
+                        local_matched, local_matched, local_matched,
+                    )
+                local_phone = self.database.find_local_phone_for_sec_uid(sec_uid)
+                if local_phone:
+                    updated_count = self.database.enrich_comments_by_sec_uid(
+                        sec_uid, phone_contact=local_phone
+                    )
+                    self.database.mark_phone_attempt(sec_uid, "matched")
+                    local_matched += 1
+                    self.comment_batch_saved.emit("")
+                    progress("用户 {}：从已采集评论文本识别到手机号，更新 {} 条。".format(
+                        sec_uid, updated_count
+                    ))
+                else:
+                    remaining.append(sec_uid)
+            progress("手机号补采：共 {} 个用户，已从本地命中 {} 个，需读取资料 {} 个。".format(
+                len(sec_uids), local_matched, len(remaining)
+            ))
+
+            def update_phone(sec_uid: str, phone: str) -> int:
+                updated = self.database.enrich_comments_by_sec_uid(
+                    sec_uid, phone_contact=phone
+                )
+                if updated:
+                    self.comment_batch_saved.emit("")
+                return updated
+
+            try:
+                remote_result = self.browser_service.collect_user_phones(
+                    storage_state=storage_state,
+                    sec_uids=remaining,
+                    stop_event=stop,
+                    progress=progress,
+                    on_phone=update_phone,
+                    on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
+                        sec_uid, status, error
+                    ),
+                )
+                return PhoneCollectionResult(
+                    remote_result.status,
+                    "手机号采集完成：本地命中 {} 个，资料读取处理 {} 个，识别手机号 {} 个，更新 {} 条。".format(
+                        local_matched, remote_result.processed_count,
+                        local_matched + remote_result.matched_count,
+                        local_matched + remote_result.updated_count,
+                    ),
+                    local_matched + remote_result.processed_count,
+                    local_matched + remote_result.matched_count,
+                    local_matched + remote_result.updated_count,
+                    remote_result.storage_state,
+                )
+            except Exception as error:
+                return PhoneCollectionResult(
+                    "failed", str(error).splitlines()[0][:400]
+                )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, PhoneCollectionResult):
+                raise TypeError("Unexpected phone collection result")
+            if value.storage_state:
+                status = (
+                    SessionStatus.NEEDS_HUMAN
+                    if value.status == "needs_human"
+                    else SessionStatus.VALID
+                )
+                self.database.update_session(
+                    account.id,
+                    self.credentials.encrypt_json(value.storage_state),
+                    status,
+                )
+            self.refresh_accounts()
+            self.refresh_comment_page()
+            self.comment_page.operation_status.setText(value.message)
+            self.comment_page.append_collection_log(value.message)
+            self.statusBar().showMessage(value.message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "正在按已有用户 ID 采集手机号...",
+            surface=self.comment_page,
+        )
+
+    def delete_video_results(self, request: object) -> None:
+        if not isinstance(request, dict):
+            return
+        aweme_ids = request.get("aweme_ids")
+        if aweme_ids is not None and not isinstance(aweme_ids, list):
+            return
+        if isinstance(aweme_ids, list) and not aweme_ids:
+            return
+        if self.worker and self.worker.isRunning():
+            self._show_warning("无法删除", "请先停止或等待当前采集完成。")
+            return
+        count = len(aweme_ids) if aweme_ids is not None else self.video_page.result_table.rowCount()
+        prompt = (
+            "确定从累计视频结果中永久删除选中的 {} 条视频吗？".format(count)
+            if aweme_ids is not None
+            else "确定从累计视频结果中永久删除全部 {} 条视频吗？".format(count)
+        )
+        choice = QMessageBox.question(
+            self,
+            "删除视频结果",
+            prompt + "\n\n删除后将从结果库及其关键词关联中移除。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        deleted = self.database.delete_all_video_results(aweme_ids)
+        self.refresh_video_results()
+        self.refresh_video_page()
+        message = "已永久删除 {} 条视频结果".format(deleted)
+        self.video_page.operation_status.setText(message)
+        self.statusBar().showMessage(message, 6000)
+
+    def delete_video_records(self, task_ids: object) -> None:
+        selected_ids = [str(item) for item in task_ids] if isinstance(task_ids, list) else []
+        if not selected_ids:
+            return
+        if self.worker and self.worker.isRunning():
+            self._show_warning("无法删除", "请先停止或等待当前采集完成。")
+            return
+        choice = QMessageBox.question(
+            self,
+            "删除采集记录",
+            "确定删除选中的 {} 条采集记录吗？\n\n视频基础数据仍保留用于全库去重。".format(
+                len(selected_ids)
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        deleted = self.database.delete_video_tasks(selected_ids)
+        self.video_page.set_selected_task_ids([])
+        self.refresh_video_page()
+        message = "已删除 {} 条采集记录".format(deleted)
+        self.video_page.operation_status.setText(message)
+        self.statusBar().showMessage(message, 6000)
+
+    def select_all_video_records(self) -> None:
+        self.video_page.set_selected_task_ids(self.database.list_video_task_ids())
+        message = "已选择全部 {} 条采集记录".format(
+            len(self.video_page.selected_task_ids())
+        )
+        self.video_page.operation_status.setText(message)
+        self.statusBar().showMessage(message, 5000)
+
+    def quick_start_video_collection(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("正在采集", "请先停止或等待当前采集完成。")
+            return
+        try:
+            keywords, config = self.video_page.collection_config()
+            previous_counts = self.database.previously_collected_keyword_counts(keywords)
+            if previous_counts:
+                details = "\n".join(
+                    "{}：历史累计 {} 条视频".format(keyword, previous_counts[keyword])
+                    for keyword in keywords
+                    if keyword in previous_counts
+                )
+                choice = QMessageBox.question(
+                    self,
+                    "关键词已有采集记录",
+                    "以下关键词以前采集过：\n\n{}\n\n是否继续？继续后新结果会追加到累计结果中，并按视频 ID 去重。".format(
+                        details
+                    ),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if choice != QMessageBox.StandardButton.Yes:
+                    return
+            account_id, available_at = self.database.reserve_available_account_usage(
+                "keyword_video",
+                int(config.get("account_window_max", 10)),
+                int(config.get("account_window_minutes", 30)),
+            )
+            if not account_id:
+                if available_at:
+                    try:
+                        local_time = datetime.fromisoformat(available_at).astimezone().strftime(
+                            "%H:%M:%S"
+                        )
+                    except ValueError:
+                        local_time = available_at
+                    raise ValueError(
+                        "所有有效账号均已达到使用上限，预计 {} 后可继续。".format(
+                            local_time
+                        )
+                    )
+                raise ValueError("没有可用的登录账号，请先在账号管理中登录或校验会话。")
+            task_id = self.database.create_video_task(account_id, keywords, config)
+        except ValueError as error:
+            self._show_warning("无法开始采集", str(error))
+            return
+        self.refresh_video_page(task_id)
+        self.start_video_task(task_id, usage_reserved=True)
+
+    def resume_video_task(self, task_id: str) -> None:
+        video_task = self.database.get_video_task(task_id)
+        if not video_task or video_task.status != "paused":
+            self._show_warning("无法继续", "只有已暂停的采集记录可以继续。")
+            return
+        remaining = self.database.list_unfinished_video_keywords(task_id)
+        if not remaining:
+            self.database.finish_video_task(task_id, "success", "")
+            self.refresh_video_page(task_id)
+            return
+        self.video_page.append_collection_log(
+            "继续已暂停记录，仅重跑未完成关键词；当前关键词会从搜索页重新开始。"
+        )
+        self.start_video_task(task_id, keywords=remaining)
+
+    def start_video_task(
+        self,
+        task_id: str,
+        usage_reserved: bool = False,
+        keywords: Optional[List[str]] = None,
+    ) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        video_task = self.database.get_video_task(task_id)
+        if not video_task or not video_task.account_id:
+            self._show_warning("无法启动", "采集记录关联的账号不存在，请重新开始采集。")
+            return
+        account = self.database.get_account(video_task.account_id)
+        if not account:
+            self._show_warning("无法启动", "采集记录关联的账号不存在，请重新开始采集。")
+            return
+        if account.session_status != SessionStatus.VALID.value:
+            self._show_warning("账号不可用", "请先在账号管理中重新登录或校验会话。")
+            return
+
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+        if not usage_reserved:
+            available_at = self.database.reserve_account_usage(
+                account.id,
+                "keyword_video",
+                int(video_task.config.get("account_window_max", 10)),
+                int(video_task.config.get("account_window_minutes", 30)),
+            )
+            if available_at:
+                try:
+                    local_time = datetime.fromisoformat(available_at).astimezone().strftime(
+                        "%H:%M:%S"
+                    )
+                except ValueError:
+                    local_time = available_at
+                self._show_warning(
+                    "账号使用次数已满",
+                    "该账号已达到 30 分钟内 10 次的限制，预计 {} 后可用。".format(
+                        local_time
+                    ),
+                )
+                return
+
+        self.database.mark_video_task_running(task_id)
+        self.video_page.set_active_result_task(task_id)
+        self.refresh_video_page(task_id)
+        task_keywords = list(keywords or video_task.keywords)
+
+        def task(stop, progress):
+            def save_incrementally(keyword, batch):
+                inserted_total = duplicate_total = 0
+                for record in batch:
+                    inserted, duplicate = self.database.save_video_batch(
+                        task_id, keyword, [record]
+                    )
+                    inserted_total += inserted
+                    duplicate_total += duplicate
+                    self.video_record_saved.emit(task_id)
+                return inserted_total, duplicate_total
+
+            try:
+                return self.browser_service.collect_keyword_videos(
+                    storage_state=storage_state,
+                    keywords=task_keywords,
+                    config=video_task.config,
+                    stop_event=stop,
+                    progress=progress,
+                    on_batch=save_incrementally,
+                    on_keyword_status=lambda keyword, status, message: self.database.update_video_keyword(
+                        task_id, keyword, status, message
+                    ),
+                )
+            except Exception as error:
+                message = str(error).splitlines()[0][:400]
+                return VideoCollectionResult(status="failed", message=message)
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, VideoCollectionResult):
+                raise TypeError("Unexpected video collection result")
+            if value.storage_state:
+                encrypted = self.credentials.encrypt_json(value.storage_state)
+                account_status = (
+                    SessionStatus.NEEDS_HUMAN
+                    if value.status == "needs_human"
+                    else SessionStatus.VALID
+                )
+                self.database.update_session(
+                    account.id, encrypted, account_status
+                )
+            if value.status == "needs_human":
+                self.database.open_verification_incident(account.id, value.message)
+                self._pending_video_verification = task_id
+            elif value.status == "success":
+                self.database.resolve_verification_incidents(account.id)
+            self.database.finish_video_task(task_id, value.status, value.message)
+            self.refresh_accounts()
+            self.refresh_video_page(task_id)
+            self.video_page.tabs.setCurrentIndex(1 if value.collected_count else 0)
+            self.video_page.set_operation_message(value.message)
+            self.video_page.append_collection_log(value.message)
+            self.statusBar().showMessage(value.message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "正在启动 Edge 并打开搜索页...；视频结果仅属于本次采集记录，历史数据可在采集记录中切换查看。",
+            surface=self.video_page,
+        )
+
+    def start_video_verification(self, task_id: str) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        video_task = self.database.get_video_task(task_id)
+        if not video_task or not video_task.account_id or not video_task.keywords:
+            self._show_warning("无法验证", "采集记录或关联账号不存在。")
+            return
+        account = self.database.get_account(video_task.account_id)
+        if not account:
+            self._show_warning("无法验证", "采集账号不存在。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+        task = lambda stop, progress: self.browser_service.resolve_search_verification(
+            storage_state, video_task.keywords[0], stop, progress
+        )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, SessionCheckResult):
+                raise TypeError("Unexpected verification result")
+            if value.storage_state:
+                self.database.update_session(
+                    account.id,
+                    self.credentials.encrypt_json(value.storage_state),
+                    value.status,
+                )
+            if value.status == SessionStatus.VALID:
+                self.database.resolve_verification_incidents(account.id)
+                headless_config = dict(video_task.config)
+                headless_config["headless"] = True
+                self.database.update_video_task_config(task_id, headless_config)
+                self.database.finish_video_task(task_id, "paused", "")
+                self._pending_video_restart = task_id
+            self.refresh_accounts()
+            self.refresh_video_page(task_id)
+            message = (
+                "验证完成，正在自动继续采集..."
+                if value.status == SessionStatus.VALID
+                else value.message
+            )
+            self.video_page.set_operation_message(message)
+            self.statusBar().showMessage(message, 10000)
+
+        self._start_worker(
+            task,
+            apply_result,
+            "等待人工验证...",
+            surface=self.video_page,
+        )
+
+    def start_login(self) -> None:
+        task = lambda stop, progress: self.browser_service.interactive_login(stop, progress)
+
+        def save_new(result: object) -> None:
+            session = self._require_captured_session(result)
+            encrypted = self.credentials.encrypt_json(session.storage_state)
+            self.database.save_login(encrypted, session.profile)
+            self.refresh_accounts()
+            message = "登录成功"
+            self.accounts_page.operation_status.setText(message)
+            self.statusBar().showMessage(message, 8000)
+
+        self._start_worker(task, save_new, "等待 Edge 登录...")
+
+    def edit_account_note(self, account_id: str) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        note, accepted = QInputDialog.getText(
+            self,
+            "编辑备注",
+            "备注：",
+            text=account.note,
+        )
+        if not accepted:
+            return
+        note = note.strip()
+        if len(note) > 500:
+            self._show_warning("备注过长", "备注最多支持 500 个字符。")
+            return
+        if not self.database.update_account_note(account_id, note):
+            self._show_warning("保存失败", "账号不存在，请刷新列表后重试。")
+            return
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText("备注已保存")
+        self.statusBar().showMessage("备注已保存", 5000)
+
+    def delete_account(self, account_id: str) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        account_label = account.nickname or account.uid or "资料待完善账号"
+        choice = QMessageBox.question(
+            self,
+            "删除账号",
+            "确定删除“{}”吗？\n\n该账号保存在本机的登录会话和验证记录也会一并删除。".format(
+                account_label
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        if not self.database.delete_account(account_id):
+            self._show_warning("删除失败", "账号不存在，请刷新列表后重试。")
+            return
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText("账号已删除")
+        self.statusBar().showMessage("账号已删除", 5000)
+
+    def start_validation(self, account_id: str) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self.database.set_session_status(account_id, SessionStatus.ERROR)
+            self.refresh_accounts()
+            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
+            return
+
+        task = lambda stop, progress: self.browser_service.validate_session(
+            storage_state, stop, progress
+        )
+
+        def apply_result(value: object) -> None:
+            if not isinstance(value, SessionCheckResult):
+                raise TypeError("Unexpected validation result")
+            if value.status == SessionStatus.VALID and value.storage_state:
+                encrypted = self.credentials.encrypt_json(value.storage_state)
+                self.database.update_session(
+                    account_id, encrypted, SessionStatus.VALID, value.profile
+                )
+                self.database.resolve_verification_incidents(account_id)
+            else:
+                self.database.set_session_status(account_id, value.status)
+                if value.status == SessionStatus.NEEDS_HUMAN:
+                    self.database.open_verification_incident(account_id, value.message)
+            self.refresh_accounts()
+            if value.status == SessionStatus.NEEDS_HUMAN:
+                self.accounts_page.operation_status.setText(value.message)
+            else:
+                self.accounts_page.operation_status.setText(value.message)
+                self.statusBar().showMessage(value.message, 6000)
+
+        self._start_worker(task, apply_result, "正在校验会话...")
+
+    def start_validate_all(self) -> None:
+        accounts = self.database.list_accounts()
+        prepared = []
+        immediate_results = []
+        for account in accounts:
+            try:
+                state = self.credentials.decrypt_json(account.encrypted_storage_state)
+            except Exception:
+                immediate_results.append(
+                    BatchCheckItem(
+                        account.id,
+                        SessionCheckResult(SessionStatus.ERROR, "会话读取失败。"),
+                    )
+                )
+            else:
+                prepared.append((account.id, state))
+
+        def task(stop, progress):
+            items = list(immediate_results)
+            total = len(prepared)
+            for index, (account_id, state) in enumerate(prepared, start=1):
+                if stop.is_set():
+                    break
+                progress("正在校验第 {}/{} 个账号...".format(index, total))
+                result = self.browser_service.validate_session(state, stop, progress)
+                items.append(BatchCheckItem(account_id, result))
+            return BatchCheckResult(tuple(items))
+
+        def apply_batch(value: object) -> None:
+            if not isinstance(value, BatchCheckResult):
+                raise TypeError("Unexpected batch validation result")
+            valid = expired = human = errors = 0
+            for item in value.items:
+                result = item.result
+                if result.status == SessionStatus.VALID and result.storage_state:
+                    encrypted = self.credentials.encrypt_json(result.storage_state)
+                    self.database.update_session(
+                        item.account_id,
+                        encrypted,
+                        SessionStatus.VALID,
+                        result.profile,
+                    )
+                    self.database.resolve_verification_incidents(item.account_id)
+                    valid += 1
+                else:
+                    self.database.set_session_status(item.account_id, result.status)
+                    if result.status == SessionStatus.NEEDS_HUMAN:
+                        self.database.open_verification_incident(
+                            item.account_id, result.message
+                        )
+                        human += 1
+                    elif result.status == SessionStatus.EXPIRED:
+                        expired += 1
+                    else:
+                        errors += 1
+            self.refresh_accounts()
+            message = "校验完成：有效 {}，失效 {}，待验证 {}，失败 {}".format(
+                valid, expired, human, errors
+            )
+            self.accounts_page.operation_status.setText(message)
+            self.statusBar().showMessage(message, 10000)
+
+        self._start_worker(task, apply_batch, "正在依次校验全部账号...")
+
+    def start_verification(self, account_id: str) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        try:
+            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            storage_state = None
+
+        task = lambda stop, progress: self.browser_service.interactive_login(
+            stop, progress, existing_state=storage_state
+        )
+
+        def save_existing(result: object) -> None:
+            session = self._require_captured_session(result)
+            encrypted = self.credentials.encrypt_json(session.storage_state)
+            self.database.update_session(
+                account_id, encrypted, SessionStatus.VALID, session.profile
+            )
+            self.database.resolve_verification_incidents(account_id)
+            self.refresh_accounts()
+            message = "验证完成，账号会话已恢复。"
+            self.accounts_page.operation_status.setText(message)
+            self.statusBar().showMessage(message, 8000)
+
+        self.database.set_session_status(account_id, SessionStatus.NEEDS_HUMAN)
+        self.database.open_verification_incident(account_id, "操作员打开验证窗口")
+        self.refresh_accounts()
+        self._start_worker(task, save_existing, "等待人工验证...")
+
+    def stop_current_task(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self.worker.request_stop()
+            self.statusBar().showMessage("正在停止当前浏览器操作...")
+
+    def _start_worker(
+        self,
+        task,
+        success_handler: Callable[[object], None],
+        initial_message: str,
+        surface: Optional[QWidget] = None,
+    ) -> None:
+        if self.worker and self.worker.isRunning():
+            self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        self._success_handler = success_handler
+        self._active_surface = surface or self.accounts_page
+        self.worker = BrowserTaskThread(task, self)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.succeeded.connect(self._on_success)
+        self.worker.failed.connect(self._on_failure)
+        self.worker.cancelled.connect(self._on_cancelled)
+        self.worker.finished.connect(self._on_worker_finished)
+        self._active_surface.set_busy(True, initial_message)
+        if self._active_surface in (self.video_page, self.comment_page):
+            self._active_surface.begin_collection_logs(initial_message)
+        self.statusBar().showMessage(initial_message)
+        self.worker.start()
+
+    def _on_progress(self, message: str) -> None:
+        if self._active_surface:
+            if self._active_surface in (self.video_page, self.comment_page):
+                if self._active_surface is self.video_page:
+                    self.video_page.set_operation_message(message)
+                self._active_surface.append_collection_log(message)
+            else:
+                self._active_surface.operation_status.setText(message)
+                self._active_surface.operation_status.setVisible(True)
+        self.statusBar().showMessage(message)
+
+    def _on_success(self, result: object) -> None:
+        try:
+            if self._success_handler:
+                self._success_handler(result)
+        except Exception as error:
+            self._show_warning("保存失败", str(error).splitlines()[0][:300])
+
+    def _on_failure(self, message: str) -> None:
+        if self._active_surface:
+            if self._active_surface in (self.video_page, self.comment_page):
+                if self._active_surface is self.video_page:
+                    self.video_page.set_operation_message("操作失败")
+                self._active_surface.append_collection_log("操作失败：{}".format(message))
+            else:
+                self._active_surface.operation_status.setText("操作失败")
+                self._active_surface.operation_status.setVisible(True)
+        self._show_warning("浏览器操作失败", message)
+
+    def _on_cancelled(self, message: str) -> None:
+        if self._active_surface in (self.video_page, self.comment_page):
+            self._active_surface.append_collection_log(message or "操作已停止")
+        self.statusBar().showMessage(message or "操作已取消", 5000)
+
+    def _on_worker_finished(self) -> None:
+        surface = self._active_surface or self.accounts_page
+        current_message = surface.operation_status.text()
+        transient_prefixes = ("正在", "等待", "Edge 已打开")
+        if current_message.startswith(transient_prefixes):
+            current_message = ""
+            self.statusBar().showMessage("就绪", 3000)
+        surface.set_busy(False, current_message)
+        if self.worker:
+            self.worker.deleteLater()
+        self.worker = None
+        self._success_handler = None
+        self._active_surface = None
+        restart_task_id = self._pending_video_restart
+        self._pending_video_restart = None
+        if restart_task_id:
+            QTimer.singleShot(
+                0,
+                lambda task_id=restart_task_id: self.start_video_task(
+                    task_id,
+                    usage_reserved=True,
+                    keywords=self.database.list_unfinished_video_keywords(task_id),
+                ),
+            )
+            return
+        verification_task_id = self._pending_video_verification
+        self._pending_video_verification = None
+        if verification_task_id:
+            QTimer.singleShot(
+                0,
+                lambda task_id=verification_task_id: self.start_video_verification(
+                    task_id
+                ),
+            )
+            return
+        comment_verification_account = self._pending_comment_verification
+        self._pending_comment_verification = None
+        if comment_verification_account:
+            QTimer.singleShot(
+                0,
+                lambda account_id=comment_verification_account: self.start_verification(
+                    account_id
+                ),
+            )
+            return
+
+    @staticmethod
+    def _require_captured_session(result: object) -> CapturedSession:
+        if not isinstance(result, CapturedSession):
+            raise TypeError("Unexpected login result")
+        return result
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.worker and self.worker.isRunning():
+            self.worker.request_stop()
+            if not self.worker.wait(5000):
+                QMessageBox.information(
+                    self,
+                    "正在停止",
+                    "Edge 操作仍在结束，请稍后再次关闭窗口。",
+                )
+                event.ignore()
+                return
+        event.accept()
+
+    def _show_information(self, title: str, message: str) -> None:
+        QMessageBox.information(self, title, message)
+
+    def _show_warning(self, title: str, message: str) -> None:
+        QMessageBox.warning(self, title, message)
