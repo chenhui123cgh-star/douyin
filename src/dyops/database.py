@@ -588,6 +588,12 @@ class Database(PrivateMessageStoreMixin):
             connection.commit()
         return cursor.rowcount > 0
 
+    def delete_all_accounts(self) -> int:
+        with self.connect() as connection:
+            cursor = connection.execute("DELETE FROM accounts")
+            connection.commit()
+            return cursor.rowcount
+
     def open_verification_incident(self, account_id: str, reason: str) -> str:
         incident_id = str(uuid4())
         now = utc_now()

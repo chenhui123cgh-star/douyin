@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 from datetime import datetime
+import csv
 import re
+from pathlib import Path
 from typing import Dict, List
 
 from PySide6.QtCore import Qt, Signal, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .database import (
     Database,
 )
 from .ui_common import (
     CollectionLogPanel,
+    ConfirmDialog,
     _TickCheckBox,
     show_confirm_dialog,
     show_floating_toast,
@@ -113,6 +116,10 @@ class CommentCollectionPage(QWidget):
         self.configure_filter_button.setObjectName("secondaryButton")
         self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
         controls_layout.addWidget(self.configure_filter_button)
+        self.export_button = QPushButton("导出表格")
+        self.export_button.setObjectName("secondaryButton")
+        self.export_button.setToolTip("按当前筛选导出 CSV；IP 属地填了哪里就只导哪里的评论")
+        controls_layout.addWidget(self.export_button)
         controls_layout.addStretch(1)
         top_card_layout.addLayout(controls_layout)
 
@@ -293,6 +300,7 @@ class CommentCollectionPage(QWidget):
         self.configure_filter_button.clicked.connect(
             lambda _checked=False: self.filter_dialog.exec()
         )
+        self.export_button.clicked.connect(self.export_comments_to_csv)
         self.queue_table.currentCellChanged.connect(self._queue_selection_changed)
         self.queue_table.customContextMenuRequested.connect(self._show_queue_context_menu)
         self.apply_filter_button.clicked.connect(
@@ -560,10 +568,17 @@ class CommentCollectionPage(QWidget):
             rows = [row for row in rows if str(row.get("gender") or "未知") == gender]
         start_date = self.start_date_filter.text().strip()
         end_date = self.end_date_filter.text().strip()
+
+        def _safe_date(ts: object) -> str:
+            try:
+                return datetime.fromtimestamp(int(ts or 0)).strftime("%Y-%m-%d")
+            except (TypeError, ValueError, OSError, OverflowError):
+                return ""
+
         if start_date:
-            rows = [row for row in rows if datetime.fromtimestamp(int(row.get("create_time") or 0)).strftime("%Y-%m-%d") >= start_date]
+            rows = [row for row in rows if _safe_date(row.get("create_time")) >= start_date]
         if end_date:
-            rows = [row for row in rows if datetime.fromtimestamp(int(row.get("create_time") or 0)).strftime("%Y-%m-%d") <= end_date]
+            rows = [row for row in rows if _safe_date(row.get("create_time")) <= end_date]
         ip_text = self.ip_filter.text().strip().casefold()
         ip_terms = [
             term for term in re.split(r"[,，|、;；\s]+", ip_text) if term
@@ -629,6 +644,54 @@ class CommentCollectionPage(QWidget):
                        self.exclude_ip_filter, self.contains_filter, self.excludes_filter):
             widget.clear()
         self.apply_filters()
+
+    def export_comments_to_csv(self) -> None:
+        """导出当前表格可见行（已按筛选条件过滤）为 CSV，不用悬浮提示。"""
+        headers = [
+            self.result_table.horizontalHeaderItem(i).text()
+            for i in range(self.result_table.columnCount())
+        ]
+        rows: List[List[str]] = []
+        for r in range(self.result_table.rowCount()):
+            row_data = [
+                self.result_table.item(r, c).text() if self.result_table.item(r, c) else ""
+                for c in range(self.result_table.columnCount())
+            ]
+            rows.append(row_data)
+
+        if not rows:
+            ConfirmDialog(self, title="导出", message="当前没有可导出的评论。",
+                          buttons=[("确定", "accept")]).exec()
+            return
+
+        ip_text = self.ip_filter.text().strip()
+        safe_ip = re.sub(r'[\\/:*?"<>|]', "_", ip_text)
+        name = "评论导出_{}.csv".format(datetime.now().strftime("%Y%m%d_%H%M%S"))
+        if safe_ip:
+            name = "评论导出_{}_{}.csv".format(safe_ip, datetime.now().strftime("%Y%m%d_%H%M%S"))
+
+        path, _ = QFileDialog.getSaveFileName(self, "导出评论", name, "CSV 文件 (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(headers)
+                w.writerows(rows)
+        except OSError as e:
+            ConfirmDialog(self, title="导出失败", message=str(e),
+                          buttons=[("确定", "accept")], danger=True).exec()
+            return
+
+        msg = "已导出 {} 条评论。".format(len(rows))
+        if ip_text:
+            msg += "\nIP 属地：{}".format(ip_text)
+        msg += "\n{}".format(path)
+        ConfirmDialog(self, title="导出完成", message=msg,
+                      buttons=[("确定", "accept")]).exec()
 
     def set_database(self, database: Database) -> None:
         self._database = database

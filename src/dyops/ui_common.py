@@ -74,45 +74,67 @@ def show_floating_toast(
     toast_type: str = "info",
     duration: int = 2600,
 ) -> None:
-    """Frosted floating toast: translucent glass card, colored by type,
-    auto-dismisses by sliding upward while fading out. Non-blocking.
-    """
+    """Unified toast: colored dark card, centered horizontally near top."""
     from PySide6.QtWidgets import QGraphicsDropShadowEffect
     from PySide6.QtCore import QPropertyAnimation, QPoint
 
-    palette = {
-        "error": ("#ef4444", "#fecaca"),
-        "success": ("#10b981", "#a7f3d0"),
-        "warning": ("#f59e0b", "#fde68a"),
-        "info": ("#3b82f6", "#bfdbfe"),
-    }
-    color, border = palette.get(toast_type, palette["info"])
+    # 关掉已存在的 toast，避免重叠
+    existing = getattr(parent, "_active_toast", None)
+    if existing is not None:
+        try:
+            existing.deleteLater()
+        except RuntimeError:
+            pass
+        parent._active_toast = None
 
-    toast = QLabel("●  " + str(message), parent)
+    icons = {
+        "error": "❌",
+        "success": "✅",
+        "warning": "⚠️",
+        "info": "ℹ️",
+    }
+    bg = {
+        "error": "rgba(185, 28, 28, 245)",
+        "success": "rgba(21, 128, 61, 245)",
+        "warning": "rgba(180, 115, 15, 245)",
+        "info": "rgba(30, 41, 59, 245)",
+    }
+    border = {
+        "error": "rgba(254, 202, 202, 80)",
+        "success": "rgba(187, 247, 208, 80)",
+        "warning": "rgba(254, 240, 138, 80)",
+        "info": "rgba(148, 163, 184, 80)",
+    }
+    icon = icons.get(toast_type, icons["info"])
+    bg_color = bg.get(toast_type, bg["info"])
+    border_color = border.get(toast_type, border["info"])
+
+    toast = QLabel("{}  {}".format(icon, str(message)), parent)
     toast.setObjectName("collectionToast")
     toast.setStyleSheet(
         "QLabel#collectionToast {{"
-        " background: rgba(255, 255, 255, 190);"
-        " color: {color};"
+        " background: {bg};"
+        " color: #ffffff;"
         " border: 1px solid {border};"
-        " border-radius: 12px;"
-        " padding: 9px 16px;"
+        " border-radius: 10px;"
+        " padding: 10px 18px;"
         " font-size: 13px;"
         " font-weight: 500;"
-        "}}".format(color=color, border=border)
+        "}}".format(bg=bg_color, border=border_color)
     )
     toast.adjustSize()
-    margin = 16
-    target_x = max(margin, (parent.width() - toast.width()) // 2)
-    target_y = max(12, parent.height() // 12)
+    # 水平居中，垂直方向靠上 1/5 处（比贴顶更居中）
+    target_x = max(16, (parent.width() - toast.width()) // 2)
+    target_y = max(60, parent.height() // 5)
     toast.move(target_x, target_y)
     toast.raise_()
     toast.show()
+    parent._active_toast = toast
 
     shadow = QGraphicsDropShadowEffect(toast)
-    shadow.setBlurRadius(24)
-    shadow.setOffset(0, 4)
-    shadow.setColor(QColor(15, 23, 42, 55))
+    shadow.setBlurRadius(28)
+    shadow.setOffset(0, 6)
+    shadow.setColor(QColor(0, 0, 0, 150))
     toast.setGraphicsEffect(shadow)
 
     fade_in = QPropertyAnimation(toast, b"windowOpacity")
@@ -131,7 +153,7 @@ def show_floating_toast(
         slide = QPropertyAnimation(toast, b"pos")
         slide.setDuration(340)
         slide.setStartValue(toast.pos())
-        slide.setEndValue(toast.pos() + QPoint(0, -22))
+        slide.setEndValue(toast.pos() + QPoint(0, -16))
         toast._fade_anim = fade
         toast._slide_anim = slide
         fade.start()
@@ -490,6 +512,15 @@ class ConfirmDialog(QDialog):
         shadow.setOffset(0, 8)
         shadow.setColor(QColor(15, 23, 42, 70))
         card.setGraphicsEffect(shadow)
+
+        self.adjustSize()
+        top = parent.window() if parent is not None else None
+        if top is not None:
+            pg = top.frameGeometry()
+            self.move(
+                pg.center().x() - self.width() // 2,
+                pg.center().y() - self.height() // 2,
+            )
 
     def _finish(self, role: str) -> None:
         self._result_role = role

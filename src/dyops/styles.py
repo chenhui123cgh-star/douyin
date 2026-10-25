@@ -420,26 +420,32 @@ QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
     width: 24px;
 }
 
-QComboBox QAbstractItemView {
+QComboBox QAbstractItemView, QComboBox QListView {
     background: #ffffff;
     color: #0f172a;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
+    border: none;
     outline: 0;
     padding: 4px;
-    selection-background-color: #dbeafe;
-    selection-color: #1e3a8a;
+    selection-background-color: #2563eb;
+    selection-color: #ffffff;
+    font-size: 13px;
 }
 
 QComboBox QAbstractItemView::item {
-    min-height: 28px;
-    padding: 4px 10px;
+    min-height: 30px;
+    padding: 6px 12px;
     border-radius: 6px;
+    background: transparent;
 }
 
 QComboBox QAbstractItemView::item:hover {
     background: #eff6ff;
-    color: #0f172a;
+    color: #1e3a8a;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background: #2563eb;
+    color: #ffffff;
 }
 
 /* ============ Checkbox ============ */

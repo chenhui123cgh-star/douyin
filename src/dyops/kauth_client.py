@@ -1,0 +1,273 @@
+"""Kauth 网络验证客户端封装。
+
+依赖官方 SDK 文件 ``kauth.py`` 与 ``httpResp.py``，放到本目录即可生效。
+若 SDK 缺失，会给出明确提示而不是直接崩溃。
+"""
+from __future__ import annotations
+
+import hashlib
+import platform
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from .config import AppConfig
+
+
+def _generate_device_id() -> str:
+    """基于硬件信息生成稳定的设备 ID。"""
+    mac = ":".join(
+        "{:02x}".format((uuid.getnode() >> elements) & 0xFF)
+        for elements in range(0, 2 * 6, 2)
+    )[::-1]
+    raw = "".join([platform.node(), platform.system(), platform.processor(), mac])
+    return hashlib.md5(raw.encode()).hexdigest()
+
+
+@dataclass
+class AuthSession:
+    """验证成功后的会话信息。"""
+
+    success: bool
+    user_id: str = ""
+    nick_name: str = ""
+    expire_time: str = ""
+    remain_count: Any = None
+    server_type: str = ""
+    message: str = ""
+
+
+class KauthClient:
+    """对官方 Kauth SDK 的薄封装，统一返回 AuthSession。"""
+
+    def __init__(self, config: AppConfig) -> None:
+        self._config = config
+        self._sdk: Any = None
+        self._last_error: str = ""
+        self.current_username: str = ""
+
+    # ------------------------------------------------------------------ init
+    def available(self) -> bool:
+        """SDK 是否就绪（文件存在 + 配置齐全）。"""
+        if self._sdk is not None:
+            return True
+        if not (self._config.kauth_program_id and self._config.kauth_program_secret):
+            self._last_error = "未配置 Kauth programId / programSecret"
+            return False
+        try:
+            from .kauth import Kauth  # type: ignore
+        except Exception as exc:  # noqa: BLE001
+            self._last_error = "未找到官方 SDK（kauth.py）：{}".format(exc)
+            return False
+        self._sdk = Kauth(
+            apiDomain=self._config.kauth_api_domain,
+            merchantPublicKey=self._config.kauth_merchant_public_key,
+            programId=self._config.kauth_program_id,
+            programSecret=self._config.kauth_program_secret,
+            signType="RSA",
+            deviceId=_generate_device_id(),
+        )
+        return True
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    # ------------------------------------------------------------------ login
+    def _to_session(self, result: Any, fallback_msg: str = "") -> AuthSession:
+        if result is None:
+            return AuthSession(success=False, message=fallback_msg or "无响应")
+        if getattr(result, "success", False):
+            return AuthSession(
+                success=True,
+                user_id=getattr(result, "userId", "") or "",
+                nick_name=getattr(result, "nickName", "") or "",
+                message=getattr(result, "msg", "") or "成功",
+            )
+        return AuthSession(
+            success=False,
+            message=getattr(result, "msg", "") or fallback_msg or "验证失败",
+        )
+
+    def login_by_account(self, username: str, password: str) -> AuthSession:
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            u = username.strip().upper()
+            r = self._sdk.pwdLogin(u, password, "", "")
+            s = self._to_session(r, "账号或密码错误")
+            if s.success:
+                self.current_username = u
+            return s
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def login_by_card(self, card_key: str) -> AuthSession:
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.kaPwdLogin(
+                card_key, self._config.kauth_platform_type, "", ""
+            )
+            return self._to_session(r, "卡密无效或已过期")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def trial_login(self) -> AuthSession:
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.trialLogin()
+            return self._to_session(r, "试用失败或已用完")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def register(
+        self, username: str, password: str, nickname: str, card_key: str = ""
+    ) -> AuthSession:
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            u = username.strip().upper()
+            r = self._sdk.register(
+                u, password, nickname or u, card_key, "", ""
+            )
+            return self._to_session(r, "注册失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def fetch_user_info(self) -> AuthSession:
+        """登录后拉取用户信息（到期时间/剩余次数）。"""
+        if self._sdk is None:
+            return AuthSession(success=False, message="未初始化")
+        try:
+            r = self._sdk.userInfo()
+            if getattr(r, "success", False):
+                return AuthSession(
+                    success=True,
+                    expire_time=getattr(r, "serverExpireTime", "") or "",
+                    remain_count=getattr(r, "serverRemainNum", None),
+                    server_type=getattr(r, "serverType", "") or "",
+                    message=getattr(r, "msg", "") or "",
+                )
+            return AuthSession(success=False, message=getattr(r, "msg", "") or "")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="查询用户信息失败：{}".format(exc))
+
+    def logout(self) -> None:
+        if self._sdk is not None:
+            try:
+                self._sdk.loginOut()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def fetch_program_notice(self) -> str:
+        """获取程序公告（无需登录）。"""
+        if not self.available():
+            return ""
+        try:
+            r = self._sdk.getProgramDetail()
+            if getattr(r, "success", False):
+                return getattr(r, "notice", "") or ""
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    def fetch_expire_info(self) -> dict:
+        """登录后获取到期时间/剩余次数。"""
+        if self._sdk is None:
+            return {}
+        try:
+            r = self._sdk.userInfo()
+            if getattr(r, "success", False):
+                return {
+                    "expire_time": getattr(r, "serverExpireTime", "") or "",
+                    "remain_count": getattr(r, "serverRemainNum", None),
+                    "server_type": getattr(r, "serverType", "") or "",
+                }
+        except Exception:  # noqa: BLE001
+            pass
+        return {}
+
+    def recharge(self, login_name: str, card_key: str) -> AuthSession:
+        """用卡密给账号续费。"""
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.recharge(login_name, card_key, "", "")
+            return self._to_session(r, "续费失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def change_password(self, login_name: str, old_pwd: str, new_pwd: str) -> AuthSession:
+        """修改密码。"""
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.changePassword(login_name, old_pwd, new_pwd, new_pwd, "", "")
+            return self._to_session(r, "修改密码失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def unbind_device(self, login_name: str, password: str) -> AuthSession:
+        """解绑账号绑定的设备（免登录）。"""
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.unbindDevice(login_name, password, "", "")
+            return self._to_session(r, "解绑失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def unbind_by_card(self, card: str) -> AuthSession:
+        """用卡密解绑设备。"""
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.unbindDeviceKaPwd(card)
+            return self._to_session(r, "解绑失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def recharge_ka(self, card: str, target_card: str) -> AuthSession:
+        """以卡充卡：用 card 给 target_card 续费。"""
+        if not self.available():
+            return AuthSession(success=False, message=self._last_error)
+        try:
+            r = self._sdk.rechargeKa(card, target_card)
+            return self._to_session(r, "以卡充卡失败")
+        except Exception as exc:  # noqa: BLE001
+            return AuthSession(success=False, message="网络错误：{}".format(exc))
+
+    def check_update(self) -> dict:
+        """检查脚本更新，返回 {has_update, version, description, download_url}。"""
+        result = {"has_update": False, "version": "", "description": ""}
+        if not self.available():
+            return result
+        try:
+            r = self._sdk.getNewestScript("main")
+            if r.success and r.versionNumber:
+                result["has_update"] = True
+                result["version"] = r.versionNumber
+                result["description"] = r.versionDescription
+        except Exception:  # noqa: BLE001
+            pass
+        return result
+
+    def check_server_time(self) -> tuple[bool, str]:
+        """校验本地时间与服务器时间差，超过 5 分钟视为异常。"""
+        if not self.available():
+            return False, self._last_error
+        try:
+            r = self._sdk.getServerTime()
+            if not r.success or not getattr(r, "serverTimeSec", None):
+                return False, "无法获取服务器时间"
+            import time
+            local_sec = int(time.time())
+            diff = abs(local_sec - int(r.serverTimeSec))
+            if diff > 300:
+                return False, "本地时间与服务器时间相差 {} 秒，请校准系统时间".format(diff)
+            return True, "时间校验通过"
+        except Exception as exc:  # noqa: BLE001
+            return False, "时间校验失败：{}".format(exc)

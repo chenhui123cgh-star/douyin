@@ -27,6 +27,7 @@ from .models import (
 from .security import CredentialStore
 from .workers import BrowserTaskThread
 from .ui_common import (
+    ConfirmDialog,
     FramelessTitleBar,
     PlaceholderPage,
     navigation_icon,
@@ -37,6 +38,7 @@ from .ui_accounts import AccountsPage
 from .ui_comment import CommentCollectionPage
 from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
+from .ui_settings import SettingsPage
 from .ui_video import VideoCollectionPage
 
 
@@ -85,6 +87,7 @@ class MainWindow(QMainWindow):
         self.title_dot.setObjectName("sidebarDot")
         self.title_dot.setFixedSize(8, 8)
         edge_ok = bool(edge_path) and os.path.exists(edge_path)
+        self._edge_ok = edge_ok
         self.title_dot.setProperty("dotState", "ok" if edge_ok else "error")
         self.title_dot.style().unpolish(self.title_dot)
         self.title_dot.style().polish(self.title_dot)
@@ -118,6 +121,11 @@ class MainWindow(QMainWindow):
         self.title_verification_status.style().unpolish(self.title_verification_status)
         self.title_verification_status.style().polish(self.title_verification_status)
         status_layout.addWidget(self.title_verification_status)
+        self.title_expire_status = QLabel("")
+        self.title_expire_status.setObjectName("titleAccountPill")
+        self.title_expire_status.setProperty("metricState", "ok")
+        self.title_expire_status.setStyleSheet("color:#059669;")
+        status_layout.addWidget(self.title_expire_status)
         self.title_bar.status_host.setLayout(
             QHBoxLayout(self.title_bar.status_host)
         )
@@ -178,6 +186,8 @@ class MainWindow(QMainWindow):
         self.private_message_page.set_database(database)
         self.private_message_content_page = PrivateMessageContentPage()
         self.private_message_content_page.set_database(database)
+        self.settings_page = SettingsPage()
+        self.settings_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
@@ -187,7 +197,7 @@ class MainWindow(QMainWindow):
             ("私信内容", self.private_message_content_page),
             ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
             ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
-            ("系统设置", PlaceholderPage("系统设置", "代理池集中配置和账号自动分配待实现；自动租用需要代理供应商 API。")),
+            ("系统设置", self.settings_page),
         ]
 
         self.nav_buttons: List[QPushButton] = []
@@ -209,6 +219,27 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
 
         sidebar_layout.addStretch(1)
+
+        self.user_card = QFrame()
+        self.user_card.setObjectName("userCard")
+        self.user_card.setStyleSheet(
+            "#userCard{background:rgba(255,255,255,0.06);"
+            "border-top:1px solid rgba(255,255,255,0.08);"
+            "border-radius:8px;}"
+        )
+        uc_lay = QVBoxLayout(self.user_card)
+        uc_lay.setContentsMargins(12,10,12,10); uc_lay.setSpacing(3)
+        uc_row = QHBoxLayout(); uc_row.setSpacing(6)
+        self.user_title_label = QLabel("当前账号")
+        self.user_title_label.setStyleSheet("color:#64748b;font-size:10px;background:transparent;")
+        self.user_name_label = QLabel("未登录")
+        self.user_name_label.setStyleSheet("color:#e2e8f0;font-size:12px;font-weight:600;background:transparent;")
+        uc_row.addWidget(self.user_title_label); uc_row.addWidget(self.user_name_label); uc_row.addStretch(1)
+        self.user_expire_label = QLabel("")
+        self.user_expire_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
+        uc_lay.addLayout(uc_row)
+        uc_lay.addWidget(self.user_expire_label)
+        sidebar_layout.addWidget(self.user_card)
 
         shell.addWidget(sidebar)
         right_col = QVBoxLayout()
@@ -238,6 +269,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.verification_requested.connect(self.start_verification)
         self.accounts_page.note_requested.connect(self.edit_account_note)
         self.accounts_page.delete_requested.connect(self.delete_account)
+        self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
         self.accounts_page.refresh_requested.connect(self.refresh_accounts)
         self.accounts_page.stop_requested.connect(self.stop_current_task)
         self.video_page.start_requested.connect(self.quick_start_video_collection)
@@ -262,6 +294,7 @@ class MainWindow(QMainWindow):
         self.private_message_content_page.templates_changed.connect(
             self.private_message_page.refresh_templates
         )
+        self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
 
@@ -297,7 +330,10 @@ class MainWindow(QMainWindow):
         waiting = sum(
             1 for item in accounts if item.session_status == SessionStatus.NEEDS_HUMAN.value
         )
-        self.title_edge_status.setText("Edge 已就绪")
+        self.title_edge_status.setText("Edge 已就绪" if self._edge_ok else "Edge 未就绪")
+        self.title_edge_status.setProperty("edgeState", "ok" if self._edge_ok else "error")
+        self.title_edge_status.style().unpolish(self.title_edge_status)
+        self.title_edge_status.style().polish(self.title_edge_status)
         self.title_account_status.setText("账号 {}".format(len(accounts)))
         self.title_valid_status.setText("有效 {}".format(valid))
         self.title_verification_status.setText("待验证 {}".format(waiting))
@@ -1125,16 +1161,15 @@ class MainWindow(QMainWindow):
             self._show_warning("账号不存在", "请刷新列表后重试。")
             return
         account_label = account.nickname or account.uid or "资料待完善账号"
-        choice = QMessageBox.question(
+        dlg = ConfirmDialog(
             self,
-            "删除账号",
-            "确定删除“{}”吗？\n\n该账号保存在本机的登录会话和验证记录也会一并删除。".format(
-                account_label
-            ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            title="删除账号",
+            message="确定删除“{}”吗？\n\n该账号保存在本机的登录会话和验证记录也会一并删除。".format(account_label),
+            buttons=[("删除", "destructive"), ("取消", "cancel")],
+            danger=True,
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        dlg.exec()
+        if dlg.result_role() != "destructive":
             return
         if not self.database.delete_account(account_id):
             self._show_warning("删除失败", "账号不存在，请刷新列表后重试。")
@@ -1142,6 +1177,12 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.accounts_page.operation_status.setText("账号已删除")
         self.statusBar().showMessage("账号已删除", 5000)
+
+    def delete_all_accounts(self) -> None:
+        count = self.database.delete_all_accounts()
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText("已删除全部 {} 个账号".format(count))
+        self.statusBar().showMessage("已删除全部账号", 5000)
 
     def start_validation(self, account_id: str) -> None:
         account = self.database.get_account(account_id)

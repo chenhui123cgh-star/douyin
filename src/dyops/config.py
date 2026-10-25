@@ -31,6 +31,13 @@ class AppConfig:
     cookie_poll_interval_seconds: float = 1.5
     edge_executable: Optional[Path] = None
 
+    # Kauth 网络验证配置（从商户后台获取后填入）
+    kauth_api_domain: str = "https://api.kauth.cn"
+    kauth_program_id: str = "2114227220760637442"
+    kauth_program_secret: str = "0utYmvaBhdxznhqK"
+    kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
+    kauth_platform_type: str = "python_pc"
+
     def resolved_edge_executable(self) -> Optional[Path]:
         if self.edge_executable and self.edge_executable.is_file():
             return self.edge_executable
