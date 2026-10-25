@@ -238,6 +238,13 @@ class MainWindow(QMainWindow):
         self.user_expire_label = QLabel("")
         self.user_expire_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
         uc_lay.addLayout(uc_row)
+        self.check_update_btn = QPushButton("检查更新")
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.setStyleSheet(
+            "QPushButton{border:none;color:#94a3b8;font-size:11px;background:transparent;text-align:left;padding:0;}"
+            "QPushButton:hover{color:#3b82f6;}"
+        )
+        uc_lay.addWidget(self.check_update_btn)
         uc_lay.addWidget(self.user_expire_label)
         sidebar_layout.addWidget(self.user_card)
 

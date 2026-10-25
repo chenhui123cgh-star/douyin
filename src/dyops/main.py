@@ -50,6 +50,7 @@ def main() -> int:
         return 3
 
     expire_text = ""
+    need_update = False
     if kauth.available():
         act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
         dev_mode = {"on": False}
@@ -63,17 +64,6 @@ def main() -> int:
                 from PySide6.QtWidgets import QMessageBox
                 QMessageBox.warning(None, "时间异常", msg)
             info = kauth.fetch_expire_info()
-            upd = kauth.check_update()
-            if upd.get("has_update"):
-                from PySide6.QtWidgets import QMessageBox
-                QMessageBox.information(
-                    None,
-                    "发现新版本",
-                    "新版本 {}：\n{}\n\n请联系作者获取更新。".format(
-                        upd.get("version", ""),
-                        upd.get("description", ""),
-                    ),
-                )
             if info.get("expire_time"):
                 expire_text = "有效期至 " + info["expire_time"]
             elif info.get("remain_count"):
@@ -106,15 +96,96 @@ def main() -> int:
         if expire_text:
             window.user_expire_label.setText(expire_text)
 
+        # 手动检查更新
+        def _manual_check_update():
+            upd = kauth.check_update()
+            if upd.get("has_update"):
+                from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton
+                from PySide6.QtCore import Qt
+                import webbrowser
+                dlg = QDialog()
+                dlg.setWindowTitle("需要更新")
+                dlg.setFixedSize(360, 200)
+                dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+                dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+                lay = QVBoxLayout(dlg); lay.setContentsMargins(0,0,0,0)
+                card = QFrame(); card.setStyleSheet("background:white;border-radius:16px;")
+                lay.addWidget(card)
+                cl = QVBoxLayout(card); cl.setContentsMargins(28,28,28,24); cl.setSpacing(12)
+                title = QLabel("发现新版本")
+                title.setStyleSheet("font-size:16px;font-weight:700;color:#0f172a;")
+                cl.addWidget(title)
+                msg = QLabel("新版本 {}，建议更新后继续使用。".format(upd.get("version","")))
+                msg.setStyleSheet("font-size:13px;color:#64748b;")
+                cl.addWidget(msg)
+                cl.addStretch(1)
+                btn = QPushButton("立即更新")
+                btn.setFixedHeight(40); btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setStyleSheet("QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2563eb,stop:1 #3b82f6);color:white;border:none;border-radius:10px;font-size:14px;font-weight:600;}QPushButton:hover{background:#1d4ed8;}")
+                btn.clicked.connect(lambda: (webbrowser.open(upd["download_url"]) if upd.get("download_url") else None, dlg.accept()))
+                cl.addWidget(btn)
+                dlg.exec()
+            else:
+                window.statusBar().showMessage("已是最新版本", 3000)
+        window.check_update_btn.clicked.connect(_manual_check_update)
+
+        if need_update:
+            from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
+            from PySide6.QtCore import Qt
+            overlay = QFrame(window._active_surface.parentWidget())
+            overlay.setStyleSheet("background:rgba(15,23,42,0.92);")
+            ol = QVBoxLayout(overlay); ol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lock = QLabel("🔒")
+            lock.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lock.setStyleSheet("font-size:48px;color:#94a3b8;")
+            msg = QLabel("请更新后再使用")
+            msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            msg.setStyleSheet("color:white;font-size:16px;font-weight:600;margin-top:12px;")
+            sub = QLabel("点击右上角立即更新下载新版本")
+            sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sub.setStyleSheet("color:#94a3b8;font-size:12px;margin-top:6px;")
+            ol.addWidget(lock); ol.addWidget(msg); ol.addWidget(sub)
+            overlay.setGeometry(window.rect())
+            overlay.show()
+            overlay.raise_()
+
         from PySide6.QtCore import QTimer
         def _check_expire():
             info = kauth.fetch_expire_info()
             if info.get("expire_time"):
                 window.user_expire_label.setText("有效期至 " + info["expire_time"])
-            # 检查是否过期：SDK会在接口返回过期时success=False
-            # 这里简单判断：如果fetch_expire_info返回空且之前有有效期，可能已过期
-            # 实际过期时下次操作会被服务器拒绝
         QTimer.singleShot(60000, _check_expire)
+
+        # 每小时静默检查更新
+        def _hourly_update_check():
+            upd = kauth.check_update()
+            if upd.get("has_update"):
+                from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton
+                from PySide6.QtCore import Qt
+                import webbrowser
+                dlg = QDialog()
+                dlg.setWindowTitle("需要更新")
+                dlg.setFixedSize(360, 200)
+                dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+                dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+                lay = QVBoxLayout(dlg); lay.setContentsMargins(0,0,0,0)
+                card = QFrame(); card.setStyleSheet("background:white;border-radius:16px;")
+                lay.addWidget(card)
+                cl = QVBoxLayout(card); cl.setContentsMargins(28,28,28,24); cl.setSpacing(12)
+                title = QLabel("发现新版本")
+                title.setStyleSheet("font-size:16px;font-weight:700;color:#0f172a;")
+                cl.addWidget(title)
+                msg = QLabel("新版本 {}，建议更新后继续使用。".format(upd.get("version","")))
+                msg.setStyleSheet("font-size:13px;color:#64748b;")
+                cl.addWidget(msg)
+                cl.addStretch(1)
+                btn = QPushButton("立即更新")
+                btn.setFixedHeight(40); btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setStyleSheet("QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2563eb,stop:1 #3b82f6);color:white;border:none;border-radius:10px;font-size:14px;font-weight:600;}QPushButton:hover{background:#1d4ed8;}")
+                btn.clicked.connect(lambda: (webbrowser.open(upd["download_url"]) if upd.get("download_url") else None, dlg.accept()))
+                cl.addWidget(btn)
+                dlg.exec()
+        QTimer.singleShot(3600000, _hourly_update_check)
 
     return app.exec()
 

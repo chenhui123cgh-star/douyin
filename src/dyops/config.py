@@ -37,6 +37,7 @@ class AppConfig:
     kauth_program_secret: str = "0utYmvaBhdxznhqK"
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
     kauth_platform_type: str = "python_pc"
+    app_version: str = "1.0.0"  # 本地版本号，与Kauth后台版本号对比，小于则提示更新
 
     def resolved_edge_executable(self) -> Optional[Path]:
         if self.edge_executable and self.edge_executable.is_file():

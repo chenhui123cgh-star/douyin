@@ -241,16 +241,26 @@ class KauthClient:
             return AuthSession(success=False, message="网络错误：{}".format(exc))
 
     def check_update(self) -> dict:
-        """检查脚本更新，返回 {has_update, version, description, download_url}。"""
-        result = {"has_update": False, "version": "", "description": ""}
+        """检查脚本更新，服务器版本号大于本地则返回更新信息。"""
+        result = {"has_update": False, "version": "", "description": "", "download_url": ""}
         if not self.available():
             return result
         try:
             r = self._sdk.getNewestScript("main")
             if r.success and r.versionNumber:
-                result["has_update"] = True
-                result["version"] = r.versionNumber
-                result["description"] = r.versionDescription
+                def _ver_tuple(v):
+                    parts = []
+                    for x in str(v).split("."):
+                        try: parts.append(int(x))
+                        except ValueError: parts.append(0)
+                    return tuple(parts)
+                if _ver_tuple(r.versionNumber) > _ver_tuple(self._config.app_version):
+                    result["has_update"] = True
+                    result["version"] = r.versionNumber
+                    result["description"] = r.versionDescription
+                    dl = self._sdk.getScriptDownload("main", r.versionNumber)
+                    if dl.success and dl.downloadUrl:
+                        result["download_url"] = dl.downloadUrl
         except Exception:  # noqa: BLE001
             pass
         return result
