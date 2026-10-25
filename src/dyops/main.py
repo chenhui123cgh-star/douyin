@@ -91,43 +91,89 @@ def main() -> int:
     )
     _style_all_comboboxes(window)
     window.show()
+    # 手动检查更新（不管是否dev模式都连接）
+    def _manual_check_update():
+        with open("D:/抖鲸私信助手/debug_update.txt", "w", encoding="utf-8") as f:
+            f.write("clicked\n")
+        window.check_update_btn.setText("检查中…")
+        window.check_update_btn.setEnabled(False)
+        app.processEvents()
+        try:
+            with open("D:/抖鲸私信助手/debug_update.txt", "a", encoding="utf-8") as f:
+                f.write("checking, available={}\n".format(kauth.available()))
+            if kauth.available():
+                upd = kauth.check_update()
+            else:
+                upd = {"has_update": False}
+            with open("D:/抖鲸私信助手/debug_update.txt", "a", encoding="utf-8") as f:
+                f.write("upd={}\n".format(upd))
+        except Exception as e:
+            import traceback
+            upd = {"has_update": False, "error": str(e)}
+            with open("D:/抖鲸私信助手/debug_update.txt", "a", encoding="utf-8") as f:
+                f.write("error: {}\n{}".format(e, traceback.format_exc()))
+        window.check_update_btn.setText("检查更新")
+        window.check_update_btn.setEnabled(True)
+        from PySide6.QtWidgets import QMessageBox
+        if upd.get("error"):
+            QMessageBox.critical(None, "检查更新", "错误：" + upd["error"])
+            return
+        if upd.get("has_update"):
+            import webbrowser
+            from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QHBoxLayout
+            from PySide6.QtCore import Qt
+            dlg = QDialog(None)
+            dlg.setWindowTitle("发现新版本")
+            dlg.setFixedSize(340, 180)
+            dlg.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
+            lay = QVBoxLayout(dlg); lay.setContentsMargins(24,24,24,20); lay.setSpacing(10)
+            title = QLabel("发现新版本")
+            title.setStyleSheet("font-size:16px;font-weight:700;color:#0f172a;")
+            lay.addWidget(title)
+            msg = QLabel("新版本 {}，是否立即下载更新？".format(upd.get("version","")))
+            msg.setStyleSheet("font-size:13px;color:#64748b;")
+            lay.addWidget(msg)
+            lay.addStretch(1)
+            btn_row = QHBoxLayout(); btn_row.addStretch(1)
+            btn_no = QPushButton("稍后")
+            btn_no.setFixedHeight(36); btn_no.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_no.setStyleSheet("QPushButton{border:1px solid #e2e8f0;background:white;color:#64748b;border-radius:8px;padding:0 20px;font-size:13px;}QPushButton:hover{background:#f1f5f9;}")
+            btn_no.clicked.connect(dlg.reject)
+            btn_yes = QPushButton("立即更新")
+            btn_yes.setFixedHeight(36); btn_yes.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_yes.setStyleSheet("QPushButton{background:#2563eb;color:white;border:none;border-radius:8px;padding:0 20px;font-size:13px;font-weight:600;}QPushButton:hover{background:#1d4ed8;}")
+            def _go():
+                url = kauth.get_update_download_url(upd.get("version",""))
+                if url: webbrowser.open(url)
+                dlg.accept()
+            btn_yes.clicked.connect(_go)
+            btn_row.addWidget(btn_no); btn_row.addWidget(btn_yes)
+            lay.addLayout(btn_row)
+            dlg.exec()
+        else:
+            from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
+            from PySide6.QtCore import Qt, QTimer
+            toast = QFrame(None)
+            toast.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.ToolTip | Qt.WindowType.WindowStaysOnTopHint)
+            toast.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            tl = QVBoxLayout(toast); tl.setContentsMargins(24,14,24,14)
+            msg = QLabel("已是最新版本")
+            msg.setStyleSheet("color:white;font-size:13px;font-weight:600;background:transparent;")
+            msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tl.addWidget(msg)
+            toast.setStyleSheet("QFrame{background:rgba(15,23,42,0.92);border-radius:10px;}")
+            toast.adjustSize()
+            from PySide6.QtGui import QGuiApplication
+            screen = QGuiApplication.primaryScreen().geometry()
+            toast.move(screen.center().x()-toast.width()//2, screen.center().y()-toast.height()//2)
+            toast.show()
+            QTimer.singleShot(2000, toast.close)
+    window.check_update_btn.clicked.connect(_manual_check_update)
+
     if kauth.available() and not dev_mode["on"]:
         window.user_name_label.setText(kauth.current_username or "已登录")
         if expire_text:
             window.user_expire_label.setText(expire_text)
-
-        # 手动检查更新
-        def _manual_check_update():
-            upd = kauth.check_update()
-            if upd.get("has_update"):
-                from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton
-                from PySide6.QtCore import Qt
-                import webbrowser
-                dlg = QDialog()
-                dlg.setWindowTitle("需要更新")
-                dlg.setFixedSize(360, 200)
-                dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-                dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-                lay = QVBoxLayout(dlg); lay.setContentsMargins(0,0,0,0)
-                card = QFrame(); card.setStyleSheet("background:white;border-radius:16px;")
-                lay.addWidget(card)
-                cl = QVBoxLayout(card); cl.setContentsMargins(28,28,28,24); cl.setSpacing(12)
-                title = QLabel("发现新版本")
-                title.setStyleSheet("font-size:16px;font-weight:700;color:#0f172a;")
-                cl.addWidget(title)
-                msg = QLabel("新版本 {}，建议更新后继续使用。".format(upd.get("version","")))
-                msg.setStyleSheet("font-size:13px;color:#64748b;")
-                cl.addWidget(msg)
-                cl.addStretch(1)
-                btn = QPushButton("立即更新")
-                btn.setFixedHeight(40); btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn.setStyleSheet("QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2563eb,stop:1 #3b82f6);color:white;border:none;border-radius:10px;font-size:14px;font-weight:600;}QPushButton:hover{background:#1d4ed8;}")
-                btn.clicked.connect(lambda: (webbrowser.open(upd["download_url"]) if upd.get("download_url") else None, dlg.accept()))
-                cl.addWidget(btn)
-                dlg.exec()
-            else:
-                window.statusBar().showMessage("已是最新版本", 3000)
-        window.check_update_btn.clicked.connect(_manual_check_update)
 
         if need_update:
             from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout

@@ -258,12 +258,19 @@ class KauthClient:
                     result["has_update"] = True
                     result["version"] = r.versionNumber
                     result["description"] = r.versionDescription
-                    dl = self._sdk.getScriptDownload("main", r.versionNumber)
-                    if dl.success and dl.downloadUrl:
-                        result["download_url"] = dl.downloadUrl
         except Exception:  # noqa: BLE001
             pass
         return result
+
+    def get_update_download_url(self, version: str) -> str:
+        """获取更新下载地址。"""
+        try:
+            dl = self._sdk.getScriptDownload("main", version)
+            if dl.success and dl.downloadUrl:
+                return dl.downloadUrl
+        except Exception:
+            pass
+        return ""
 
     def check_server_time(self) -> tuple[bool, str]:
         """校验本地时间与服务器时间差，超过 5 分钟视为异常。"""

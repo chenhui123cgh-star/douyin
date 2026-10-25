@@ -228,7 +228,7 @@ class MainWindow(QMainWindow):
             "border-radius:8px;}"
         )
         uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(12,10,12,10); uc_lay.setSpacing(3)
+        uc_lay.setContentsMargins(12,10,12,10); uc_lay.setSpacing(4)
         uc_row = QHBoxLayout(); uc_row.setSpacing(6)
         self.user_title_label = QLabel("当前账号")
         self.user_title_label.setStyleSheet("color:#64748b;font-size:10px;background:transparent;")
@@ -238,14 +238,15 @@ class MainWindow(QMainWindow):
         self.user_expire_label = QLabel("")
         self.user_expire_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
         uc_lay.addLayout(uc_row)
+        uc_lay.addWidget(self.user_expire_label)
         self.check_update_btn = QPushButton("检查更新")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.setFixedHeight(24)
         self.check_update_btn.setStyleSheet(
-            "QPushButton{border:none;color:#94a3b8;font-size:11px;background:transparent;text-align:left;padding:0;}"
-            "QPushButton:hover{color:#3b82f6;}"
+            "QPushButton{background:rgba(59,130,246,0.15);color:#93c5fd;font-size:10px;border:none;border-radius:12px;padding:0 12px;}"
+            "QPushButton:hover{background:rgba(59,130,246,0.3);color:#bfdbfe;}"
         )
-        uc_lay.addWidget(self.check_update_btn)
-        uc_lay.addWidget(self.user_expire_label)
+        uc_lay.addWidget(self.check_update_btn, 0, Qt.AlignmentFlag.AlignLeft)
         sidebar_layout.addWidget(self.user_card)
 
         shell.addWidget(sidebar)

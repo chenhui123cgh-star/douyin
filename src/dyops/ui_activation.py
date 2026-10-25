@@ -139,7 +139,7 @@ def _logo_pix(path: Path, size: int, radius: int) -> QPixmap:
 
 
 class _BrandPanel(QFrame):
-    """石墨炭黑品牌区：渐变底 + 静态辉光 + 点阵（自绘）。"""
+    """品牌区：深蓝渐变 + 流动光斑动态效果。"""
 
     def __init__(self, logo_path: str, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -147,8 +147,18 @@ class _BrandPanel(QFrame):
         p = Path(logo_path)
         if p.exists():
             self._wm = QPixmap(str(p))
+        self._t = 0
+        from PySide6.QtCore import QTimer
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(50)
+
+    def _tick(self):
+        self._t += 0.015
+        self.update()
 
     def paintEvent(self, e):
+        import math
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect()
@@ -158,13 +168,26 @@ class _BrandPanel(QFrame):
         grad.setColorAt(1.0, QColor("#0f172a"))
         p.fillRect(r, grad)
 
-        #  subtle highlight at top
-        g = QRadialGradient(QPointF(r.width()*0.5, r.height()*0.1), 200)
-        g.setColorAt(0.0, QColor(59, 130, 246, 30))
-        g.setColorAt(1.0, QColor(59, 130, 246, 0))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(g)
-        p.drawEllipse(QPointF(r.width()*0.5, r.height()*0.1), 200, 200)
+
+        # 流动光斑1
+        x1 = r.width() * (0.3 + 0.25 * math.sin(self._t))
+        y1 = r.height() * (0.25 + 0.15 * math.cos(self._t * 0.8))
+        g1 = QRadialGradient(QPointF(x1, y1), 180)
+        g1.setColorAt(0.0, QColor(59, 130, 246, 40))
+        g1.setColorAt(1.0, QColor(59, 130, 246, 0))
+        p.setBrush(g1)
+        p.drawEllipse(QPointF(x1, y1), 180, 180)
+
+        # 流动光斑2
+        x2 = r.width() * (0.7 + 0.2 * math.cos(self._t * 0.7))
+        y2 = r.height() * (0.7 + 0.15 * math.sin(self._t * 0.9))
+        g2 = QRadialGradient(QPointF(x2, y2), 150)
+        g2.setColorAt(0.0, QColor(99, 102, 241, 30))
+        g2.setColorAt(1.0, QColor(99, 102, 241, 0))
+        p.setBrush(g2)
+        p.drawEllipse(QPointF(x2, y2), 150, 150)
+
         p.end()
 
 
