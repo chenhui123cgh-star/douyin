@@ -1,8 +1,7 @@
-"""抖鲸私信助手 · 启动激活窗口（现代商务 · 横版分栏 · 全新排版）。
+"""抖鲸私信助手 · 启动激活窗口（现代商务 · 竖版单列）。
 
 完全重写，不复用旧版任何 UI 与排版：
-- 横向分栏布局：左侧深海军蓝品牌区（logo / 产品名 / 运行状态胶囊 / 装饰水印），
-  右侧白色表单区（公告栏 + 三段页签 + 表单堆栈）。
+- 竖向单列布局：品牌栏、公告、三段页签、表单堆栈依次排列。
 - 三段页签：登录 / 注册 / 账户管理；账户管理页以「图标卡片」进入
   卡密续费 / 以卡充卡 / 解绑设备 / 卡密解绑 / 修改密码 五个子表单。
 - 无副标题；窗口控制按钮置于品牌区右上角。
@@ -22,8 +21,7 @@ from PySide6.QtCore import (
     QTimer, Signal, QThread,
 )
 from PySide6.QtGui import (
-    QColor, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient,
+    QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect,
@@ -51,10 +49,9 @@ TAB_REGISTER = 1
 TAB_MANAGE = 2
 
 # ---------------- 窗口尺寸 ----------------
-_WIN_W, _WIN_H = 920, 600
-_SHADOW = 22          # 窗口四周阴影留白
-_LEFT_W = 336         # 品牌区宽度
-_DRAG_H = 116          # 顶部拖动热区高度（按钮行 + 公告行）
+_WIN_W, _WIN_H = 450, 520
+_SHADOW = 18          # 窗口四周阴影留白
+_DRAG_H = 82          # 顶部拖动热区高度
 
 # ---------------- 内嵌线性图标（24x24 viewBox，stroke 风格） ----------------
 
@@ -138,59 +135,6 @@ def _logo_pix(path: Path, size: int, radius: int) -> QPixmap:
     return out
 
 
-class _BrandPanel(QFrame):
-    """品牌区：深蓝渐变 + 流动光斑动态效果。"""
-
-    def __init__(self, logo_path: str, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self._wm = QPixmap()
-        p = Path(logo_path)
-        if p.exists():
-            self._wm = QPixmap(str(p))
-        self._t = 0
-        from PySide6.QtCore import QTimer
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(50)
-
-    def _tick(self):
-        self._t += 0.015
-        self.update()
-
-    def paintEvent(self, e):
-        import math
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = self.rect()
-
-        grad = QLinearGradient(r.topLeft(), r.bottomRight())
-        grad.setColorAt(0.0, QColor("#1e3a5f"))
-        grad.setColorAt(1.0, QColor("#0f172a"))
-        p.fillRect(r, grad)
-
-        p.setPen(Qt.PenStyle.NoPen)
-
-        # 流动光斑1
-        x1 = r.width() * (0.3 + 0.25 * math.sin(self._t))
-        y1 = r.height() * (0.25 + 0.15 * math.cos(self._t * 0.8))
-        g1 = QRadialGradient(QPointF(x1, y1), 180)
-        g1.setColorAt(0.0, QColor(59, 130, 246, 40))
-        g1.setColorAt(1.0, QColor(59, 130, 246, 0))
-        p.setBrush(g1)
-        p.drawEllipse(QPointF(x1, y1), 180, 180)
-
-        # 流动光斑2
-        x2 = r.width() * (0.7 + 0.2 * math.cos(self._t * 0.7))
-        y2 = r.height() * (0.7 + 0.15 * math.sin(self._t * 0.9))
-        g2 = QRadialGradient(QPointF(x2, y2), 150)
-        g2.setColorAt(0.0, QColor(99, 102, 241, 30))
-        g2.setColorAt(1.0, QColor(99, 102, 241, 0))
-        p.setBrush(g2)
-        p.drawEllipse(QPointF(x2, y2), 150, 150)
-
-        p.end()
-
-
 class _CheckBox(QCheckBox):
     """自绘勾选框：蓝底白勾圆角指示器，不依赖外部资源（修复 QSS 图片失效问题）。"""
 
@@ -222,7 +166,7 @@ class _CheckBox(QCheckBox):
             path.lineTo(QPointF(r.x() + 13.0, r.center().y() - 3.4))
             p.drawPath(path)
         else:
-            p.setPen(QPen(QColor("#2563EB") if hover else QColor("#CBD5E1"), 1.5))
+            p.setPen(QPen(QColor("#2563EB") if hover else QColor("#C8D1DC"), 1.5))
             p.setBrush(QColor("#FFFFFF"))
             p.drawRoundedRect(r, 5, 5)
         p.setPen(QColor("#475569"))
@@ -261,9 +205,9 @@ class _TabSlider(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 "QToolButton{background:transparent;border:none;border-radius:9px;"
-                "color:#64748B;font-size:13px;font-weight:600;min-height:32px;padding:0 6px;}"
-                "QToolButton:hover{color:#1E40AF;}"
-                "QToolButton:checked{color:#FFFFFF;}"
+                "color:#667587;font-size:13px;font-weight:600;min-height:32px;padding:0 6px;}"
+                "QToolButton:hover{color:#2563EB;}"
+                "QToolButton:checked{color:#2563EB;}"
             )
             b.clicked.connect(lambda _=False, idx=i: self._click(idx))
             self._group.addButton(b, i)
@@ -333,15 +277,15 @@ class _TabSlider(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#EEF2F7"))
+        p.setBrush(QColor("#F2F4F7"))
         p.drawRoundedRect(QRectF(r), 12, 12)
         if self._slider_w > 0:
             iy = 4.0
             sr = QRectF(self._slider_x, iy,
                         self._slider_w, r.height() - iy * 2)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#2563EB"))
-            p.drawRoundedRect(sr, 9, 9)
+            p.setBrush(QColor("#E3EEFC"))
+            p.drawRoundedRect(sr, 8, 8)
         p.end()
 
     def showEvent(self, e):
@@ -430,26 +374,23 @@ class ActivationWindow(QDialog):
         """构建控件样式。"""
         return {
             "input": (
-                "QLineEdit{background:#F8FAFC;border:1px solid #E2E8F0;"
-                "border-radius:10px;padding:0 14px;font-size:13.5px;"
+                "QLineEdit{background:#FFFFFF;border:1px solid #CCD5DF;"
+                "border-radius:7px;padding:0 12px;font-size:13px;"
                 "color:#0F172A;selection-background-color:#DBEAFE;}"
-                "QLineEdit:hover{border-color:#CBD5E1;}"
-                "QLineEdit:focus{background:#FFFFFF;border:1.5px solid #2563EB;}"
+                "QLineEdit:hover{border-color:#AAB7C5;}"
+                "QLineEdit:focus{border:1px solid #2563EB;}"
             ),
             "submit": (
-                "QPushButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 #3B82F6,stop:1 #2563EB);color:#FFFFFF;border:none;"
-                "border-radius:10px;font-size:15px;font-weight:600;}"
-                "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 #2563EB,stop:1 #1D4ED8);}"
-                "QPushButton:pressed{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-                "stop:0 #1D4ED8,stop:1 #1E40AF);}"
-                "QPushButton:disabled{background:#9DB8E8;color:#EAF1FF;}"
+                "QPushButton{background:#2563EB;color:#FFFFFF;border:none;"
+                "border-radius:7px;font-size:14px;font-weight:600;}"
+                "QPushButton:hover{background:#1D4ED8;}"
+                "QPushButton:pressed{background:#1E40AF;}"
+                "QPushButton:disabled{background:#B8C7D6;color:#F8FAFC;}"
             ),
             "link": (
-                "QPushButton{border:none;color:#2563EB;font-size:12.5px;"
-                "background:transparent;min-height:20px;padding:0 4px;font-weight:600;}"
-                "QPushButton:hover{color:#1D4ED8;text-decoration:underline;}"
+                "QPushButton{border:none;color:#2563EB;font-size:12px;"
+                "background:transparent;min-height:20px;padding:0 2px;font-weight:600;}"
+                "QPushButton:hover{color:#1D4ED8;}"
             ),
             "back": (
                 "QPushButton{border:none;color:#64748B;font-size:12.5px;"
@@ -457,16 +398,16 @@ class ActivationWindow(QDialog):
                 "QPushButton:hover{color:#2563EB;}"
             ),
             "winbtn": (
-                "QPushButton{background:transparent;border:none;border-radius:8px;"
-                "color:#64748B;font-size:19px;font-weight:500;min-width:46px;max-width:46px;"
-                "min-height:32px;max-height:32px;}"
-                "QPushButton:hover{background:#F1F5F9;color:#0F172A;}"
+                "QPushButton{background:transparent;border:none;border-radius:6px;"
+                "color:#64748B;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
+                "min-height:30px;max-height:30px;}"
+                "QPushButton:hover{background:#F0F3F6;color:#243447;}"
             ),
             "winbtn_close": (
-                "QPushButton{background:transparent;border:none;border-radius:8px;"
-                "color:#64748B;font-size:19px;font-weight:500;min-width:46px;max-width:46px;"
-                "min-height:32px;max-height:32px;}"
-                "QPushButton:hover{background:#FEE2E2;color:#DC2626;}"
+                "QPushButton{background:transparent;border:none;border-radius:6px;"
+                "color:#64748B;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
+                "min-height:30px;max-height:30px;}"
+                "QPushButton:hover{background:#F5E9E8;color:#A6423A;}"
             ),
             "dev": (
                 "QPushButton{border:none;color:#94A3B8;font-size:11px;"
@@ -474,8 +415,8 @@ class ActivationWindow(QDialog):
                 "QPushButton:hover{color:#2563EB;text-decoration:underline;}"
             ),
             "mcard": (
-                "QFrame#mCard{background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;}"
-                "QFrame#mCard:hover{background:#EFF6FF;border:1px solid #93C5FD;}"
+                "QFrame#mCard{background:#FFFFFF;border:1px solid #DCE3EA;border-radius:7px;}"
+                "QFrame#mCard:hover{background:#F5F9FD;border:1px solid #B8D0E5;}"
             ),
         }
 
@@ -488,147 +429,75 @@ class ActivationWindow(QDialog):
 
         shell = QFrame(self)
         shell.setObjectName("activationShell")
-        shell.setStyleSheet("QFrame#activationShell{background:transparent;}")
+        shell.setStyleSheet(
+            "QFrame#activationShell{background:#FFFFFF;border:1px solid #E0E4E9;"
+            "border-radius:12px;}"
+        )
 
         shadow = QGraphicsDropShadowEffect(shell)
-        shadow.setBlurRadius(46)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(15, 23, 42, 90))
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(30, 50, 70, 32))
         shell.setGraphicsEffect(shadow)
 
-        row = QHBoxLayout(shell)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
-        row.addWidget(self._build_brand(shell))
-        row.addWidget(self._build_form(shell), 1)
+        content = QVBoxLayout(shell)
+        content.setContentsMargins(20, 14, 20, 12)
+        content.setSpacing(0)
+        content.addLayout(self._build_header(shell))
+        content.addSpacing(14)
+        content.addWidget(self._build_form(shell))
 
         root.addWidget(shell)
 
-    # ---- 深海军蓝品牌区 ----
-    def _build_brand(self, parent: QWidget) -> QFrame:
-        logo_path = str(self._logo_file())
-        panel = _BrandPanel(logo_path, parent)
-        panel.setObjectName("brandPanel")
-        panel.setFixedWidth(_LEFT_W)
-        panel.setStyleSheet(
-            "QFrame#brandPanel{background:transparent;"
-            "border-top-left-radius:18px;border-bottom-left-radius:18px;}"
-        )
-
-        v = QVBoxLayout(panel)
-        v.setContentsMargins(22, 14, 22, 18)
-        v.setSpacing(0)
-
-        v.addStretch(4)
-
-        # 中央 logo（带蓝色辉光）
-        logo_lb = QLabel(panel)
-        logo_lb.setPixmap(_logo_pix(self._logo_file(), 96, 26))
-        logo_lb.setFixedSize(96, 96)
-        logo_lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        glow = QGraphicsDropShadowEffect(logo_lb)
-        glow.setBlurRadius(38)
-        glow.setOffset(0, 0)
-        glow.setColor(QColor(59, 130, 246, 150))
-        logo_lb.setGraphicsEffect(glow)
-        v.addWidget(logo_lb, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        v.addSpacing(16)
-
-        name = QLabel("抖鲸私信助手", panel)
-        name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        name.setStyleSheet(
-            "color:#FFFFFF;font-size:24px;font-weight:700;background:transparent;"
-        )
-        v.addWidget(name)
-
-        v.addSpacing(14)
-
-        # 名称下方细装饰线
-        line = QFrame(panel)
-        line.setFixedSize(44, 2)
-        line.setStyleSheet(
-            "QFrame{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-            "stop:0 rgba(255,255,255,0),stop:0.5 rgba(255,255,255,0.32),"
-            "stop:1 rgba(255,255,255,0));border:none;}"
-        )
-        v.addWidget(line, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        v.addSpacing(16)
-
-        # 运行状态胶囊
-        pill = QFrame(panel)
-        pill.setFixedHeight(30)
-        pill.setStyleSheet(
-            "QFrame{background:rgba(255,255,255,0.10);"
-            "border:1px solid rgba(255,255,255,0.16);border-radius:15px;}"
-        )
-        ph = QHBoxLayout(pill)
-        ph.setContentsMargins(15, 0, 15, 0)
-        ph.setSpacing(7)
-        dot = QLabel("●", pill)
-        dot.setStyleSheet("color:#94A3B8;font-size:9px;background:transparent;")
-        st = QLabel("检测中…", pill)
-        st.setStyleSheet("color:#DCE6F5;font-size:12px;font-weight:600;background:transparent;")
-        ph.addWidget(dot)
-        ph.addWidget(st)
-        v.addWidget(pill, 0, Qt.AlignmentFlag.AlignHCenter)
-        self._pill_dot = dot
-        self._pill_st = st
-        pill.hide()
-
-        v.addStretch(5)
-        self._set_service_status()
-        return panel
-
-    def _set_service_status(self):
-        """服务状态提示已移除。"""
-        return
-
-    # ---- 白色表单区 ----
-    def _build_form(self, parent: QWidget) -> QFrame:
-        panel = QFrame(parent)
-        panel.setObjectName("formPanel")
-        panel.setStyleSheet(
-            "QFrame#formPanel{background:#FFFFFF;"
-            "border-top-right-radius:18px;border-bottom-right-radius:18px;}"
-        )
-
-        v = QVBoxLayout(panel)
-        v.setContentsMargins(40, 6, 16, 16)
-        v.setSpacing(0)
-
-        # 顶部：窗口控制按钮行（右对齐，左侧留白；页签不贴顶）
+    # ---- 顶部品牌栏 ----
+    def _build_header(self, parent: QWidget) -> QHBoxLayout:
         h = QHBoxLayout()
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(12)
+        h.setSpacing(11)
+
+        logo = QLabel(parent)
+        logo.setPixmap(_logo_pix(self._logo_file(), 36, 9))
+        logo.setFixedSize(36, 36)
+        h.addWidget(logo)
+
+        name = QLabel("抖鲸私信助手", parent)
+        name.setStyleSheet("color:#243447;font-size:16px;font-weight:700;background:transparent;")
+        h.addWidget(name)
         h.addStretch(1)
-        mini = QPushButton("─", panel)
+
+        mini = QPushButton("─", parent)
         mini.setCursor(Qt.CursorShape.PointingHandCursor)
         mini.setStyleSheet(self._qss["winbtn"])
         mini.clicked.connect(self.showMinimized)
-        close = QPushButton("×", panel)
+        close = QPushButton("×", parent)
         close.setCursor(Qt.CursorShape.PointingHandCursor)
         close.setStyleSheet(self._qss["winbtn_close"])
         close.clicked.connect(self.reject)
-        h.addWidget(mini, 0, Qt.AlignmentFlag.AlignVCenter)
-        h.addWidget(close, 0, Qt.AlignmentFlag.AlignVCenter)
-        v.addLayout(h)
-        v.addSpacing(10)
+        h.addWidget(mini)
+        h.addWidget(close)
+        return h
 
-        # 公告横幅（全宽信息条，在页签上方）
+    # ---- 公告、页签与表单 ----
+    def _build_form(self, parent: QWidget) -> QFrame:
+        panel = QFrame(parent)
+        panel.setObjectName("formPanel")
+        panel.setStyleSheet("QFrame#formPanel{background:transparent;border:none;}")
+
+        v = QVBoxLayout(panel)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
         v.addWidget(self._build_notice(panel))
-        v.addSpacing(14)
+        v.addSpacing(12)
 
-        # 居中内容列：页签 + 表单堆栈（收敛宽度，不撑满表单区）
         col = QWidget(panel)
-        col.setFixedWidth(380)
+        col.setFixedWidth(340)
         col.setStyleSheet("background:transparent;")
         cv = QVBoxLayout(col)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(0)
         cv.addWidget(self._build_tabs(col))
-        cv.addSpacing(18)
+        cv.addSpacing(12)
 
         self._stack = QStackedWidget(col)
         self._stack.setStyleSheet("QStackedWidget{background:transparent;}")
@@ -641,17 +510,19 @@ class ActivationWindow(QDialog):
         self._build_recharge_ka()
         self._build_unbind_card()
         cv.addWidget(self._stack, 1)
-        cv.addSpacing(12)
+        cv.addSpacing(6)
 
         self._hint = QLabel("", col)
-        self._hint.setFixedHeight(20)
+        self._hint.setFixedHeight(18)
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._hint.setStyleSheet("font-size:12px;color:#94A3B8;background:transparent;")
+        self._hint.setStyleSheet("font-size:12px;color:#7C8793;background:transparent;")
         cv.addWidget(self._hint)
 
         v.addWidget(col, 0, Qt.AlignmentFlag.AlignHCenter)
         v.addStretch(1)
-        v.addLayout(self._build_bottom(panel))
+        footer = self._build_bottom(panel)
+        footer.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        v.addLayout(footer)
         return panel
 
     # ---- 底部（开发者入口） ----
@@ -663,17 +534,17 @@ class ActivationWindow(QDialog):
         dv.setCursor(Qt.CursorShape.PointingHandCursor)
         dv.setStyleSheet(self._qss["dev"])
         dv.clicked.connect(self._enter_dev)
-        h.addWidget(dv)
-        h.addStretch(1)
+        h.addWidget(dv, 0, Qt.AlignmentFlag.AlignCenter)
         return h
 
     # ---- 公告横幅（完整宽度） ----
     def _build_notice(self, parent: QWidget) -> QFrame:
         nb = QFrame(parent)
         nb.setObjectName("noticeBar")
-        nb.setFixedHeight(38)
+        nb.setFixedHeight(32)
         nb.setStyleSheet(
-            "QFrame#noticeBar{background:#F0F7FF;border:1px solid #DBEAFE;border-radius:10px;}"
+            "QFrame#noticeBar{background:#F1F6FE;border:1px solid #D8E6F8;"
+            "border-left:3px solid #60A5FA;border-radius:7px;}"
             "QFrame#noticeBar QLabel{background:transparent;}"
         )
         h = QHBoxLayout(nb)
@@ -683,7 +554,7 @@ class ActivationWindow(QDialog):
         bell.setPixmap(_pix_from_svg(_SVG_TEMPLATE.format(color="#2563EB", body=_SVG_BODIES["bell"]), 15))
         bell.setFixedSize(15, 15)
         self._nt = _MarqueeLabel(nb)
-        self._nt.setStyleSheet("color:#1D4ED8;font-size:12px;background:transparent;")
+        self._nt.setStyleSheet("color:#35516D;font-size:12px;font-weight:500;background:transparent;")
         h.addWidget(bell)
         h.addWidget(self._nt, 1)
         return nb
@@ -707,10 +578,10 @@ class ActivationWindow(QDialog):
     def _field(self, ph: str, icon: Optional[str] = None, password: bool = False) -> QLineEdit:
         e = QLineEdit()
         e.setPlaceholderText(ph)
-        e.setFixedHeight(46)
+        e.setFixedHeight(42)
         e.setStyleSheet(self._qss["input"])
         if icon:
-            e.addAction(_svg_icon(_SVG_BODIES[icon], "#94A3B8", 17),
+            e.addAction(_svg_icon(_SVG_BODIES[icon], "#8997A4", 17),
                         QLineEdit.ActionPosition.LeadingPosition)
         if password:
             e.setEchoMode(QLineEdit.EchoMode.Password)
@@ -880,7 +751,7 @@ class ActivationWindow(QDialog):
 
         tile = QFrame(card)
         tile.setFixedSize(40, 40)
-        tile.setStyleSheet("QFrame{background:#EAF2FE;border-radius:10px;}")
+        tile.setStyleSheet("QFrame{background:#EAF2FE;border-radius:7px;}")
         tl = QHBoxLayout(tile)
         tl.setContentsMargins(0, 0, 0, 0)
         ic = QLabel(tile)
@@ -919,7 +790,7 @@ class ActivationWindow(QDialog):
 
     def _submit(self, text: str, page: int) -> QPushButton:
         b = QPushButton(text)
-        b.setFixedHeight(46)
+        b.setFixedHeight(42)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setStyleSheet(self._qss["submit"])
         b.clicked.connect(lambda _=False, p=page: self._submit_page(p))
@@ -1067,7 +938,7 @@ class ActivationWindow(QDialog):
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             x, y = e.position().x(), e.position().y()
-            if y < _DRAG_H or x < _LEFT_W:
+            if y < _DRAG_H:
                 self._drag_offset = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
                 e.accept()
                 return
