@@ -68,6 +68,13 @@ def main() -> int:
                 expire_text = "有效期至 " + info["expire_time"]
             elif info.get("remain_count"):
                 expire_text = "剩余次数 " + str(info["remain_count"])
+
+            # 启动心跳保活
+            def _on_heartbeat_fail(reason):
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.critical(None, "连接已断开", "心跳检测失败：{}，程序即将退出。".format(reason))
+                app.quit()
+            kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
     # ---------------------------------------------------
 
     try:

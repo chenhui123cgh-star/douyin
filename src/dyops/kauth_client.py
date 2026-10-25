@@ -272,6 +272,15 @@ class KauthClient:
             pass
         return ""
 
+    def start_heartbeat(self, on_fail, max_fail: int = 3):
+        """启动心跳保活，每2分钟一次，连续失败max_fail次后回调on_fail。"""
+        if not self.available():
+            return
+        try:
+            self._sdk.autoPong(on_fail, max_fail)
+        except Exception:
+            pass
+
     def check_server_time(self) -> tuple[bool, str]:
         """校验本地时间与服务器时间差，超过 5 分钟视为异常。"""
         if not self.available():
