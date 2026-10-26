@@ -980,13 +980,15 @@ class CollectionLogTests(unittest.TestCase):
                 edge_path=str(edge_path),
             )
             settings = window.settings_page
-            self.assertFalse(settings.auto_solve_check.isChecked())
-            self.assertFalse(service.auto_solve_captcha)
-
-            settings.auto_solve_check.setChecked(True)
-            settings._on_save_auto_solve()
-            self.assertEqual(database.get_setting("auto_solve_captcha", "0"), "1")
+            # 默认开启：新装程序不需要用户手动打开
+            self.assertTrue(settings.auto_solve_check.isChecked())
             self.assertTrue(service.auto_solve_captcha)
+
+            # 关掉后要落库并同步到浏览器服务
+            settings.auto_solve_check.setChecked(False)
+            settings._on_save_auto_solve()
+            self.assertEqual(database.get_setting("auto_solve_captcha", "1"), "0")
+            self.assertFalse(service.auto_solve_captcha)
             window.close()
 
             # 重新打开：开关状态从数据库恢复并同步到浏览器服务
@@ -997,14 +999,36 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=second_service,
                 edge_path=str(edge_path),
             )
-            self.assertTrue(second_window.settings_page.auto_solve_check.isChecked())
-            self.assertTrue(second_service.auto_solve_captcha)
-
-            second_window.settings_page.auto_solve_check.setChecked(False)
-            second_window.settings_page._on_save_auto_solve()
-            self.assertEqual(database.get_setting("auto_solve_captcha", "0"), "0")
+            self.assertFalse(second_window.settings_page.auto_solve_check.isChecked())
             self.assertFalse(second_service.auto_solve_captcha)
+
+            second_window.settings_page.auto_solve_check.setChecked(True)
+            second_window.settings_page._on_save_auto_solve()
+            self.assertEqual(database.get_setting("auto_solve_captcha", "1"), "1")
+            self.assertTrue(second_service.auto_solve_captcha)
             second_window.close()
+
+    def test_auto_solve_defaults_to_enabled(self) -> None:
+        """新装程序默认开启自动验证，用户不需要手动打开。"""
+        edge_path = find_edge_executable()
+        self.assertIsNotNone(edge_path)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = AppConfig(
+                database_path=Path(temp_dir) / "default-auto.db",
+                edge_executable=edge_path,
+            )
+            database = Database(config.database_path)
+            database.initialize()
+            service = EdgeBrowserService(config)
+            window = MainWindow(
+                database=database,
+                credentials=CredentialStore(),
+                browser_service=service,
+                edge_path=str(edge_path),
+            )
+            self.assertTrue(window.settings_page.auto_solve_check.isChecked())
+            self.assertTrue(service.auto_solve_captcha)
+            window.close()
 
     def test_collection_log_hides_internal_user_identifiers(self) -> None:
         message = "用户：MS4wLjABAAAAVERYLONGTOKEN；SecUID: sec-user-123456"

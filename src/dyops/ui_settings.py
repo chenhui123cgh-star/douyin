@@ -184,7 +184,7 @@ class SettingsPage(QWidget):
         """从数据库加载自动验证开关状态。"""
         if self._database is None:
             return
-        enabled = self._database.get_setting("auto_solve_captcha", "0") == "1"
+        enabled = self._database.get_setting("auto_solve_captcha", "1") == "1"
         self.auto_solve_check.setChecked(enabled)
 
     def _sync_global_combo(self) -> None:

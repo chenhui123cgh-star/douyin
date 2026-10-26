@@ -206,7 +206,7 @@ class MainWindow(QMainWindow):
         self.settings_page.set_database(database)
         self.settings_page.auto_solve_changed.connect(self.browser_service.set_auto_solve)
         self.browser_service.set_auto_solve(
-            database.get_setting("auto_solve_captcha", "0") == "1"
+            database.get_setting("auto_solve_captcha", "1") == "1"
         )
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
