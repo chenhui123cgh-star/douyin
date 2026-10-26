@@ -24,7 +24,6 @@ from .ui_common import (
 
 class CommentCollectionPage(QWidget):
     start_requested = Signal(int)
-    phone_start_requested = Signal()
     stop_requested = Signal()
     refresh_requested = Signal()
     push_all_requested = Signal()
@@ -92,14 +91,7 @@ class CommentCollectionPage(QWidget):
         self.replies_option = _TickCheckBox("采集二级评论")
         self.replies_option.setChecked(True)
         self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
-        self.phone_option = _TickCheckBox("采集手机号")
-        self.phone_option.setToolTip(
-            "仅供“开始采集手机号”按钮使用；评论采集时请取消勾选"
-        )
-        self.phone_option._risk_confirmed = False
-        self.phone_option.toggled.connect(self._on_phone_option_toggled)
         options_column.addWidget(self.replies_option)
-        options_column.addWidget(self.phone_option)
         limit_row.addLayout(options_column)
         controls_layout.addLayout(limit_row)
         controls_layout.addWidget(QLabel("采集方式"))
@@ -128,16 +120,12 @@ class CommentCollectionPage(QWidget):
         self.start_button = QPushButton("开始运行")
         self.start_button.setObjectName("primaryButton")
         self.start_button.setFixedSize(96, 36)
-        self.phone_start_button = QPushButton("开始采集手机号")
-        self.phone_start_button.setObjectName("secondaryButton")
-        self.phone_start_button.setFixedSize(118, 36)
         self.stop_button = QPushButton("停止")
         self.stop_button.setFixedSize(64, 36)
         self.stop_button.setVisible(False)
         self.refresh_button = QPushButton("刷新")
         self.refresh_button.setFixedSize(64, 36)
         action_row.addWidget(self.start_button)
-        action_row.addWidget(self.phone_start_button)
         action_row.addWidget(self.stop_button)
         action_row.addWidget(self.refresh_button)
         action_row.addStretch(1)
@@ -294,7 +282,6 @@ class CommentCollectionPage(QWidget):
         self._comment_rows: List[Dict[str, object]] = []
         self._queue_rows: List[Dict[str, object]] = []
         self.start_button.clicked.connect(self._request_start)
-        self.phone_start_button.clicked.connect(self._request_phone_start)
         self.stop_button.clicked.connect(self.stop_requested)
         self.refresh_button.clicked.connect(self.refresh_requested)
         self.configure_filter_button.clicked.connect(
@@ -317,24 +304,6 @@ class CommentCollectionPage(QWidget):
         ):
             widget.textChanged.connect(self.apply_filters)
 
-    def _on_phone_option_toggled(self, checked: bool) -> None:
-        if not checked or self.phone_option._risk_confirmed:
-            return
-        confirmed = show_confirm_dialog(
-            self,
-            "采集手机号",
-            "该功能仅供预览学习使用，风险由使用者自行承担。是否使用？",
-            confirm_text="使用",
-            cancel_text="不使用",
-            danger=True,
-        )
-        if confirmed:
-            self.phone_option._risk_confirmed = True
-        else:
-            self.phone_option.blockSignals(True)
-            self.phone_option.setChecked(False)
-            self.phone_option.blockSignals(False)
-
     def _on_collection_mode_changed(self, index: int) -> None:
         if index < 0 or self.collection_mode.itemData(index) != "full":
             return
@@ -343,7 +312,7 @@ class CommentCollectionPage(QWidget):
         confirmed = show_confirm_dialog(
             self,
             "全量模式",
-            "该接口可能采集到手机号，后果由使用者自行承担。是否使用？",
+            "使用该接口一切后果均有使用者自行承担。是否使用？",
             confirm_text="使用",
             cancel_text="不使用",
             danger=True,
@@ -368,31 +337,11 @@ class CommentCollectionPage(QWidget):
             self.operation_status.setText("采集上限必须是正整数")
             show_floating_toast(self, "采集上限必须是正整数", "warning")
             return
-        if self.phone_option.isChecked():
-            self._show_phone_collection_guard()
-            return
         if not self._queue_rows:
             self.operation_status.setText("请先从视频结果推送视频到评论采集")
             show_floating_toast(self, "请先从视频结果推送视频到评论采集", "warning")
             return
         self.start_requested.emit(limit)
-
-    def _request_phone_start(self) -> None:
-        if not self.phone_option.isChecked():
-            self.operation_status.setText("请先勾选“采集手机号”")
-            self.operation_status.show()
-            show_floating_toast(self, "请先勾选“采集手机号”", "warning")
-            return
-        self.phone_start_requested.emit()
-
-    def _show_phone_collection_guard(self) -> None:
-        show_floating_toast(
-            self,
-            "请取消“采集手机号”后，再开始评论采集\n"
-            "“采集手机号”仅供“开始采集手机号”按钮使用",
-            "warning",
-            duration=3600,
-        )
 
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
@@ -699,8 +648,6 @@ class CommentCollectionPage(QWidget):
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
         self.start_button.setVisible(not busy)
-        self.phone_start_button.setVisible(not busy)
-        self.phone_option.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.refresh_button.setEnabled(not busy)
         if message:

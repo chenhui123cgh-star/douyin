@@ -294,7 +294,6 @@ class MainWindow(QMainWindow):
         self.video_record_saved.connect(self._video_record_saved)
         self.comment_batch_saved.connect(self._comment_batch_saved)
         self.comment_page.start_requested.connect(self.start_comment_collection)
-        self.comment_page.phone_start_requested.connect(self.start_phone_collection)
         self.comment_page.stop_requested.connect(self.stop_current_task)
         self.comment_page.refresh_requested.connect(self.refresh_comment_page)
         self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
