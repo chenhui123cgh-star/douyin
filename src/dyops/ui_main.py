@@ -177,7 +177,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(brand_area)
 
         self.stack = QStackedWidget()
-        self.overview_page = OverviewPage()
+        self.overview_page = OverviewPage(database=database)
         self.accounts_page = AccountsPage(edge_path=edge_path)
         self.video_page = VideoCollectionPage()
         self.comment_page = CommentCollectionPage()
@@ -223,31 +223,36 @@ class MainWindow(QMainWindow):
         self.user_card = QFrame()
         self.user_card.setObjectName("userCard")
         self.user_card.setStyleSheet(
-            "#userCard{background:rgba(255,255,255,0.06);"
-            "border-top:1px solid rgba(255,255,255,0.08);"
-            "border-radius:8px;}"
+            "#userCard{background:rgba(255,255,255,0.08);"
+            "border:1px solid rgba(255,255,255,0.1);"
+            "border-radius:10px;}"
         )
         uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(12,10,12,10); uc_lay.setSpacing(4)
-        uc_row = QHBoxLayout(); uc_row.setSpacing(6)
+        uc_lay.setContentsMargins(14,12,14,12); uc_lay.setSpacing(6)
+        uc_row = QHBoxLayout(); uc_row.setSpacing(8)
         self.user_title_label = QLabel("当前账号")
-        self.user_title_label.setStyleSheet("color:#64748b;font-size:10px;background:transparent;")
+        self.user_title_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
         self.user_name_label = QLabel("未登录")
-        self.user_name_label.setStyleSheet("color:#e2e8f0;font-size:12px;font-weight:600;background:transparent;")
+        self.user_name_label.setStyleSheet("color:#ffffff;font-size:13px;font-weight:600;background:transparent;")
         uc_row.addWidget(self.user_title_label); uc_row.addWidget(self.user_name_label); uc_row.addStretch(1)
         self.user_expire_label = QLabel("")
-        self.user_expire_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
+        self.user_expire_label.setStyleSheet("color:#34d399;font-size:11px;background:transparent;")
         uc_lay.addLayout(uc_row)
         uc_lay.addWidget(self.user_expire_label)
-        self.check_update_btn = QPushButton("检查更新")
-        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.check_update_btn.setFixedHeight(24)
-        self.check_update_btn.setStyleSheet(
-            "QPushButton{background:rgba(59,130,246,0.15);color:#93c5fd;font-size:10px;border:none;border-radius:12px;padding:0 12px;}"
-            "QPushButton:hover{background:rgba(59,130,246,0.3);color:#bfdbfe;}"
-        )
-        uc_lay.addWidget(self.check_update_btn, 0, Qt.AlignmentFlag.AlignLeft)
         sidebar_layout.addWidget(self.user_card)
+
+        # 检查更新按钮单独放
+        self.check_update_btn = QPushButton("  检查更新")
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.setFixedHeight(34)
+        self.check_update_btn.setStyleSheet(
+            "QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            "stop:0 #3b82f6,stop:1 #2563eb);color:white;font-size:12px;font-weight:500;"
+            "border:none;border-radius:17px;}"
+            "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            "stop:0 #2563eb,stop:1 #1d4ed8);}"
+        )
+        sidebar_layout.addWidget(self.check_update_btn)
 
         shell.addWidget(sidebar)
         right_col = QVBoxLayout()
@@ -267,10 +272,6 @@ class MainWindow(QMainWindow):
         root_v.addLayout(shell, 1)
         self.statusBar().hide()
 
-        self.overview_page.open_accounts.connect(lambda: self._select_page(1))
-        self.overview_page.open_video.connect(lambda: self._select_page(2))
-        self.overview_page.open_comments.connect(lambda: self._select_page(3))
-        self.overview_page.open_private_message.connect(lambda: self._select_page(4))
         self.accounts_page.login_requested.connect(self.start_login)
         self.accounts_page.validate_requested.connect(self.start_validation)
         self.accounts_page.validate_all_requested.connect(self.start_validate_all)

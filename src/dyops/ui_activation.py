@@ -367,6 +367,48 @@ class ActivationWindow(QDialog):
         self._build()
         self._center()
         self._notice()
+        self._load_saved_login()
+
+    def _cred_file(self) -> Path:
+        return Path(__file__).parent / ".kauth_cred"
+
+    def _load_saved_login(self):
+        """启动时读取已保存的账号密码。"""
+        p = self._cred_file()
+        if not p.exists():
+            return
+        try:
+            from .security import CredentialStore
+            store = CredentialStore()
+            data = store.decrypt_json(p.read_bytes())
+            user = data.get("user", "")
+            pwd = data.get("pass", "")
+            if user:
+                self.f_user.setText(user)
+                self.f_pass.setText(pwd)
+                self.ck_remember.setChecked(True)
+                if data.get("auto"):
+                    self.ca_auto.setChecked(True)
+                    # 自动登录
+                    from PySide6.QtCore import QTimer
+                    QTimer.singleShot(300, lambda: self._submit_page(PAGE_LOGIN))
+        except Exception:
+            pass
+
+    def _save_login(self, user: str, pwd: str):
+        """保存或清除账号密码。"""
+        p = self._cred_file()
+        if not self.ck_remember.isChecked():
+            if p.exists():
+                p.unlink()
+            return
+        try:
+            from .security import CredentialStore
+            store = CredentialStore()
+            data = store.encrypt_json({"user": user, "pass": pwd, "auto": self.ca_auto.isChecked()})
+            p.write_bytes(data)
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 样式
 
@@ -908,6 +950,8 @@ class ActivationWindow(QDialog):
                 return
             self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
             self._hint.setText("验证成功…")
+            if page == PAGE_LOGIN:
+                self._save_login(self.f_user.text().strip(), self.f_pass.text())
             self.accepted.emit(s)
             self.accept()
         else:
