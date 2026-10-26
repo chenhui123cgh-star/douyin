@@ -72,6 +72,24 @@ class BrowserTaskCancelled(RuntimeError):
     pass
 
 
+def _wait_interruptible(page, stop_event, total_ms: int, chunk_ms: int = 200) -> None:
+    """分段等待，期间每 chunk_ms 检查一次停止标记。
+
+    Playwright 的 page.wait_for_timeout 一次调用不可打断，长等待会让"停止"
+    按钮几秒甚至几十秒都没反应。这里切成小段，既保持 Playwright 的事件循环
+    继续派发响应，又能让停止在 200ms 内生效。
+    """
+    remaining = max(0, int(total_ms))
+    while remaining > 0:
+        if stop_event is not None and stop_event.is_set():
+            raise BrowserTaskCancelled("任务已取消")
+        step = min(chunk_ms, remaining)
+        page.wait_for_timeout(step)
+        remaining -= step
+    if stop_event is not None and stop_event.is_set():
+        raise BrowserTaskCancelled("任务已取消")
+
+
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
@@ -989,13 +1007,15 @@ REPLY_EXPAND_PATTERN = re.compile(
 )
 
 
-def expand_visible_comment_replies(page: Page, limit: int) -> int:
+def expand_visible_comment_replies(page: Page, limit: int, stop_event=None) -> int:
     if limit <= 0:
         return 0
     clicked = 0
     try:
         candidates = page.get_by_text(REPLY_EXPAND_PATTERN)
         for index in range(min(candidates.count(), limit)):
+            if stop_event is not None and stop_event.is_set():
+                raise BrowserTaskCancelled("任务已取消")
             candidate = candidates.nth(index)
             try:
                 label = candidate.inner_text(timeout=300)
@@ -1022,6 +1042,65 @@ def expand_visible_comment_replies(page: Page, limit: int) -> int:
 class EdgeBrowserService:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self.auto_solve_captcha = False
+
+    def set_auto_solve(self, enabled: bool) -> None:
+        """运行时开关：是否在检测到验证码时先尝试自动滑块验证。"""
+        self.auto_solve_captcha = bool(enabled)
+        if enabled:
+            self._preload_auto_solver()
+
+    def _preload_auto_solver(self) -> None:
+        """后台预热图像依赖，避免第一次遇到验证码时才加载。"""
+        if getattr(self, "_auto_solver_warmed", False):
+            return
+        self._auto_solver_warmed = True
+
+        def _warm() -> None:
+            try:
+                from . import auto_verify  # noqa: F401  触发 numpy/Pillow 导入
+            except Exception:
+                self._auto_solver_warmed = False
+
+        threading.Thread(target=_warm, name="dyops-auto-verify-warmup", daemon=True).start()
+
+    def _try_auto_solve(
+        self,
+        page: Page,
+        progress: ProgressCallback,
+        scene: str,
+        stop_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """检测到验证码时尝试自动处理；开关关闭或求解失败返回 False。
+
+        失败时上层保持原有“人工验证”流程，不改变任务状态与数据。
+        求解器内部的任何意外异常都被吞掉并记录，绝不中断主任务。
+        """
+        if not self.auto_solve_captcha:
+            return False
+        try:
+            from .auto_verify import solve_captcha
+
+            progress(
+                "检测到验证码，自动验证已开启，正在尝试本地滑块识别（{}）...".format(scene)
+            )
+            outcome = solve_captcha(page, on_log=progress, stop_event=stop_event)
+            if outcome.solved:
+                progress(
+                    "自动验证通过（{}，尝试 {} 次），继续任务。".format(scene, outcome.attempts)
+                )
+                return True
+            progress(
+                "自动验证未通过（{}，原因：{}），将转为人工验证。".format(scene, outcome.reason)
+            )
+            return False
+        except Exception as error:  # 自动验证不得影响原有流程
+            progress(
+                "自动验证异常（{}）：{}；已转为人工验证。".format(
+                    scene, str(error).splitlines()[0][:200]
+                )
+            )
+            return False
 
     def require_edge(self) -> Path:
         edge_path = self.config.resolved_edge_executable()
@@ -1093,11 +1172,14 @@ class EdgeBrowserService:
                     timeout=self.config.validation_timeout_seconds * 1000,
                 )
                 if page_needs_human(page):
-                    return SessionCheckResult(
-                        status=SessionStatus.NEEDS_HUMAN,
-                        message="检测到验证，请使用可见 Edge 手动处理。",
-                        current_url=page.url,
-                    )
+                    if self._try_auto_solve(page, progress, "会话校验", stop_event):
+                        progress("验证已通过，继续校验会话。")
+                    else:
+                        return SessionCheckResult(
+                            status=SessionStatus.NEEDS_HUMAN,
+                            message="检测到验证，请使用可见 Edge 手动处理。",
+                            current_url=page.url,
+                        )
                 cookies = context.cookies()
                 if has_authenticated_session(cookies):
                     return SessionCheckResult(
@@ -1173,14 +1255,60 @@ class EdgeBrowserService:
                     collector: SearchResponseCollector,
                 ) -> Optional[VideoCollectionResult]:
                     if headless:
-                        progress(
-                            "关键词结束：{}；原因：检测到验证，无头采集已暂停，需完成验证后再继续。".format(
-                                keyword
+                        if not self._try_auto_solve(page, progress, "视频采集", stop_event):
+                            progress(
+                                "关键词结束：{}；原因：检测到验证，无头采集已暂停，需完成验证后再继续。".format(
+                                    keyword
+                                )
                             )
+                            return VideoCollectionResult(
+                                status="needs_human",
+                                message="无头模式检测到验证，请点击继续验证并在 Edge 中完成。",
+                                collected_count=total_inserted,
+                                duplicate_count=total_duplicate,
+                                storage_state=context.storage_state(),
+                            )
+                        # 自动验证通过后，等待搜索数据重新到达；未收到则重载确认
+                        deadline = time.monotonic() + 20
+                        while time.monotonic() < deadline:
+                            if stop_event.is_set():
+                                return VideoCollectionResult(
+                                    status="canceled",
+                                    message="采集已停止，已保存的数据不会丢失。",
+                                    collected_count=total_inserted,
+                                    duplicate_count=total_duplicate,
+                                    storage_state=context.storage_state(),
+                                )
+                            if not browser.is_connected() or page.is_closed():
+                                return VideoCollectionResult(
+                                    status="needs_human",
+                                    message="自动验证后 Edge 窗口已关闭，采集记录已暂停。",
+                                    collected_count=total_inserted,
+                                    duplicate_count=total_duplicate,
+                                    storage_state=context.storage_state(),
+                                )
+                            if not search_page_needs_human(page, collector):
+                                if not collector.search_response_seen:
+                                    try:
+                                        page.reload(
+                                            wait_until="domcontentloaded",
+                                            timeout=self.config.validation_timeout_seconds * 1000,
+                                        )
+                                        page.wait_for_timeout(2500)
+                                    except (PlaywrightError, PlaywrightTimeoutError):
+                                        pass
+                                if not search_page_needs_human(page, collector):
+                                    progress(
+                                        "自动验证已通过，正在继续采集：{}".format(keyword)
+                                    )
+                                    return None
+                            stop_event.wait(1.0)
+                        progress(
+                            "自动验证已通过，但未收到搜索数据，采集已暂停，请稍后重试。"
                         )
                         return VideoCollectionResult(
                             status="needs_human",
-                            message="无头模式检测到验证，请点击继续验证并在 Edge 中完成。",
+                            message="自动验证已通过，但未收到搜索数据，请稍后重试。",
                             collected_count=total_inserted,
                             duplicate_count=total_duplicate,
                             storage_state=context.storage_state(),
@@ -1486,12 +1614,14 @@ class EdgeBrowserService:
                     progress("正在打开视频页面：{}".format(aweme_id))
                     video_url = "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe=""))
                     progress("视频链接：{}".format(video_url))
+                    if stop_event.is_set():
+                        raise BrowserTaskCancelled("任务已取消")
                     page.goto(
                         video_url,
                         wait_until="domcontentloaded",
                         timeout=self.config.validation_timeout_seconds * 1000,
                     )
-                    page.wait_for_timeout(2500)
+                    _wait_interruptible(page, stop_event, 2500)
                     try:
                         page_title = page.title().strip()[:100] or "(空)"
                     except PlaywrightError:
@@ -1501,16 +1631,19 @@ class EdgeBrowserService:
                     progress("视频页面加载超时：{}；最终地址：{}".format(video_url, page.url[:180]))
                     return CommentCollectionResult("failed", "视频评论页加载超时；视频链接：{}。".format(video_url))
                 if page_needs_human(page):
-                    progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。视频链接：{}".format(video_url))
-                    return CommentCollectionResult(
-                        "needs_human", "检测到页面验证，评论采集已暂停；请先在账号管理中完成验证。",
-                        storage_state=context.storage_state(),
-                    )
+                    if not self._try_auto_solve(page, progress, "评论采集", stop_event):
+                        progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。视频链接：{}".format(video_url))
+                        return CommentCollectionResult(
+                            "needs_human", "检测到页面验证，评论采集已暂停；请先在账号管理中完成验证。",
+                            storage_state=context.storage_state(),
+                        )
+                    progress("自动验证已通过，继续加载评论。视频链接：{}".format(video_url))
+                    _wait_interruptible(page, stop_event, 2000)
 
                 clicked_comment_entry = activate_comment_section(page)
                 if clicked_comment_entry:
                     progress("已打开视频评论入口，正在等待评论列表加载...")
-                    page.wait_for_timeout(1200)
+                    _wait_interruptible(page, stop_event, 1200)
                 else:
                     progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论。视频链接：{}".format(video_url))
 
@@ -1538,6 +1671,8 @@ class EdgeBrowserService:
                     urls = [user_detail_api_url(value) for value in sec_uids]
                     if not urls:
                         return []
+                    if stop_event.is_set():
+                        raise BrowserTaskCancelled("任务已取消")
                     try:
                         values = detail_page.evaluate(
                             """async (urls) => Promise.all(urls.map(async (url) => {
@@ -1568,6 +1703,8 @@ class EdgeBrowserService:
                     # reliable fallback for the same endpoint.
                     fallback: List[Dict[str, Any]] = []
                     for url in urls:
+                        if stop_event.is_set():
+                            raise BrowserTaskCancelled("任务已取消")
                         try:
                             response = context.request.get(
                                 url,
@@ -1677,14 +1814,23 @@ class EdgeBrowserService:
                             )
                         )
 
+                def canceled_result() -> CommentCollectionResult:
+                    """取消时立即返回，不再导出会话状态。
+
+                    context.storage_state() 冷启动要 2 秒以上，取消时沿用上一次
+                    已保存的会话即可，没必要为了存一份重复的状态让用户干等。
+                    """
+                    progress("已收到停止指令，正在关闭浏览器...")
+                    return CommentCollectionResult(
+                        "canceled", "评论采集已停止，已保存的数据不会丢失。",
+                        inserted, duplicate, None,
+                    )
+
                 while (time.monotonic() < deadline or pending_sec_uids) and (
                     inserted < limit or pending_sec_uids
                 ):
                     if stop_event.is_set():
-                        return CommentCollectionResult(
-                            "canceled", "评论采集已停止，已保存的数据不会丢失。",
-                            inserted, duplicate, context.storage_state(),
-                        )
+                        return canceled_result()
                     before = inserted
                     while collector.batches and inserted < limit:
                         batch = collector.batches.pop(0)
@@ -1721,18 +1867,18 @@ class EdgeBrowserService:
                     process_profile_queue()
                     if include_replies and reply_clicks < limit:
                         expanded = expand_visible_comment_replies(
-                            page, min(20, limit - reply_clicks)
+                            page, min(20, limit - reply_clicks), stop_event
                         )
                         if expanded:
                             reply_clicks += expanded
                             reply_settle_until = time.monotonic() + 4.0
                             progress("已展开 {} 个二级回复入口，等待回复加载...".format(expanded))
-                            page.wait_for_timeout(600)
+                            _wait_interruptible(page, stop_event, 600)
                     if inserted >= limit and not pending_sec_uids:
                         break
                     if collector.has_more is False and not pending_sec_uids:
                         if include_replies and time.monotonic() < reply_settle_until:
-                            page.wait_for_timeout(250)
+                            _wait_interruptible(page, stop_event, 250)
                             continue
                         break
                     if inserted == before:
@@ -1754,7 +1900,7 @@ class EdgeBrowserService:
                         page.mouse.wheel(0, 900)
                     else:
                         page.mouse.wheel(0, 900)
-                    page.wait_for_timeout(1200)
+                    _wait_interruptible(page, stop_event, 1200)
 
                 context.remove_listener("response", collector.observe)
                 if not collector.response_seen:
@@ -2067,6 +2213,7 @@ class EdgeBrowserService:
     ) -> CapturedSession:
         deadline = time.monotonic() + self.config.login_timeout_seconds
         verification_reported = False
+        auto_tried = False
         while time.monotonic() < deadline:
             if stop_event.is_set():
                 raise BrowserTaskCancelled("登录已取消")
@@ -2076,6 +2223,13 @@ class EdgeBrowserService:
             if needs_human:
                 if not verification_reported:
                     verification_reported = True
+                    if self.auto_solve_captcha and not auto_tried:
+                        auto_tried = True
+                        if self._try_auto_solve(page, progress, "登录", stop_event):
+                            verification_reported = False
+                            progress("自动验证已通过，继续等待登录状态...")
+                            stop_event.wait(self.config.cookie_poll_interval_seconds)
+                            continue
                     progress("检测到验证，请在当前 Edge 窗口中手动完成。")
             else:
                 cookies = context.cookies()

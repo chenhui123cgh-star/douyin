@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QVBoxLayout, QWidget
 
-from .browser import EdgeBrowserService
+from .browser import BrowserTaskCancelled, EdgeBrowserService
 from .database import (
     Database,
 )
@@ -63,6 +63,22 @@ class MainWindow(QMainWindow):
         self._pending_video_restart: Optional[str] = None
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
+
+        # 采集期间的刷新合并：避免每条记录都重查全库并重建整张表造成卡顿
+        self._video_refresh_dirty = False
+        self._comment_refresh_dirty = False
+        # 评论增量刷新游标：已渲染的最大 rowid
+        self._comment_cursor_rowid = None
+        # 采集线程回填过资料的 sec_uid，供界面就地刷新对应行
+        self._pending_profile_secs = set()
+        self._video_refresh_timer = QTimer(self)
+        self._video_refresh_timer.setSingleShot(True)
+        self._video_refresh_timer.setInterval(400)
+        self._video_refresh_timer.timeout.connect(self._flush_video_refresh)
+        self._comment_refresh_timer = QTimer(self)
+        self._comment_refresh_timer.setSingleShot(True)
+        self._comment_refresh_timer.setInterval(400)
+        self._comment_refresh_timer.timeout.connect(self._flush_comment_refresh)
 
         self.setWindowTitle("抖鲸私信助手")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
@@ -188,6 +204,10 @@ class MainWindow(QMainWindow):
         self.private_message_content_page.set_database(database)
         self.settings_page = SettingsPage()
         self.settings_page.set_database(database)
+        self.settings_page.auto_solve_changed.connect(self.browser_service.set_auto_solve)
+        self.browser_service.set_auto_solve(
+            database.get_setting("auto_solve_captcha", "0") == "1"
+        )
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
@@ -317,10 +337,12 @@ class MainWindow(QMainWindow):
         self.nav_buttons[index].setChecked(True)
         if self.stack.widget(index) is self.video_page:
             task_id = self.video_page.active_result_task_id()
-            if task_id:
+            if task_id or self._video_refresh_dirty:
                 self.refresh_video_results(task_id)
+                self._video_refresh_dirty = False
         elif self.stack.widget(index) is self.comment_page:
             self.refresh_comment_page()
+            self._comment_refresh_dirty = False
         elif self.stack.widget(index) is self.private_message_page:
             self.private_message_page.load_targets()
 
@@ -362,6 +384,9 @@ class MainWindow(QMainWindow):
     def refresh_comment_page(self) -> None:
         self.comment_page.set_queue(self.database.list_comment_queue())
         self.comment_page.refresh_comments()
+        # 整表渲染后重置增量游标，保证后续只取变化的行
+        self._comment_cursor_rowid = self.database.comment_change_marker()[0]
+        self._pending_profile_secs = set()
 
     def push_comments_to_private_message(self, rows: object) -> None:
         if not isinstance(rows, list):
@@ -379,12 +404,64 @@ class MainWindow(QMainWindow):
         show_floating_toast(self.private_message_page, summary)
 
     def _video_record_saved(self, task_id: str) -> None:
-        self.refresh_video_results()
-        self.refresh_comment_page()
+        """采集过程中合并刷新，避免每条记录都重建整张表。"""
+        self._schedule_video_refresh()
 
     def _comment_batch_saved(self, aweme_id: str) -> None:
-        self.comment_page.set_queue(self.database.list_comment_queue())
-        self.comment_page.refresh_comments()
+        self._schedule_comment_refresh()
+
+    def _schedule_video_refresh(self) -> None:
+        """把短时间内的多次保存合并成一次重建；不在当前页时只记脏标记。"""
+        if self.stack.currentWidget() is not self.video_page:
+            self._video_refresh_dirty = True
+            return
+        if not self._video_refresh_timer.isActive():
+            self._video_refresh_timer.start()
+
+    def _flush_video_refresh(self) -> None:
+        if self.stack.currentWidget() is not self.video_page:
+            self._video_refresh_dirty = True
+            return
+        self._video_refresh_dirty = False
+        self.refresh_video_results()
+
+    def _schedule_comment_refresh(self) -> None:
+        if self.stack.currentWidget() is not self.comment_page:
+            self._comment_refresh_dirty = True
+            return
+        if not self._comment_refresh_timer.isActive():
+            self._comment_refresh_timer.start()
+
+    def _flush_comment_refresh(self) -> None:
+        if self.stack.currentWidget() is not self.comment_page:
+            self._comment_refresh_dirty = True
+            return
+        self._comment_refresh_dirty = False
+        collecting = bool(self.worker and self.worker.isRunning())
+        if not collecting or not self.comment_page.can_apply_changes():
+            self.refresh_comment_page()
+            return
+        self.comment_page.sync_queue_progress()
+        if self._comment_cursor_rowid is None:
+            self.refresh_comment_page()
+            return
+        # 只取新增的行；被回填过资料的行按 sec_uid 单独取，两者都很便宜
+        changed = self.database.list_comments_changed_since(self._comment_cursor_rowid)
+        # 原子换出待刷新集合，避免与采集线程并发写入互相覆盖
+        pending_secs = self._pending_profile_secs
+        self._pending_profile_secs = set()
+        if pending_secs:
+            changed.extend(self.database.list_comments_by_sec_uids(pending_secs))
+        if not changed:
+            return
+        self.comment_page.apply_comment_changes(changed)
+        max_rowid = self._comment_cursor_rowid
+        for row in changed:
+            try:
+                max_rowid = max(max_rowid, int(row.get("_rowid") or 0))
+            except (TypeError, ValueError):
+                pass
+        self._comment_cursor_rowid = max_rowid
 
     def push_all_videos_to_comments(self) -> None:
         if self.worker and self.worker.isRunning():
@@ -537,6 +614,8 @@ class MainWindow(QMainWindow):
                         unique_id,
                     )
                     if updated:
+                        # 记下被回填的用户，界面刷新时只更新这些行
+                        self._pending_profile_secs.add(str(sec_uid or ""))
                         self.comment_batch_saved.emit(aweme_id)
                     return updated
 
@@ -558,6 +637,10 @@ class MainWindow(QMainWindow):
                         extract_phone=False,
                         extract_wechat=False,
                         include_replies=include_replies,
+                    )
+                except BrowserTaskCancelled:
+                    result = CommentCollectionResult(
+                        "canceled", "评论采集已停止，已保存的数据不会丢失。"
                     )
                 except Exception as error:
                     result = CommentCollectionResult(
@@ -1012,15 +1095,15 @@ class MainWindow(QMainWindow):
 
         def task(stop, progress):
             def save_incrementally(keyword, batch):
-                inserted_total = duplicate_total = 0
-                for record in batch:
-                    inserted, duplicate = self.database.save_video_batch(
-                        task_id, keyword, [record]
-                    )
-                    inserted_total += inserted
-                    duplicate_total += duplicate
-                    self.video_record_saved.emit(task_id)
-                return inserted_total, duplicate_total
+                records = list(batch)
+                if not records:
+                    return 0, 0
+                # 整批一次写库、一次通知刷新，避免逐条写库 + 逐条重建表格造成卡顿
+                inserted, duplicate = self.database.save_video_batch(
+                    task_id, keyword, records
+                )
+                self.video_record_saved.emit(task_id)
+                return inserted, duplicate
 
             try:
                 return self.browser_service.collect_keyword_videos(

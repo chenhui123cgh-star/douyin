@@ -164,7 +164,7 @@ class VideoCollectionPage(QWidget):
         action_row.addWidget(self.operation_status)
         form.addLayout(action_row)
         self.start_button.clicked.connect(self._request_start)
-        self.stop_button.clicked.connect(self.stop_requested)
+        self.stop_button.clicked.connect(self._request_stop)
         self.verify_button.clicked.connect(self._request_verification)
         self.refresh_button.clicked.connect(self.refresh_requested)
         root.addWidget(form_surface)
@@ -247,9 +247,11 @@ class VideoCollectionPage(QWidget):
         self._sync_action_state()
 
     def begin_collection_logs(self, message: str = "采集任务已启动") -> None:
+        # 先显示再写内容：面板首次 show() 时才会做一次布局校正，
+        # 若先写后显示，首条日志可能落在还没摆正的区域里，看起来像"没有日志"。
+        self.log_panel.show()
         self.log_panel.clear()
         self.log_panel.append(message)
-        self.log_panel.show()
         self.log_panel.raise_()
 
     def show_toast(self, message: str) -> None:
@@ -430,11 +432,29 @@ class VideoCollectionPage(QWidget):
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
-        self.stop_button.setVisible(busy)
+        if busy:
+            self.start_button.setText("运行中")
+            self.start_button.setEnabled(False)
+            self.stop_button.setText("停止")
+            self.stop_button.setEnabled(True)
+            self.stop_button.setVisible(True)
+        else:
+            self.start_button.setText("开始采集")
+            self.stop_button.setText("停止")
+            self.stop_button.setEnabled(True)
+            self.stop_button.setVisible(False)
         status_text = message or ("正在采集..." if busy else "")
         self.operation_status.setText(status_text)
         self.operation_status.hide()
         self._sync_action_state()
+
+    def _request_stop(self) -> None:
+        """点击停止：先进入“停止中”状态，等任务真正结束后再恢复开始按钮。"""
+        if not self._busy:
+            return
+        self.stop_button.setText("停止中...")
+        self.stop_button.setEnabled(False)
+        self.stop_requested.emit()
 
     def set_operation_message(self, message: str) -> None:
         self.operation_status.setText(message)

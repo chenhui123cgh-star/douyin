@@ -17,6 +17,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 from PySide6.QtWidgets import QSlider
 
@@ -24,13 +25,465 @@ from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig, find_edge_executable
 from dyops.database import Database
 from dyops.fonts import load_chinese_ui_font
-from dyops.models import VideoRecord
+from dyops.models import CommentRecord, VideoRecord
 from dyops.security import CredentialStore
 from dyops.ui import CollectionLogPanel, MainWindow
+from dyops.ui_comment import CommentCollectionPage
+from dyops.ui_video import VideoCollectionPage
 
 
 @unittest.skipUnless(os.name == "nt", "Windows desktop smoke test")
-class UiSmokeTests(unittest.TestCase):
+class VideoActionButtonTests(unittest.TestCase):
+    """视频采集页的开始/停止按钮状态机。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_button_text_cycles_start_running_stopping_start(self) -> None:
+        page = VideoCollectionPage()
+        self.assertEqual(page.start_button.text(), "开始采集")
+        self.assertTrue(page.stop_button.isHidden())
+
+        page.set_busy(True, "正在启动无头 Edge...")
+        self.assertEqual(page.start_button.text(), "运行中")
+        self.assertFalse(page.start_button.isEnabled())
+        self.assertFalse(page.stop_button.isHidden())
+        self.assertEqual(page.stop_button.text(), "停止")
+        self.assertTrue(page.stop_button.isEnabled())
+
+        page._request_stop()
+        self.assertEqual(page.stop_button.text(), "停止中...")
+        self.assertFalse(page.stop_button.isEnabled())
+        self.assertEqual(page.start_button.text(), "运行中")
+
+        page.set_busy(False, "")
+        self.assertEqual(page.start_button.text(), "开始采集")
+        self.assertTrue(page.stop_button.isHidden())
+        self.assertEqual(page.stop_button.text(), "停止")
+
+    def test_start_button_not_left_as_running_after_finish(self) -> None:
+        page = VideoCollectionPage()
+        page.set_busy(True)
+        page.set_busy(False)
+        self.assertEqual(page.start_button.text(), "开始采集")
+        self.assertNotEqual(page.start_button.text(), "运行中")
+
+
+class CommentStopButtonTests(unittest.TestCase):
+    """评论采集的停止按钮：点一次就要有反馈，且不能被重复点击。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_request_stop_shows_stopping_and_disables(self) -> None:
+        page = CommentCollectionPage()
+        page.set_busy(True, "正在采集评论...")
+        self.assertEqual(page.stop_button.text(), "停止")
+        self.assertTrue(page.stop_button.isEnabled())
+
+        emitted = []
+        page.stop_requested.connect(lambda: emitted.append(True))
+        page._request_stop()
+
+        self.assertEqual(page.stop_button.text(), "停止中...")
+        self.assertFalse(page.stop_button.isEnabled(), "停止中必须禁用，避免重复点击")
+        self.assertEqual(len(emitted), 1, "点击一次只应发一次停止请求")
+
+        # 再点一次不应重复发信号
+        page._request_stop()
+        self.assertEqual(len(emitted), 1)
+
+    def test_set_busy_false_restores_stop_button(self) -> None:
+        page = CommentCollectionPage()
+        page.set_busy(True)
+        page._request_stop()
+        page.set_busy(False, "")
+
+        self.assertEqual(page.stop_button.text(), "停止")
+        self.assertTrue(page.stop_button.isEnabled())
+        self.assertTrue(page.stop_button.isHidden())
+
+    def test_request_stop_ignored_when_idle(self) -> None:
+        page = CommentCollectionPage()
+        emitted = []
+        page.stop_requested.connect(lambda: emitted.append(True))
+        page._request_stop()
+        self.assertEqual(emitted, [], "空闲时点击停止不应发出请求")
+
+
+class RefreshCoalescingTests(unittest.TestCase):
+    """采集期间高频保存必须合并刷新，否则界面会卡顿。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def _build_window(self, temp_dir: str):
+        edge_path = find_edge_executable()
+        self.assertIsNotNone(edge_path)
+        config = AppConfig(
+            database_path=Path(temp_dir) / "coalesce.db",
+            edge_executable=edge_path,
+        )
+        database = Database(config.database_path)
+        database.initialize()
+        window = MainWindow(
+            database=database,
+            credentials=CredentialStore(),
+            browser_service=EdgeBrowserService(config),
+            edge_path=str(edge_path),
+        )
+        return window
+
+    def test_burst_of_saves_rebuilds_table_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window = self._build_window(temp_dir)
+            calls = []
+            window.refresh_video_results = lambda task_id=None: calls.append(task_id)
+            window._select_page(2)  # 切到视频采集页
+            calls.clear()
+
+            for _ in range(40):
+                window.video_record_saved.emit("task-1")
+            QTest.qWait(900)
+
+            self.assertEqual(
+                len(calls), 1, "40 次保存应合并成 1 次重建，实际 {} 次".format(len(calls))
+            )
+
+    def test_saves_while_page_hidden_only_mark_dirty(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window = self._build_window(temp_dir)
+            calls = []
+            window.refresh_video_results = lambda task_id=None: calls.append(task_id)
+            window._select_page(0)  # 停在总览页
+            calls.clear()
+
+            for _ in range(20):
+                window.video_record_saved.emit("task-1")
+            QTest.qWait(700)
+
+            self.assertEqual(calls, [], "不在视频页时不应重建表格")
+            self.assertTrue(window._video_refresh_dirty, "应记录脏标记，切回页面时补刷")
+
+    def test_comment_batches_also_coalesce(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window = self._build_window(temp_dir)
+            calls = []
+            window.refresh_comment_page = lambda: calls.append(1)
+            window._select_page(3)  # 切到评论采集页
+            calls.clear()
+
+            for _ in range(30):
+                window.comment_batch_saved.emit("aweme-1")
+            QTest.qWait(900)
+
+            self.assertEqual(
+                len(calls), 1, "30 次评论保存应合并成 1 次刷新，实际 {} 次".format(len(calls))
+            )
+
+
+class CollectionLogBatchTests(unittest.TestCase):
+    """日志面板在采集高频输出时必须合批写入，否则界面会卡顿。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_single_line_is_visible_immediately(self) -> None:
+        panel = CollectionLogPanel()
+        panel.append("采集任务已启动")
+        self.assertIn("采集任务已启动", panel.output.toPlainText())
+        self.assertEqual(panel.count_label.text(), "| 1")
+
+    def test_burst_is_batched_and_all_lines_kept(self) -> None:
+        panel = CollectionLogPanel()
+        panel.append("第一条")
+        blocks_after_first = panel.output.document().blockCount()
+
+        for index in range(60):
+            panel.append("已保存视频，新增 1 条 {}".format(index))
+
+        # 合批写入：文档块数增长远小于行数
+        grown = panel.output.document().blockCount() - blocks_after_first
+        self.assertLess(grown, 60, "60 行不应逐个占用独立块")
+
+        panel.flush()
+        text = panel.output.toPlainText()
+        self.assertIn("第一条", text)
+        self.assertIn("已保存视频，新增 1 条 0", text)
+        self.assertIn("已保存视频，新增 1 条 59", text)
+        self.assertEqual(panel.count_label.text(), "| 61")
+
+    def test_clear_drops_pending_lines(self) -> None:
+        panel = CollectionLogPanel()
+        panel.append("开始")
+        for index in range(10):
+            panel.append("待写入 {}".format(index))
+        panel.clear()
+        panel.flush()
+        self.assertEqual(panel.output.toPlainText().strip(), "")
+        self.assertEqual(panel.count_label.text(), "| 0")
+
+    def test_batched_burst_is_much_cheaper_than_per_line(self) -> None:
+        import time as _time
+
+        panel = CollectionLogPanel()
+        started = _time.perf_counter()
+        for index in range(400):
+            panel.append("已保存视频，新增 1 条")
+            if index % 20 == 0:
+                self.app.processEvents()
+        panel.flush()
+        self.app.processEvents()
+        elapsed = _time.perf_counter() - started
+        self.assertLess(elapsed, 0.6, "400 行日志应在 0.6 秒内写完，实际 %.2f 秒" % elapsed)
+
+
+class CommentIncrementalRefreshTests(unittest.TestCase):
+    """评论采集过程中只能追加新行，整表重建会卡顿。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    @staticmethod
+    def _row(index: int) -> dict:
+        return {
+            "aweme_id": "v1",
+            "comment_id": "c{}".format(index),
+            "content": "评论{}".format(index),
+            "create_time": 1790000000,
+            "nickname": "用户{}".format(index),
+            "unique_id": "u{}".format(index),
+            "ip_label": "上海",
+            "profile_signature": "简介",
+            "phone_contact": "",
+            "parent_comment_id": "",
+            "root_comment_id": "",
+            "reply_id": "c{}".format(index),
+            "reply_count": 0,
+            "uid": "uid{}".format(index),
+            "gender": "女",
+        }
+
+    def test_append_only_adds_new_rows(self) -> None:
+        page = CommentCollectionPage()
+        page.set_comments([self._row(i) for i in range(10)])
+        self.assertEqual(page.result_table.rowCount(), 10)
+
+        added = page.append_comments([self._row(i) for i in range(15)])
+        self.assertEqual(added, 5, "只应追加 5 条新评论")
+        self.assertEqual(page.result_table.rowCount(), 15)
+
+        # 重复追加同一条不应产生重复行
+        again = page.append_comments([self._row(i) for i in range(15)])
+        self.assertEqual(again, 0)
+        self.assertEqual(page.result_table.rowCount(), 15)
+
+    def test_append_keeps_row_content_and_selection_mapping(self) -> None:
+        page = CommentCollectionPage()
+        page.set_comments([self._row(i) for i in range(3)])
+        page.append_comments([self._row(i) for i in range(6)])
+
+        last = page.result_table.rowCount() - 1
+        self.assertEqual(page.result_table.item(last, 2).text(), "评论5")
+        self.assertEqual(page.result_table.item(last, 13).text(), "uid5")
+        self.assertEqual(page.result_table.item(5, 2).text(), "评论5")
+        # 序号列按整体顺序递增
+        self.assertEqual(page.result_table.item(5, 0).text(), "6")
+
+    def test_active_filter_falls_back_to_full_rebuild(self) -> None:
+        page = CommentCollectionPage()
+        page.set_comments([self._row(i) for i in range(10)])
+        page.contains_filter.setText("评论1")
+        page.apply_filters()
+        filtered = page.result_table.rowCount()
+        self.assertLess(filtered, 10)
+
+        page.append_comments([self._row(i) for i in range(12)])
+        # 有筛选时必须走整表重建，结果仍应满足筛选条件
+        for row in range(page.result_table.rowCount()):
+            self.assertIn("评论1", page.result_table.item(row, 2).text())
+
+    def test_queue_progress_only_touches_status_cells(self) -> None:
+        page = CommentCollectionPage()
+        page.set_queue([
+            {"aweme_id": "v1", "video_url": "https://x/1", "status": "pending", "comment_count": 0},
+            {"aweme_id": "v2", "video_url": "https://x/2", "status": "pending", "comment_count": 0},
+        ])
+        self.assertEqual(page.queue_table.item(0, 3).text(), "待采集")
+        page._database = None  # 无库时应安全返回
+        page.sync_queue_progress()
+        self.assertEqual(page.queue_table.rowCount(), 2)
+
+
+class CommentIncrementalQueryTests(unittest.TestCase):
+    """采集增量刷新：只取新增或被回填过的行，且回填要就地更新单元格。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    @staticmethod
+    def _comment(index: int, sec_uid: str = "") -> CommentRecord:
+        return CommentRecord(
+            aweme_id="v1",
+            comment_id="c{}".format(index),
+            content="评论{}".format(index),
+            nickname="用户{}".format(index),
+            unique_id="u{}".format(index),
+            uid="uid{}".format(index),
+            sec_uid=sec_uid or "sec{}".format(index),
+            create_time=1790000000,
+            ip_label="上海",
+            gender="女",
+        )
+
+    def _build(self, temp_dir: str):
+        database = Database(Path(temp_dir) / "inc.db")
+        database.initialize()
+        page = CommentCollectionPage()
+        page.set_database(database)
+        return database, page
+
+    def test_marker_and_changed_query_track_new_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database, page = self._build(temp_dir)
+            page.set_comments([])
+            rowid = database.comment_change_marker()[0]
+            self.assertEqual(rowid, 0)
+
+            database.save_comment_batch([self._comment(i) for i in range(10)])
+            changed = database.list_comments_changed_since(rowid)
+            self.assertEqual(len(changed), 10, "应只取到新增的 10 条")
+
+            rowid2 = database.comment_change_marker()[0]
+            self.assertGreater(rowid2, rowid)
+            # 游标推进后不应再取到旧行
+            self.assertEqual(database.list_comments_changed_since(rowid2), [])
+
+    def test_enriched_rows_fetched_by_sec_uid(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database, page = self._build(temp_dir)
+            database.save_comment_batch([self._comment(i) for i in range(3)])
+            rowid = database.comment_change_marker()[0]
+
+            # 资料回填是 UPDATE，不产生新 rowid
+            database.enrich_comments_by_sec_uid("sec0", profile_signature="新简介")
+            self.assertEqual(
+                database.list_comments_changed_since(rowid), [],
+                "回填不会产生新 rowid",
+            )
+            changed = database.list_comments_by_sec_uids(["sec0"])
+            self.assertEqual(len(changed), 1, "应能按 sec_uid 精确取到被回填的行")
+            self.assertEqual(changed[0]["comment_id"], "c0")
+            self.assertEqual(changed[0]["profile_signature"], "新简介")
+            self.assertEqual(database.list_comments_by_sec_uids([]), [])
+
+    def test_apply_changes_updates_cell_in_place_without_duplicating(self) -> None:
+        page = CommentCollectionPage()
+        base = [self._row(i) for i in range(3)]
+        page.set_comments(base)
+        self.assertEqual(page.result_table.rowCount(), 3)
+
+        enriched = dict(base[1])
+        enriched["profile_signature"] = "回填后的简介"
+        appended, updated = page.apply_comment_changes([enriched])
+        self.assertEqual(appended, 0, "已存在的行不应重复追加")
+        self.assertEqual(updated, 1, "应识别出 1 行被更新")
+        self.assertEqual(page.result_table.rowCount(), 3)
+        self.assertEqual(page.result_table.item(1, 6).text(), "回填后的简介")
+
+    def test_row_index_stays_consistent_after_append(self) -> None:
+        page = CommentCollectionPage()
+        page.set_comments([self._row(i) for i in range(2)])
+        page.append_comments([self._row(i) for i in range(5)])
+
+        enriched = self._row(4)
+        enriched["nickname"] = "改名了"
+        appended, updated = page.apply_comment_changes([enriched])
+        self.assertEqual(appended, 0)
+        self.assertEqual(updated, 1)
+        self.assertEqual(page.result_table.item(4, 3).text(), "改名了")
+
+    @staticmethod
+    def _row(index: int) -> dict:
+        return {
+            "aweme_id": "v1",
+            "comment_id": "c{}".format(index),
+            "content": "评论{}".format(index),
+            "create_time": 1790000000,
+            "nickname": "用户{}".format(index),
+            "unique_id": "u{}".format(index),
+            "ip_label": "上海",
+            "profile_signature": "简介",
+            "phone_contact": "",
+            "parent_comment_id": "",
+            "root_comment_id": "",
+            "reply_id": "c{}".format(index),
+            "reply_count": 0,
+            "uid": "uid{}".format(index),
+            "gender": "女",
+        }
+
+
+class CollectionLogShowTests(unittest.TestCase):
+    """首次点开始时，日志面板必须可见且有内容（曾出现"第一次点开始没日志"）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_first_begin_shows_panel_with_content(self) -> None:
+        page = VideoCollectionPage()
+        page.resize(900, 620)
+        page.show()
+        QTest.qWait(60)
+        self.assertTrue(page.log_panel.isHidden(), "初始应为隐藏")
+
+        page.begin_collection_logs("第一次点开始")
+        self.assertFalse(page.log_panel.isHidden(), "首次点开始面板必须可见")
+        self.assertIn("第一次点开始", page.log_panel.output.toPlainText())
+        self.assertEqual(page.log_panel.output.document().blockCount(), 1)
+
+    def test_panel_moves_inside_parent_when_shown_offscreen(self) -> None:
+        page = VideoCollectionPage()
+        page.resize(900, 620)
+        page.show()
+        QTest.qWait(60)
+        page.log_panel.move(-400, -400)
+        page.log_panel.hide()
+        page.log_panel.show()
+
+        self.assertGreaterEqual(page.log_panel.x(), 0, "面板不应停在父控件外面")
+        self.assertGreaterEqual(page.log_panel.y(), 0)
+
+    def test_second_begin_replaces_previous_content(self) -> None:
+        page = VideoCollectionPage()
+        page.resize(900, 620)
+        page.show()
+        QTest.qWait(60)
+        page.begin_collection_logs("第一次")
+        page.append_collection_log("中间日志")
+        page.begin_collection_logs("第二次")
+
+        text = page.log_panel.output.toPlainText()
+        self.assertIn("第二次", text)
+        self.assertNotIn("第一次", text)
+        self.assertNotIn("中间日志", text)
+
+
+class CollectionLogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -180,8 +633,7 @@ class UiSmokeTests(unittest.TestCase):
             content_page.editor.appendPlainText("带有 {未知变量}")
             self.assertTrue(content_page.content_metrics.property("validationWarning"))
             content_page.editor.setPlainText("第一条 {昵称}\n第二条 ")
-            content_page.emoji_combo.setCurrentIndex(2)
-            content_page.emoji_count.setValue(2)
+            content_page.emoji_combo.setCurrentIndex(4)  # ✈️ 飞机 ×2
             content_page.editor.moveCursor(QTextCursor.MoveOperation.End)
             content_page.insert_emoji()
             self.assertIn("✈️ ✈️", content_page.editor.toPlainText())
@@ -348,8 +800,7 @@ class UiSmokeTests(unittest.TestCase):
                 window.comment_page.queue_table.contextMenuPolicy(),
                 Qt.ContextMenuPolicy.CustomContextMenu,
             )
-            self.assertTrue(window.comment_page.phone_option.isEnabled())
-            self.assertFalse(window.comment_page.phone_option.isChecked())
+            self.assertTrue(window.comment_page.start_button.isEnabled())
             self.assertTrue(window.comment_page.replies_option.isChecked())
             self.assertEqual(
                 [window.comment_page.collection_mode.itemData(i) for i in range(window.comment_page.collection_mode.count())],
@@ -398,6 +849,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(window.video_page.log_panel.isHidden())
             window.video_page.begin_collection_logs("正在启动无头 Edge...")
             window.video_page.append_collection_log("关键词：风景，已收到搜索结果")
+            window.video_page.log_panel.flush()
             self.assertFalse(window.video_page.log_panel.isHidden())
             self.assertEqual(window.video_page.log_panel.count_label.text(), "| 2")
             self.assertIn("关键词：风景", window.video_page.log_panel.output.toPlainText())
@@ -500,6 +952,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(window.comment_page.queue_table.rowCount(), 2)
             window.comment_page.begin_collection_logs("评论队列已启动")
             window.comment_page.append_collection_log("视频 v-1：评论批次新增 3，重复 1")
+            window.comment_page.log_panel.flush()
             self.assertFalse(window.comment_page.log_panel.isHidden())
             self.assertEqual(window.comment_page.log_panel.count_label.text(), "| 2")
             self.assertIn("新增 3", window.comment_page.log_panel.output.toPlainText())
@@ -508,6 +961,50 @@ class UiSmokeTests(unittest.TestCase):
             window.refresh_video_results("")
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             window.close()
+
+    def test_auto_solve_toggle_persists_and_applies(self) -> None:
+        edge_path = find_edge_executable()
+        self.assertIsNotNone(edge_path)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = AppConfig(
+                database_path=Path(temp_dir) / "auto-solve.db",
+                edge_executable=edge_path,
+            )
+            database = Database(config.database_path)
+            database.initialize()
+            service = EdgeBrowserService(config)
+            window = MainWindow(
+                database=database,
+                credentials=CredentialStore(),
+                browser_service=service,
+                edge_path=str(edge_path),
+            )
+            settings = window.settings_page
+            self.assertFalse(settings.auto_solve_check.isChecked())
+            self.assertFalse(service.auto_solve_captcha)
+
+            settings.auto_solve_check.setChecked(True)
+            settings._on_save_auto_solve()
+            self.assertEqual(database.get_setting("auto_solve_captcha", "0"), "1")
+            self.assertTrue(service.auto_solve_captcha)
+            window.close()
+
+            # 重新打开：开关状态从数据库恢复并同步到浏览器服务
+            second_service = EdgeBrowserService(config)
+            second_window = MainWindow(
+                database=database,
+                credentials=CredentialStore(),
+                browser_service=second_service,
+                edge_path=str(edge_path),
+            )
+            self.assertTrue(second_window.settings_page.auto_solve_check.isChecked())
+            self.assertTrue(second_service.auto_solve_captcha)
+
+            second_window.settings_page.auto_solve_check.setChecked(False)
+            second_window.settings_page._on_save_auto_solve()
+            self.assertEqual(database.get_setting("auto_solve_captcha", "0"), "0")
+            self.assertFalse(second_service.auto_solve_captcha)
+            second_window.close()
 
     def test_collection_log_hides_internal_user_identifiers(self) -> None:
         message = "用户：MS4wLjABAAAAVERYLONGTOKEN；SecUID: sec-user-123456"

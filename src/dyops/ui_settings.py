@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -20,13 +21,14 @@ from PySide6.QtWidgets import (
 )
 
 from .database import Database
-from .ui_common import ConfirmDialog
+from .ui_common import ConfirmDialog, show_floating_toast
 
 
 class SettingsPage(QWidget):
-    """系统设置：代理 IP 池管理 + 全局默认代理。"""
+    """系统设置：代理 IP 池管理 + 全局默认代理 + 自动验证开关。"""
 
     proxy_list_changed = Signal(list)  # 通知账号管理更新下拉选项
+    auto_solve_changed = Signal(bool)  # 自动验证开关变化
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -118,6 +120,40 @@ class SettingsPage(QWidget):
         root.addWidget(global_card)
         self.save_global_btn.clicked.connect(self._on_save_global)
 
+        # 自动验证
+        auto_card = QFrame()
+        auto_card.setObjectName("collectionControls")
+        auto_lay = QVBoxLayout(auto_card)
+        auto_lay.setContentsMargins(16, 14, 16, 14)
+        auto_lay.setSpacing(10)
+        atitle = QLabel("自动验证")
+        atitle.setObjectName("panelTitle")
+        auto_lay.addWidget(atitle)
+        aform = QFormLayout()
+        aform.setSpacing(10)
+        aform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.auto_solve_check = QCheckBox("开启自动滑块验证")
+        self.auto_solve_check.setToolTip(
+            "检测到抖音滑块验证码时，先在本机自动尝试识别缺口并拖动；失败后转为人工验证。"
+        )
+        aform.addRow("自动验证码", self.auto_solve_check)
+        atip = QLabel(
+            "仅在开启后生效。自动处理仅覆盖拼图滑块；点选、短信、扫码等类型仍走人工验证。"
+            "验证失败不会影响原有采集流程，会提示手动处理，运行日志会记录自动验证过程。"
+        )
+        atip.setObjectName("mutedLabel")
+        atip.setWordWrap(True)
+        auto_lay.addLayout(aform)
+        auto_lay.addWidget(atip)
+        auto_save_row = QHBoxLayout()
+        auto_save_row.addStretch(1)
+        self.save_auto_btn = QPushButton("保存自动验证设置")
+        self.save_auto_btn.setObjectName("primaryButton")
+        auto_save_row.addWidget(self.save_auto_btn)
+        auto_lay.addLayout(auto_save_row)
+        root.addWidget(auto_card)
+        self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
+
         # IP 列表
         self.proxy_table = QTableWidget(0, 6)
         self.proxy_table.setHorizontalHeaderLabels(
@@ -142,6 +178,14 @@ class SettingsPage(QWidget):
 
     def set_database(self, database: Database) -> None:
         self._database = database
+        self.load_settings()
+
+    def load_settings(self) -> None:
+        """从数据库加载自动验证开关状态。"""
+        if self._database is None:
+            return
+        enabled = self._database.get_setting("auto_solve_captcha", "0") == "1"
+        self.auto_solve_check.setChecked(enabled)
 
     def _sync_global_combo(self) -> None:
         current = self.global_proxy_combo.currentData()
@@ -191,3 +235,16 @@ class SettingsPage(QWidget):
             message="全局默认代理已设为：{}\n所有「跟随全局」的账号将使用此 IP。".format(text),
             buttons=[("确定", "accept")],
         ).exec()
+
+    def _on_save_auto_solve(self) -> None:
+        if self._database is None:
+            show_floating_toast(self, "数据库未就绪，无法保存。", "error")
+            return
+        enabled = self.auto_solve_check.isChecked()
+        self._database.set_setting("auto_solve_captcha", "1" if enabled else "0")
+        self.auto_solve_changed.emit(enabled)
+        show_floating_toast(
+            self,
+            "自动滑块验证已{}。".format("开启" if enabled else "关闭"),
+            "success",
+        )

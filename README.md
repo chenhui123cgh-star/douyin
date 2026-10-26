@@ -31,6 +31,14 @@ python -m pip install -r requirements.txt
 python run_app.py
 ```
 
+## 打包成 exe（分发给别人用）
+
+```powershell
+build.bat
+```
+
+产物在 `dist\抖鲸私信助手\`（约 248 MB，onedir 模式）。把整个文件夹压缩分发，用户双击里面的 `抖鲸私信助手.exe` 即可运行，**不需要安装 Python 或任何依赖**，只要系统有 Microsoft Edge（Win10/11 自带）。数据库会保存在 exe 同级的 `data\` 目录。
+
 程序直接使用本机 Microsoft Edge，不下载 Playwright Chromium。登录和需要用户处理的页面使用可见 Edge；普通会话校验和视频采集固定使用无头 Edge。
 
 ## 数据位置
@@ -50,7 +58,7 @@ python run_app.py
 
 正常登录和校验结果显示在账号页状态栏中，不弹出技术实现提示。页面本次未返回的资料显示“待完善”，后续校验会继续尝试补全。
 
-验证码和滑块不会自动求解。
+验证码和滑块默认不自动求解。在「系统设置 → 自动验证」开启后，程序会先尝试在本机自动完成拼图滑块验证（numpy + Pillow 本地识别，不上传截图）；失败或遇到点选、短信、扫码等类型时，仍转为人工验证。
 
 ## 关键词视频采集
 

@@ -50,6 +50,11 @@ class Database(PrivateMessageStoreMixin):
                     applied_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL DEFAULT ''
+                );
+
                 CREATE TABLE IF NOT EXISTS accounts (
                     id TEXT PRIMARY KEY,
                     display_name TEXT NOT NULL,
@@ -297,6 +302,26 @@ class Database(PrivateMessageStoreMixin):
             )
             connection.commit()
 
+    def get_setting(self, key: str, default: str = "") -> str:
+        """读取应用设置；未设置时返回 default。"""
+        row = None
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+        if row is None:
+            return default
+        return str(row["value"])
+
+    def set_setting(self, key: str, value) -> None:
+        """写入应用设置（存在则覆盖）。"""
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO app_settings(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+            connection.commit()
 
     @staticmethod
     def _ensure_account_columns(connection: sqlite3.Connection) -> None:
@@ -1354,6 +1379,44 @@ class Database(PrivateMessageStoreMixin):
                 rows = connection.execute(
                     "SELECT * FROM comments ORDER BY first_collected_at ASC, rowid ASC"
                 ).fetchall()
+        return [dict(row) for row in rows]
+
+    def comment_change_marker(self):
+        """采集增量刷新用的游标：(最大 rowid, 最大 updated_at)。"""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(MAX(rowid), 0) AS max_rowid, "
+                "COALESCE(MAX(updated_at), '') AS max_updated FROM comments"
+            ).fetchone()
+        return int(row["max_rowid"] or 0), str(row["max_updated"] or "")
+
+    def list_comments_changed_since(self, last_rowid: int = 0):
+        """只取 rowid 大于游标的新评论，供采集过程中的增量刷新使用。
+
+        资料回填是 UPDATE、不产生新 rowid，走 list_comments_by_sec_uids() 单独取，
+        避免依赖只有秒级精度的 updated_at 造成漏取或重复取。
+        """
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid AS _rowid, * FROM comments "
+                "WHERE rowid > ? ORDER BY rowid ASC",
+                (int(last_rowid or 0),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_comments_by_sec_uids(self, sec_uids):
+        """按 sec_uid 取评论，用于资料回填后刷新已显示行的简介等信息。"""
+        wanted = [str(value or "").strip() for value in (sec_uids or [])]
+        wanted = [value for value in wanted if value]
+        if not wanted:
+            return []
+        placeholders = ",".join("?" for _ in wanted)
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid AS _rowid, * FROM comments "
+                "WHERE sec_uid IN ({}) ORDER BY rowid ASC".format(placeholders),
+                wanted,
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def count_comments(self, aweme_id: Optional[str] = None) -> int:

@@ -23,6 +23,13 @@ from .ui_common import (
 
 
 class CommentCollectionPage(QWidget):
+    # 资料回填会更新已渲染行，这些列需要就地刷新
+    _UPDATABLE_COLUMNS = (
+        (3, "nickname"),
+        (4, "unique_id"),
+        (6, "profile_signature"),
+        (7, "phone_contact"),
+    )
     start_requested = Signal(int)
     stop_requested = Signal()
     refresh_requested = Signal()
@@ -36,6 +43,7 @@ class CommentCollectionPage(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._busy = False
+        self._stop_requested = False
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 12, 18, 14)
         root.setSpacing(8)
@@ -281,8 +289,12 @@ class CommentCollectionPage(QWidget):
         self._database = None
         self._comment_rows: List[Dict[str, object]] = []
         self._queue_rows: List[Dict[str, object]] = []
+        # 当前表格里已渲染的评论键，用于采集过程中只追加新行
+        self._rendered_keys: set = set()
+        # 键 → 表格行号，供增量更新单元格时直接定位
+        self._row_index_by_key: Dict[tuple, int] = {}
         self.start_button.clicked.connect(self._request_start)
-        self.stop_button.clicked.connect(self.stop_requested)
+        self.stop_button.clicked.connect(self._request_stop)
         self.refresh_button.clicked.connect(self.refresh_requested)
         self.configure_filter_button.clicked.connect(
             lambda _checked=False: self.filter_dialog.exec()
@@ -374,6 +386,7 @@ class CommentCollectionPage(QWidget):
             self.queue_table.selectRow(target_row)
         else:
             self.result_table.setRowCount(0)
+            self._rendered_keys = set()
 
     def _open_queue_video(self, row: int, column: int) -> None:
         item = self.queue_table.item(row, 2)
@@ -551,34 +564,145 @@ class CommentCollectionPage(QWidget):
             rows = [row for row in rows if contains in str(row.get("content") or "").casefold()]
         if excludes:
             rows = [row for row in rows if excludes not in str(row.get("content") or "").casefold()]
+        self._rendered_keys = set()
+        self._row_index_by_key = {}
         self.result_table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
-            timestamp = row.get("create_time") or 0
-            try:
-                created_label = datetime.fromtimestamp(int(timestamp)).strftime("%Y-%m-%d %H:%M")
-            except (TypeError, ValueError, OSError):
-                created_label = ""
-            values = (
-                str(sequence_by_key.get((
-                    str(row.get("aweme_id") or ""),
-                    str(row.get("comment_id") or ""),
-                ), row_index + 1)), created_label, str(row.get("content") or ""),
-                str(row.get("nickname") or ""), str(row.get("unique_id") or ""),
-                str(row.get("ip_label") or ""), str(row.get("profile_signature") or ""),
-                str(row.get("phone_contact") or ""), str(row.get("aweme_id") or ""),
-                str(row.get("parent_comment_id") or ""), str(row.get("root_comment_id") or ""),
-                str(row.get("reply_id") or row.get("comment_id") or ""),
-                str(row.get("reply_count") or 0), str(row.get("uid") or ""),
-                str(row.get("gender") or "未知"),
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setToolTip(value)
-                if column == 8:
-                    item.setData(Qt.ItemDataRole.UserRole, str(row.get("aweme_id") or ""))
-                if column == 2:
-                    item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
-                self.result_table.setItem(row_index, column, item)
+            key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+            self._fill_row(row_index, row, sequence_by_key.get(key, row_index + 1))
+            self._rendered_keys.add(key)
+            self._row_index_by_key[key] = row_index
+
+    def _fill_row(self, row_index: int, row: Dict[str, object], sequence: object) -> None:
+        timestamp = row.get("create_time") or 0
+        try:
+            created_label = datetime.fromtimestamp(int(timestamp)).strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError, OSError):
+            created_label = ""
+        values = (
+            str(sequence), created_label, str(row.get("content") or ""),
+            str(row.get("nickname") or ""), str(row.get("unique_id") or ""),
+            str(row.get("ip_label") or ""), str(row.get("profile_signature") or ""),
+            str(row.get("phone_contact") or ""), str(row.get("aweme_id") or ""),
+            str(row.get("parent_comment_id") or ""), str(row.get("root_comment_id") or ""),
+            str(row.get("reply_id") or row.get("comment_id") or ""),
+            str(row.get("reply_count") or 0), str(row.get("uid") or ""),
+            str(row.get("gender") or "未知"),
+        )
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setToolTip(value)
+            if column == 8:
+                item.setData(Qt.ItemDataRole.UserRole, str(row.get("aweme_id") or ""))
+            if column == 2:
+                item.setData(Qt.ItemDataRole.UserRole, str(row.get("comment_id") or ""))
+            self.result_table.setItem(row_index, column, item)
+
+    def _filters_active(self) -> bool:
+        """采集过程中若用户设置了筛选，增量追加不安全，退回整表重建。"""
+        if str(self.time_filter.currentData() or "all") != "all":
+            return True
+        if self.gender_filter.currentText() != "不限":
+            return True
+        if self.start_date_filter.text().strip() or self.end_date_filter.text().strip():
+            return True
+        if self.ip_filter.text().strip() or self.exclude_ip_filter.text().strip():
+            return True
+        if self.contains_filter.text().strip() or self.excludes_filter.text().strip():
+            return True
+        if bool(self.phone_filter.currentData()):
+            return True
+        return False
+
+    def can_apply_changes(self) -> bool:
+        """没有筛选时才能安全地按增量更新表格。"""
+        return not self._filters_active()
+
+    def apply_comment_changes(self, rows: List[Dict[str, object]]):
+        """采集过程中只处理有变化的行：新行追加，已显示的行走单元格更新。
+
+        返回 (新增行数, 更新行数)。调用前需确认 can_apply_changes() 为真。
+        """
+        incoming = {}
+        for row in rows:
+            key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+            incoming[key] = row
+        if not incoming:
+            return 0, 0
+
+        updated_rows = 0
+        for key, row in incoming.items():
+            index = self._row_index_by_key.get(key)
+            if index is None:
+                continue
+            touched = False
+            for column, field in self._UPDATABLE_COLUMNS:
+                value = str(row.get(field) or "")
+                cell = self.result_table.item(index, column)
+                if cell is not None and cell.text() != value:
+                    cell.setText(value)
+                    cell.setToolTip(value)
+                    touched = True
+            if touched:
+                updated_rows += 1
+
+        new_rows = [row for key, row in incoming.items() if key not in self._row_index_by_key]
+
+        # 同步底层数据，保持顺序：老行替换为新数据，新行追加到末尾
+        merged = []
+        for row in self._comment_rows:
+            key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+            merged.append(incoming.get(key, row))
+        merged.extend(new_rows)
+        self._comment_rows = merged
+
+        if new_rows:
+            base = self.result_table.rowCount()
+            self.result_table.setRowCount(base + len(new_rows))
+            for offset, row in enumerate(new_rows):
+                key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+                self._fill_row(base + offset, row, base + offset + 1)
+                self._rendered_keys.add(key)
+                self._row_index_by_key[key] = base + offset
+        return len(new_rows), updated_rows
+
+    def append_comments(self, rows: List[Dict[str, object]]) -> int:
+        """兼容旧调用：只返回新增条数，内部复用增量更新逻辑。"""
+        rows = list(rows)
+        if self._filters_active():
+            self.set_comments(rows)
+            return 0
+        appended, _updated = self.apply_comment_changes(rows)
+        return appended
+
+    def sync_queue_progress(self) -> None:
+        """只刷新队列表的状态与数量单元格，避免采集时整表重建。"""
+        if not self._database:
+            return
+        labels = {"pending": "待采集", "collecting": "采集中", "completed": "已完成",
+                  "failed": "失败", "paused": "暂停"}
+        latest = {
+            str(row.get("aweme_id") or ""): row
+            for row in self._database.list_comment_queue()
+        }
+        for row_index in range(self.queue_table.rowCount()):
+            id_item = self.queue_table.item(row_index, 1)
+            if not id_item:
+                continue
+            aweme_id = str(id_item.data(Qt.ItemDataRole.UserRole) or "")
+            row = latest.get(aweme_id)
+            if not row:
+                continue
+            status = str(row.get("status") or "pending")
+            label = labels.get(status, status)
+            status_cell = self.queue_table.item(row_index, 3)
+            if status_cell and status_cell.text() != label:
+                status_cell.setText(label)
+                status_cell.setToolTip(str(row.get("error_message") or label))
+            count_text = str(row.get("comment_count") or 0)
+            count_cell = self.queue_table.item(row_index, 4)
+            if count_cell and count_cell.text() != count_text:
+                count_cell.setText(count_text)
 
     def _apply_filter_clicked(self) -> None:
         self.apply_filters()
@@ -647,16 +771,29 @@ class CommentCollectionPage(QWidget):
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
+        self._stop_requested = False
         self.start_button.setVisible(not busy)
         self.stop_button.setVisible(busy)
+        self.stop_button.setText("停止")
+        self.stop_button.setEnabled(True)
         self.refresh_button.setEnabled(not busy)
         if message:
             self.operation_status.setText(message)
 
+    def _request_stop(self) -> None:
+        """点击停止：先进入“停止中”状态并禁用按钮，避免重复点击看起来没反应。"""
+        if not self._busy or self._stop_requested:
+            return
+        self._stop_requested = True
+        self.stop_button.setText("停止中...")
+        self.stop_button.setEnabled(False)
+        self.stop_requested.emit()
+
     def begin_collection_logs(self, message: str = "评论采集已启动") -> None:
+        # 先显示再写内容，避免首条日志落在还没校正过的位置
+        self.log_panel.show()
         self.log_panel.clear()
         self.log_panel.append(message)
-        self.log_panel.show()
         self.log_panel.raise_()
 
     def append_collection_log(self, message: str) -> None:

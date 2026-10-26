@@ -12,3 +12,7 @@ data/*.log
 data/*.png
 screenshots/
 
+
+# 运行时生成的激活凭据，绝不提交
+.kauth_cred
+*/.kauth_cred

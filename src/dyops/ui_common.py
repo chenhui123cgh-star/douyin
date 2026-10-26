@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import re
+import time
 from html import escape
 from typing import Dict
 
@@ -210,6 +211,12 @@ class _TickCheckBox(QCheckBox):
 
 
 class CollectionLogPanel(QFrame):
+    # 两条日志间隔小于该值视为"连续输出"，会合并成一批写入
+    _BATCH_WINDOW_SECONDS = 0.12
+    _FLUSH_INTERVAL_MS = 100
+    # 积压上限：超过就立刻写一次，避免突发时攒成一次超大写入造成尖峰
+    _MAX_PENDING_LINES = 80
+
     def __init__(self, parent=None, draggable: bool = True) -> None:
         super().__init__(parent)
         self.setObjectName("collectionLogPanel")
@@ -252,10 +259,17 @@ class CollectionLogPanel(QFrame):
         self.output.setReadOnly(True)
         self.output.setOpenExternalLinks(False)
         self.output.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
-        self.output.document().setMaximumBlockCount(5000)
+        self.output.document().setMaximumBlockCount(3000)
         self.output.installEventFilter(self)
         layout.addWidget(self.output, 1)
         self.output.viewport().installEventFilter(self)
+        # 高频日志合并写入：逐行 append 富文本在超过块上限后每行要十几毫秒，
+        # 攒成一批一次写入可把开销摊到 0.1ms/行左右，避免采集时界面卡顿。
+        self._pending_lines = []
+        self._last_append_ts = 0.0
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.timeout.connect(self._flush_pending)
         self.installEventFilter(self)
         self.clear_button.clicked.connect(self.clear)
         # Kept as hidden compatibility controls for older integrations.  The
@@ -281,7 +295,7 @@ class CollectionLogPanel(QFrame):
             level, accent = "信息", "#60a5fa"
         message_color = accent if level in ("错误", "警告") else "#e2e8f0"
         formatted = escape(message)
-        self.output.append(
+        line = (
             '<span style="color:#94a3b8">{}</span> '
             '<span style="color:{};font-weight:600">[{}]</span> '
             '<span style="color:{}">{}</span>'.format(
@@ -290,10 +304,36 @@ class CollectionLogPanel(QFrame):
         )
         self._count += 1
         self.count_label.setText("| {}".format(self._count))
+        now = time.monotonic()
+        if self._pending_lines or (now - self._last_append_ts) < self._BATCH_WINDOW_SECONDS:
+            # 连续输出（采集过程中）：先入队，按固定节奏合并成一次写入
+            self._pending_lines.append(line)
+            if len(self._pending_lines) >= self._MAX_PENDING_LINES:
+                self.flush()
+            elif not self._flush_timer.isActive():
+                self._flush_timer.start(self._FLUSH_INTERVAL_MS)
+        else:
+            self._write_lines([line])
+        self._last_append_ts = now
+
+    def _write_lines(self, lines) -> None:
+        if not lines:
+            return
+        self.output.append("<br>".join(lines))
         if self.auto_scroll.isChecked():
-            self.output.verticalScrollBar().setValue(
-                self.output.verticalScrollBar().maximum()
-            )
+            bar = self.output.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def _flush_pending(self) -> None:
+        lines = self._pending_lines
+        self._pending_lines = []
+        self._write_lines(lines)
+
+    def flush(self) -> None:
+        """立即输出尚未写入的日志（测试或需要确定内容时使用）。"""
+        if self._flush_timer.isActive():
+            self._flush_timer.stop()
+        self._flush_pending()
 
     @staticmethod
     def _sanitize_message(message: str) -> str:
@@ -313,9 +353,34 @@ class CollectionLogPanel(QFrame):
         return message
 
     def clear(self) -> None:
+        if self._flush_timer.isActive():
+            self._flush_timer.stop()
+        self._pending_lines = []
+        self._last_append_ts = 0.0
         self.output.clear()
         self._count = 0
         self.count_label.setText("| 0")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._keep_inside_parent()
+
+    def _keep_inside_parent(self) -> None:
+        """首次显示时若位置还没被父控件布局校正过，就贴到右下角。
+
+        面板是浮在父控件上的子控件，位置只在父控件 resizeEvent 里算过一次；
+        如果面板在此之前就被 show()，会停在 (0,0) 被标题栏盖住，看起来像"日志没显示"。
+        """
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        if parent.rect().contains(self.geometry()):
+            return
+        margin = 18
+        self.move(
+            max(margin, parent.width() - self.width() - margin),
+            max(margin, parent.height() - self.height() - margin),
+        )
 
     def eventFilter(self, watched, event) -> bool:
         if self._draggable and watched in (
