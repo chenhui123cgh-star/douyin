@@ -185,7 +185,10 @@ class KauthClient:
                     "expire_time": getattr(r, "serverExpireTime", "") or "",
                     "remain_count": getattr(r, "serverRemainNum", None),
                     "server_type": getattr(r, "serverType", "") or "",
+                    "expired": False,
                 }
+            else:
+                return {"expired": True, "message": getattr(r, "msg", "")}
         except Exception:  # noqa: BLE001
             pass
         return {}

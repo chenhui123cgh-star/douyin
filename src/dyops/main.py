@@ -177,8 +177,14 @@ def main() -> int:
         from PySide6.QtCore import QTimer
         def _check_expire():
             info = kauth.fetch_expire_info()
+            if info.get("expired"):
+                QMessageBox.warning(None, "账号已到期", "您的账号已过期，请续费后重新登录。")
+                kauth.logout()
+                app.quit()
+                return
             if info.get("expire_time"):
                 window.user_expire_label.setText("有效期至 " + info["expire_time"])
+            QTimer.singleShot(60000, _check_expire)
         QTimer.singleShot(60000, _check_expire)
 
         # 每小时静默检查更新
