@@ -22,6 +22,7 @@ from .private_targets import (
     private_target_strong_keys,
     utc_now,
 )
+from .sensitive_words import strip_zero_width
 
 
 class PrivateMessageStoreMixin:
@@ -97,7 +98,7 @@ class PrivateMessageStoreMixin:
         if not clean_name:
             raise ValueError("模板名称不能为空")
         clean_content = str(content or "").strip()
-        if not clean_content:
+        if not strip_zero_width(clean_content).strip():
             raise ValueError("模板内容不能为空")
         now = utc_now()
         template_id = template_id or str(uuid4())
@@ -142,7 +143,7 @@ class PrivateMessageStoreMixin:
     def list_private_message_targets(self) -> List[Dict[str, str]]:
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT {} FROM private_message_targets ORDER BY created_at, id".format(
+                "SELECT {} FROM private_message_targets ORDER BY created_at, rowid".format(
                     ", ".join(_PM_TARGET_COLUMNS)
                 )
             ).fetchall()
@@ -163,7 +164,7 @@ class PrivateMessageStoreMixin:
         with self.connect() as connection:
             existing = [
                 dict(row) for row in connection.execute(
-                    "SELECT {} FROM private_message_targets ORDER BY created_at, id".format(
+                    "SELECT {} FROM private_message_targets ORDER BY created_at, rowid".format(
                         ", ".join(_PM_TARGET_COLUMNS)
                     )
                 ).fetchall()
@@ -186,16 +187,17 @@ class PrivateMessageStoreMixin:
                     """
                     INSERT INTO private_message_targets(
                         id, dedup_key, nickname, unique_id, uid, sec_uid, aweme_id,
-                        sender_account, sent_at, status, created_at, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        sender_account, sender_account_id, sent_at, status,
+                        error_message, message_id, created_at, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dedup_key) DO NOTHING
                     """,
                     (
                         target_id, dedup_key,
                         payload["nickname"], payload["unique_id"], payload["uid"],
                         payload["sec_uid"], payload["aweme_id"],
-                        payload["sender_account"], payload["sent_at"],
-                        payload["status"] or "待发送", now, now,
+                        payload["sender_account"], payload["sender_account_id"], payload["sent_at"],
+                        payload["status"] or "待发送", payload["error_message"], payload["message_id"], now, now,
                     ),
                 )
                 existing.append(dict(
@@ -215,11 +217,12 @@ class PrivateMessageStoreMixin:
                 if not key:
                     continue
                 cursor = connection.execute(
-                    "UPDATE private_message_targets SET sender_account = ?, sent_at = ?, "
-                    "status = ?, updated_at = ? WHERE dedup_key = ? AND status <> ?",
+                    "UPDATE private_message_targets SET sender_account = ?, sender_account_id = ?, sent_at = ?, "
+                    "status = ?, updated_at = ? WHERE dedup_key = ? AND status IN "
+                    "('待发送','已分配（未发送）','未分配（超出上限）')",
                     (
-                        str(row.get("sender_account") or ""), str(row.get("sent_at") or ""),
-                        str(row.get("status") or "待发送"), now, key, PM_TARGET_SENT,
+                        str(row.get("sender_account") or ""), str(row.get("sender_account_id") or ""),
+                        str(row.get("sent_at") or ""), str(row.get("status") or "待发送"), now, key,
                     ),
                 )
                 updated += cursor.rowcount
@@ -228,6 +231,9 @@ class PrivateMessageStoreMixin:
 
     def delete_private_message_targets(self, dedup_keys: Optional[Sequence[str]] = None) -> int:
         with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM private_message_runs WHERE status='running'").fetchone():
+                raise ValueError("私信任务运行期间请先停止任务再删除目标")
             if dedup_keys is None:
                 cursor = connection.execute("DELETE FROM private_message_targets")
             else:
@@ -250,6 +256,9 @@ class PrivateMessageStoreMixin:
         }
         additions = {
             "sec_uid": "TEXT NOT NULL DEFAULT ''",
+            "sender_account_id": "TEXT NOT NULL DEFAULT ''",
+            "error_message": "TEXT NOT NULL DEFAULT ''",
+            "message_id": "TEXT NOT NULL DEFAULT ''",
         }
         for name, declaration in additions.items():
             if name not in existing:
@@ -281,7 +290,7 @@ class PrivateMessageStoreMixin:
         """
         rows = [
             dict(row) for row in connection.execute(
-                "SELECT {} FROM private_message_targets ORDER BY created_at, id".format(
+                "SELECT {} FROM private_message_targets ORDER BY created_at, rowid".format(
                     ", ".join(_PM_TARGET_COLUMNS)
                 )
             ).fetchall()
@@ -313,12 +322,14 @@ class PrivateMessageStoreMixin:
                 continue
             connection.execute(
                 "UPDATE private_message_targets SET nickname = ?, unique_id = ?, uid = ?, "
-                "sec_uid = ?, aweme_id = ?, sender_account = ?, sent_at = ?, status = ?, "
+                "sec_uid = ?, aweme_id = ?, sender_account = ?, sender_account_id = ?, sent_at = ?, status = ?, "
+                "error_message = ?, message_id = ?, "
                 "updated_at = ? WHERE id = ?",
                 (
                     keeper["nickname"], keeper["unique_id"], keeper["uid"], keeper["sec_uid"],
-                    keeper["aweme_id"], keeper["sender_account"], keeper["sent_at"],
-                    keeper["status"], now, ids[0],
+                    keeper["aweme_id"], keeper["sender_account"], keeper.get("sender_account_id", ""),
+                    keeper["sent_at"], keeper["status"], keeper.get("error_message", ""),
+                    keeper.get("message_id", ""), now, ids[0],
                 ),
             )
             placeholders = ",".join("?" for _ in ids[1:])

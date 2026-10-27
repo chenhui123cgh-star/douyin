@@ -20,7 +20,8 @@ def utc_now() -> str:
 _PM_STRONG_FIELDS = ("sec_uid", "uid", "unique_id")
 _PM_TARGET_COLUMNS = (
     "id", "dedup_key", "nickname", "unique_id", "uid", "sec_uid",
-    "aweme_id", "sender_account", "sent_at", "status", "created_at", "updated_at",
+    "aweme_id", "sender_account", "sender_account_id", "sent_at", "status",
+    "error_message", "message_id", "created_at", "updated_at",
 )
 PM_TARGET_SENT = "已发送"
 
@@ -84,5 +85,7 @@ def merge_private_target_row(keeper: Dict[str, object], extra: Dict[str, object]
             keeper.get("sender_account")
         )
         keeper["sent_at"] = _clean_text(extra.get("sent_at")) or _clean_text(keeper.get("sent_at"))
+        keeper["sender_account_id"] = _clean_text(extra.get("sender_account_id"))
+        keeper["message_id"] = _clean_text(extra.get("message_id"))
         changed = True
     return changed

@@ -188,7 +188,7 @@ class OverviewPage(QWidget):
                     "WHERE status='已发送' AND date(sent_at)=?", (today,)
                 ).fetchone()[0]
                 fs = conn.execute(
-                    "SELECT COUNT(*) FROM private_message_targets WHERE status='失败'"
+                    "SELECT COUNT(*) FROM private_message_targets WHERE status IN ('失败','发送失败')"
                 ).fetchone()[0]
             self.today_video.value.setText(str(tv))
             self.total_video.value.setText(str(tlv))

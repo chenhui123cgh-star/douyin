@@ -26,6 +26,10 @@ from .models import (
 )
 from .security import CredentialStore
 from .workers import BrowserTaskThread
+from .private_message_browser import PrivateMessageBrowserTransport
+from .private_message_runtime import PauseControl, PrivateMessageRunner
+from .private_message_handoff import VerificationViewSession
+from .ui_private_verification import PrivateVerificationDialog
 from .ui_common import (
     ConfirmDialog,
     FramelessTitleBar,
@@ -45,6 +49,7 @@ from .ui_video import VideoCollectionPage
 class MainWindow(QMainWindow):
     video_record_saved = Signal(str)
     comment_batch_saved = Signal(str)
+    private_verification_requested = Signal(object)
 
     def __init__(
         self,
@@ -55,6 +60,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.database = database
+        self.database.recover_private_message_runs()
         self.credentials = credentials
         self.browser_service = browser_service
         self.worker: Optional[BrowserTaskThread] = None
@@ -63,6 +69,9 @@ class MainWindow(QMainWindow):
         self._pending_video_restart: Optional[str] = None
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
+        self._private_pause = None
+        self._private_verification_dialog = None
+        self.private_verification_requested.connect(self._open_private_verification_dialog)
 
         # 采集期间的刷新合并：避免每条记录都重查全库并重建整张表造成卡顿
         self._video_refresh_dirty = False
@@ -322,6 +331,9 @@ class MainWindow(QMainWindow):
         self.private_message_content_page.templates_changed.connect(
             self.private_message_page.refresh_templates
         )
+        self.private_message_page.start_requested.connect(self.start_private_message_task)
+        self.private_message_page.pause_requested.connect(self.pause_private_message_task)
+        self.private_message_page.stop_requested.connect(self.stop_current_task)
         self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
@@ -402,6 +414,84 @@ class MainWindow(QMainWindow):
         self.private_message_page._set_status(summary + "选择模板后可直接启动。")
         self.private_message_page.append_task_log(summary + "选择模板后可直接启动。")
         show_floating_toast(self.private_message_page, summary)
+
+    def start_private_message_task(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        if self.worker and self.worker.isRunning():
+            self.private_message_page._set_status("已有浏览器任务运行中，请先停止或等待完成")
+            return
+        plan, config = payload.get("plan") or [], payload.get("config") or {}
+        try:
+            run_id = self.database.create_private_message_run(plan, config)
+            self._private_pause = PauseControl()
+        except Exception as error:
+            message = str(error).splitlines()[0][:300]
+            self.private_message_page._set_status(message)
+            self.private_message_page.append_task_log("启动失败：{}".format(message))
+            show_floating_toast(self.private_message_page, message, "error")
+            return
+
+        def task(stop_event, progress):
+            def manual_view_factory():
+                session = VerificationViewSession()
+                self.private_verification_requested.emit(session)
+                # The main thread creates the dialog and starts its timer; no
+                # QWidget is constructed from the browser worker.
+                for _ in range(100):
+                    if session.ready.wait(0.1) or stop_event.is_set():
+                        break
+                else:
+                    session.close()
+                    raise RuntimeError("人工验证窗口启动超时")
+                return session
+
+            transport = PrivateMessageBrowserTransport(
+                self.browser_service, headless=True, manual_view_factory=manual_view_factory
+            )
+            runner = PrivateMessageRunner(
+                self.database, self.credentials, transport, pause=self._private_pause
+            )
+            return runner.run(run_id, stop_event, progress)
+
+        self.private_message_page.append_task_log(
+            "无头发送已启动：计划 {} 条；验证码先按系统设置自动尝试，未通过则显示原会话人工验证画面，不另建浏览器；发送须核实 /message/send 回执。".format(len(plan))
+        )
+        self._start_worker(
+            task,
+            self.private_message_page.apply_run_result,
+            "正在启动无头 Edge 私信发送...",
+            surface=self.private_message_page,
+        )
+
+    def _open_private_verification_dialog(self, session: VerificationViewSession) -> None:
+        if session.finished.is_set():
+            session.ready.set()
+            return
+        dialog = PrivateVerificationDialog(session, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._private_verification_dialog = dialog
+        session.ready.set()
+        def clear_dialog(*_args):
+            if self._private_verification_dialog is dialog:
+                self._private_verification_dialog = None
+        dialog.finished.connect(clear_dialog)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def pause_private_message_task(self) -> None:
+        if not self.worker or not self.worker.isRunning() or not self._private_pause:
+            self.private_message_page._set_status("当前没有运行中的私信任务")
+            return
+        if self._private_pause.paused.is_set():
+            self._private_pause.paused.clear()
+            self.private_message_page.pause_task_button.setText("暂停")
+            self.private_message_page._set_status("私信任务已继续")
+        else:
+            self._private_pause.paused.set()
+            self.private_message_page.pause_task_button.setText("继续")
+            self.private_message_page._set_status("私信任务已暂停；当前发送项会完成回执核验")
 
     def _video_record_saved(self, task_id: str) -> None:
         """采集过程中合并刷新，避免每条记录都重建整张表。"""
@@ -1412,6 +1502,11 @@ class MainWindow(QMainWindow):
     def stop_current_task(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
+            if self._active_surface is self.private_message_page:
+                self.private_message_page.stop_task_button.setText("停止中")
+                self.private_message_page.stop_task_button.setEnabled(False)
+                self.private_message_page.pause_task_button.setEnabled(False)
+                self.private_message_page._set_status("正在停止私信任务；已提交项仍需确认回执，未提交项保留")
             self.statusBar().showMessage("正在停止当前浏览器操作...")
 
     def _start_worker(
@@ -1444,6 +1539,8 @@ class MainWindow(QMainWindow):
                 if self._active_surface is self.video_page:
                     self.video_page.set_operation_message(message)
                 self._active_surface.append_collection_log(message)
+            elif self._active_surface is self.private_message_page:
+                self.private_message_page.reload_progress(message)
             else:
                 self._active_surface.operation_status.setText(message)
                 self._active_surface.operation_status.setVisible(True)
@@ -1462,6 +1559,8 @@ class MainWindow(QMainWindow):
                 if self._active_surface is self.video_page:
                     self.video_page.set_operation_message("操作失败")
                 self._active_surface.append_collection_log("操作失败：{}".format(message))
+            elif self._active_surface is self.private_message_page:
+                self.private_message_page.reload_progress("操作失败：" + message)
             else:
                 self._active_surface.operation_status.setText("操作失败")
                 self._active_surface.operation_status.setVisible(True)
@@ -1470,6 +1569,9 @@ class MainWindow(QMainWindow):
     def _on_cancelled(self, message: str) -> None:
         if self._active_surface in (self.video_page, self.comment_page):
             self._active_surface.append_collection_log(message or "操作已停止")
+        elif self._active_surface is self.private_message_page:
+            self.private_message_page.append_task_log(message or "私信任务已停止")
+            self.private_message_page._set_status(message or "私信任务已停止")
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _on_worker_finished(self) -> None:
@@ -1480,9 +1582,15 @@ class MainWindow(QMainWindow):
             current_message = ""
             self.statusBar().showMessage("就绪", 3000)
         surface.set_busy(False, current_message)
+        if surface is self.private_message_page:
+            self.private_message_page.load_targets(preserve_status=True)
+            self.private_message_page.refresh_templates()
+            self.private_message_content_page.refresh_templates()
+            self.refresh_accounts()
         if self.worker:
             self.worker.deleteLater()
         self.worker = None
+        self._private_pause = None
         self._success_handler = None
         self._active_surface = None
         restart_task_id = self._pending_video_restart

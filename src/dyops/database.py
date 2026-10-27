@@ -10,6 +10,7 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from .private_message_store import PrivateMessageStoreMixin
+from .private_message_outbox import PrivateMessageOutboxMixin
 from .private_targets import utc_now
 from .models import (
     AccountProfile,
@@ -24,7 +25,7 @@ from .models import (
 _PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
 
-class Database(PrivateMessageStoreMixin):
+class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
@@ -216,8 +217,11 @@ class Database(PrivateMessageStoreMixin):
                     sec_uid TEXT NOT NULL DEFAULT '',
                     aweme_id TEXT NOT NULL DEFAULT '',
                     sender_account TEXT NOT NULL DEFAULT '',
+                    sender_account_id TEXT NOT NULL DEFAULT '',
                     sent_at TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT '待发送',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    message_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -230,6 +234,7 @@ class Database(PrivateMessageStoreMixin):
             self._ensure_comment_columns(connection)
             self._ensure_private_message_target_columns(connection)
             self._ensure_private_message_template_columns(connection)
+            self._ensure_private_message_outbox(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
             connection.execute(

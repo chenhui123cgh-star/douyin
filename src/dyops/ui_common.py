@@ -160,7 +160,13 @@ def show_floating_toast(
         fade.start()
         slide.start()
 
-    QTimer.singleShot(duration, _fade_out)
+    # A toast may be replaced or its page closed before the timeout.
+    # Parenting the timer to the label cancels its callback on label destruction.
+    timer = QTimer(toast)
+    timer.setSingleShot(True)
+    timer.timeout.connect(_fade_out)
+    timer.start(duration)
+    toast._dismiss_timer = timer
 
 
 class PlaceholderPage(QWidget):

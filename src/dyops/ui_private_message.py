@@ -3,9 +3,9 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Sequence, Tuple
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, Qt, Signal, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .private_targets import (
     PM_TARGET_SENT,
@@ -22,6 +22,10 @@ from .ui_common import (
     show_confirm_dialog,
     show_floating_toast,
 )
+from .ui_sensitive_words import SensitiveWordPanel, set_plain_text_preserving_bom
+from .private_message_runtime import READY_STATUSES, validate_message
+from .sensitive_words import strip_zero_width
+from .message_text import expand_template
 
 
 class PrivateMessageContentPage(QWidget):
@@ -41,7 +45,8 @@ class PrivateMessageContentPage(QWidget):
         wrap = QHBoxLayout()
         wrap.setContentsMargins(0, 0, 0, 0)
         container = QWidget()
-        container.setFixedWidth(1040)
+        container.setMinimumWidth(860)
+        container.setMaximumWidth(1040)
         container_layout = QVBoxLayout(container)
         container_layout.setContentsMargins(22, 16, 22, 18)
         container_layout.setSpacing(10)
@@ -174,12 +179,20 @@ class PrivateMessageContentPage(QWidget):
         self.saved_template_table.setWordWrap(True)
         saved_layout.addWidget(self.saved_template_table)
         cards_row.addWidget(saved_panel, 7)
-        container_layout.addLayout(cards_row, 1)
+        container_layout.addLayout(cards_row)
+        self.sensitive_panel = SensitiveWordPanel(self.editor)
+        self.sensitive_panel.use_requested.connect(self._use_sensitive_result)
+        container_layout.addWidget(self.sensitive_panel)
         container_layout.addStretch(1)
-        wrap.addStretch(1)
-        wrap.addWidget(container, 2)
-        wrap.addStretch(1)
-        root.addLayout(wrap)
+        wrap.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        wrap.addWidget(container, 1)
+        scroll_content = QWidget()
+        scroll_content.setLayout(wrap)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setWidget(scroll_content)
+        root.addWidget(self.content_scroll)
 
         self.save_button.clicked.connect(self.save_template)
         self.delete_button.clicked.connect(self.delete_template)
@@ -187,6 +200,17 @@ class PrivateMessageContentPage(QWidget):
     def set_database(self, database) -> None:
         self._database = database
         self.refresh_templates()
+
+    def _use_sensitive_result(self, text: str) -> None:
+        # Applying a generated result is an editor change, never an implicit save.
+        if self.editor.toPlainText() and not show_confirm_dialog(
+            self, "载入处理结果", "将用此结果替换当前编辑区内容，保存模板后才会供私信任务调用。",
+            confirm_text="载入结果", cancel_text="取消",
+        ):
+            return
+        set_plain_text_preserving_bom(self.editor, text)
+        self.editor.setFocus()
+        self.content_scroll.ensureWidgetVisible(self.editor)
 
     def refresh_templates(self) -> None:
         if not self._database:
@@ -210,7 +234,7 @@ class PrivateMessageContentPage(QWidget):
                 break
         self.template_combo.setCurrentIndex(selected_index)
         self.template_combo.blockSignals(False)
-        if not current or not still_exists:
+        if (not current or not still_exists) and not self._is_dirty():
             # 当前编辑的模板已被删除或尚未选择，清空编辑区避免残留旧内容。
             self._template_id = ""
             self._load_template_values("", "")
@@ -232,13 +256,13 @@ class PrivateMessageContentPage(QWidget):
 
     def _update_content_metrics(self, *_args) -> None:
         content = self.editor.toPlainText()
-        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        lines = [line.strip() for line in content.splitlines() if strip_zero_width(line).strip()]
         placeholders = {
             match.group(1).strip()
             for match in re.finditer(r"\{([^{}]+)\}", content)
         }
         unsupported = sorted(placeholders - {"昵称", "抖音号", "UID"})
-        unbalanced_braces = any(line.count("{") != line.count("}") for line in content.splitlines())
+        unbalanced_braces = PrivateMessagePage._has_unbalanced_template_braces(content.splitlines())
         text = "{} 条有效消息 · {} 字符".format(len(lines), len(content))
         if unsupported:
             text += " · 未识别变量：{}".format("、".join("{{{}}}".format(item) for item in unsupported))
@@ -273,7 +297,7 @@ class PrivateMessageContentPage(QWidget):
     def _load_template_values(self, name: str, content: str) -> None:
         self._changing_template = True
         self.name_input.setText(name)
-        self.editor.setPlainText(content)
+        set_plain_text_preserving_bom(self.editor, content)
         self._saved_snapshot = (name.strip(), content)
         self._changing_template = False
         self._update_content_metrics()
@@ -490,6 +514,10 @@ class PrivateMessagePage(QWidget):
     the page never presents a preview as a sent message.
     """
 
+    start_requested = Signal(object)
+    pause_requested = Signal()
+    stop_requested = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._database = None
@@ -570,6 +598,7 @@ class PrivateMessagePage(QWidget):
         self.account_limit.setRange(0, 99999)
         self.account_limit.setSpecialValueText("不限")
         self.account_limit.setValue(20)
+        self.account_limit.setToolTip("本次任务的单账号尝试上限，不是每日额度；0 为不限")
         self.account_limit.setFixedWidth(66)
         self.account_limit.setSuffix(" 条")
         limits_row.addWidget(self.account_limit)
@@ -579,6 +608,7 @@ class PrivateMessagePage(QWidget):
         self.global_limit.setRange(0, 999999)
         self.global_limit.setSpecialValueText("不限")
         self.global_limit.setValue(0)
+        self.global_limit.setToolTip("本次任务所有账号的合计尝试上限；0 为不限")
         self.global_limit.setFixedWidth(78)
         self.global_limit.setSuffix(" 条")
         limits_row.addWidget(self.global_limit)
@@ -722,7 +752,7 @@ class PrivateMessagePage(QWidget):
         filter_row.addWidget(self.target_search, 1)
         self.target_status_filter = QComboBox()
         self.target_status_filter.addItem("全部状态", "")
-        for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败"):
+        for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败", "结果未知", "待人工处理"):
             self.target_status_filter.addItem(status, status)
         self.target_status_filter.setFixedWidth(150)
         filter_row.addWidget(self.target_status_filter)
@@ -759,14 +789,14 @@ class PrivateMessagePage(QWidget):
         self.target_search.textChanged.connect(lambda _text: self._render_targets())
         self.target_status_filter.currentIndexChanged.connect(lambda _index: self._render_targets())
         self.target_table.customContextMenuRequested.connect(self._target_context_menu)
-        self.start_task_button.clicked.connect(self.start_task)
+        self.start_task_button.clicked.connect(lambda: self.start_task(execute=True))
         self.save_params_button.clicked.connect(self.save_task_parameters)
         self.close_params_button.clicked.connect(self.parameters_dialog.accept)
         self.configure_params_button.clicked.connect(
             lambda: self.parameters_dialog.exec()
         )
-        self.pause_task_button.clicked.connect(self.pause_task)
-        self.stop_task_button.clicked.connect(self.stop_task)
+        self.pause_task_button.clicked.connect(self.pause_requested.emit)
+        self.stop_task_button.clicked.connect(self.stop_requested.emit)
         self.refresh_templates()
         self._restore_task_parameters()
 
@@ -898,6 +928,10 @@ class PrivateMessagePage(QWidget):
     def _set_status(self, message: str) -> None:
         self.operation_status.setText(message)
 
+    def reload_progress(self, message: str) -> None:
+        self.append_task_log(message)
+        self._set_status(message)
+
     def message_lines(self) -> List[str]:
         template = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
         content = str(template.get("content") or "") if isinstance(template, dict) else ""
@@ -905,21 +939,54 @@ class PrivateMessagePage(QWidget):
 
     @staticmethod
     def _lines_from_content(content: str) -> List[str]:
-        return [line.strip() for line in content.splitlines() if line.strip()]
+        return [line.strip() for line in content.splitlines() if strip_zero_width(line).strip()]
 
     def pause_task(self) -> None:
-        self._set_status("当前仅完成发送队列预分配，没有正在运行的发送进程。")
+        self.pause_requested.emit()
 
     def stop_task(self) -> None:
-        self._set_status("当前没有运行中的发送进程；目标与模板均已保留。")
+        self.stop_requested.emit()
 
-    def load_targets(self) -> None:
+    def set_busy(self, busy: bool, message: str = "") -> None:
+        self._busy = bool(busy)
+        self.start_task_button.setEnabled(not busy)
+        self.pause_task_button.setEnabled(bool(busy))
+        self.stop_task_button.setEnabled(bool(busy))
+        self.stop_task_button.setText("停止")
+        self.configure_params_button.setEnabled(not busy)
+        self.pause_task_button.setText("暂停")
+        if not hasattr(self, "_progress_timer"):
+            self._progress_timer = QTimer(self)
+            self._progress_timer.setInterval(700)
+            self._progress_timer.timeout.connect(lambda: self.load_targets(preserve_status=True))
+        if busy:
+            self._progress_timer.start()
+        else:
+            self._progress_timer.stop()
+        if message:
+            self._set_status(message)
+
+    def apply_run_result(self, result: object) -> None:
+        result = result if isinstance(result, dict) else {}
+        self.load_targets()
+        self._set_status(
+            "私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}。{reason}".format(
+                sent=result.get("sent", 0), failed=result.get("failed", 0),
+                unknown=result.get("unknown", 0), needs_human=result.get("needs_human", 0),
+                reason=result.get("reason", ""),
+            )
+        )
+
+    def load_targets(self, preserve_status: bool = False) -> None:
         if not self._database:
             self._set_status("数据库尚未就绪")
             return
-        self._targets = [dict(row) for row in self._database.list_private_message_targets()]
-        self._render_targets()
-        self._set_status("已加载 {} 个评论用户目标".format(len(self._targets)))
+        rows = [dict(row) for row in self._database.list_private_message_targets()]
+        if rows != self._targets:
+            self._targets = rows
+            self._render_targets()
+        if not preserve_status:
+            self._set_status("已加载 {} 个评论用户目标".format(len(self._targets)))
 
     def push_comments(self, rows: Sequence[Dict[str, object]]) -> int:
         """Queue comment authors, keeping exactly one target row per user.
@@ -1021,17 +1088,21 @@ class PrivateMessagePage(QWidget):
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(value)
+                item.setToolTip(
+                    (str(row.get("error_message") or "") + "\n消息ID：" + str(row.get("message_id") or "")).strip()
+                    if column == 7 else value
+                )
                 self.target_table.setItem(sequence - 1, column, item)
         shown = len(self._visible_targets)
         visible_note = "" if shown == len(self._targets) else "（显示 {}）".format(shown)
         self.target_count_label.setText(
-            "{} 个目标{}  ·  待发送 {}  ·  已分配 {}  ·  已发送 {}  ·  失败 {}".format(
+            "{} 个目标{}  ·  待发送 {}  ·  已分配 {}  ·  已发送 {}  ·  失败 {}  ·  待核实 {}".format(
                 len(self._targets), visible_note,
                 status_counts.get("待发送", 0),
                 status_counts.get("已分配（未发送）", 0),
                 status_counts.get("已发送", 0),
                 status_counts.get("发送失败", 0) + status_counts.get("失败", 0),
+                status_counts.get("结果未知", 0) + status_counts.get("待人工处理", 0),
             )
         )
 
@@ -1041,16 +1112,18 @@ class PrivateMessagePage(QWidget):
         found = {
             match.group(1).strip()
             for line in lines
-            for match in re.finditer(r"\{([^{}]+)\}", line)
+            for match in re.finditer(r"\{([^{}]*)\}", line)
             if match.group(1).strip() not in supported
         }
         return sorted(found)
 
     @staticmethod
     def _has_unbalanced_template_braces(lines: Sequence[str]) -> bool:
-        return any(line.count("{") != line.count("}") for line in lines)
+        return any(re.search(r"[{}]", re.sub(r"\{[^{}]*\}", "", line)) for line in lines)
 
-    def start_task(self) -> None:
+    def start_task(self, execute: bool = False) -> None:
+        if getattr(self, "_busy", False):
+            return
         self._send_plan = []
         self.pause_task_button.setEnabled(False)
         self.stop_task_button.setEnabled(False)
@@ -1079,12 +1152,9 @@ class PrivateMessagePage(QWidget):
             self.append_task_log("启动检查未通过：模板中存在未配对的大括号")
             self._set_status("模板大括号未配对")
             return
-        if self.template_combo.currentData(Qt.ItemDataRole.UserRole) != saved_template:
-            index = self.template_combo.findData(saved_template, Qt.ItemDataRole.UserRole)
-            if index >= 0:
-                self.template_combo.setItemData(index, saved_template, Qt.ItemDataRole.UserRole)
-                if index == self.template_combo.currentIndex():
-                    self._template_changed(index)
+        self.template_combo.setItemData(self.template_combo.currentIndex(), saved_template, Qt.ItemDataRole.UserRole)
+        self._template_changed(self.template_combo.currentIndex())
+        self.load_targets(preserve_status=True)
         if not self._targets:
             self.load_targets()
         if not self._targets:
@@ -1105,40 +1175,53 @@ class PrivateMessagePage(QWidget):
             return
         eligible_targets = [
             target for target in self._targets
-            if not _is_private_target_sent(target)
+            if str(target.get("status") or "待发送") in READY_STATUSES
         ]
         if not eligible_targets:
-            self.append_task_log("启动检查未通过：队列中的目标均已发送，已按幂等规则跳过")
-            self._set_status("目标均已发送，不会重复发送")
+            self.append_task_log("没有待发送目标：已发送/失败/结果未知/待人工项不会自动重发；失败项可右键重置")
+            self._set_status("没有待发送目标，请检查状态或右键查看记录")
             return
         self.save_task_parameters()
         self._prepare_target_assignments(valid_accounts)
-        self._send_plan = self.build_send_plan()
-        pending_targets = [
-            target for target in self._targets if not _is_private_target_sent(target)
-        ]
+        try:
+            self._send_plan = self.build_send_plan()
+            for entry in self._send_plan:
+                validate_message(str(entry["message"]))
+                if not (entry.get("uid") or entry.get("sec_uid")):
+                    raise ValueError("目标 {} 缺少 UID/SecUID，请先补全或删除该目标".format(entry.get("nickname") or entry["dedup_key"]))
+        except ValueError as error:
+            self._set_status(str(error))
+            self.append_task_log("启动检查未通过：" + str(error))
+            return
+        pending_targets = [target for target in self._targets if str(target.get("status") or "待发送") in READY_STATUSES]
         assigned = sum(1 for row in pending_targets if row.get("sender_account"))
         unassigned = len(pending_targets) - assigned
         skipped_sent = len(self._targets) - len(pending_targets)
         self.append_task_log(
             "启动检查通过：{} 个有效账号，已分配 {} 个待发送目标{}"
-            "{}；已生成 {} 条发送计划（当前为预览模式，不会实际发送）。".format(
+            "{}；已生成 {} 条发送计划{}。".format(
                 len(valid_accounts), assigned,
                 "、{} 个待发送目标因上限未分配".format(unassigned) if unassigned else "",
-                "；跳过 {} 个已发送目标".format(skipped_sent) if skipped_sent else "",
+                "；跳过 {} 个已发送或待核实目标".format(skipped_sent) if skipped_sent else "",
                 len(self._send_plan),
+                "，将无头运行 Edge 实际发送；仅遇到真实验证码时弹窗" if execute else "（预览模式，不会实际发送）",
             )
         )
-        self._set_status("已生成 {} 条发送计划（预览模式）".format(len(self._send_plan)))
-        if self._database and saved_template:
-            self._database.record_private_message_template_usage(
-                str(saved_template.get("id") or ""),
-                [int(entry.get("line_index") or 0) for entry in self._send_plan],
-            )
-            self.refresh_templates()
+        self._set_status("已生成 {} 条发送计划{}".format(
+            len(self._send_plan), "，正在启动真实发送" if execute else "（预览模式）"
+        ))
+        if execute:
+            config = {
+                "template_id": str(saved_template.get("id") or ""),
+                "interval_min": self.interval_min_seconds.value(),
+                "interval_max": self.interval_max_seconds.value(),
+                "account_limit": self.account_limit.value(),
+                "global_limit": self.global_limit.value(),
+            }
+            self.start_requested.emit({"plan": list(self._send_plan), "config": config})
 
     def build_send_plan(self) -> List[Dict[str, object]]:
-        """Build the deterministic queue consumed by a future browser sender."""
+        """Build a snapshot consumed by the durable browser sender."""
         lines = self.message_lines()
         if not lines:
             return []
@@ -1146,21 +1229,21 @@ class PrivateMessagePage(QWidget):
         for target in self._targets:
             if not target.get("sender_account"):
                 continue
-            if _is_private_target_sent(target):
+            if str(target.get("status") or "待发送") not in READY_STATUSES:
                 continue
             sequence = len(plan)
             line_index = sequence % len(lines)
-            message = lines[line_index]
-            for marker, value in (
-                ("{昵称}", target.get("nickname") or ""),
-                ("{抖音号}", target.get("unique_id") or ""),
-                ("{UID}", target.get("uid") or ""),
-            ):
-                message = message.replace(marker, str(value))
+            message = expand_template(lines[line_index], target)
             plan.append({
                 "sequence": sequence + 1,
                 "dedup_key": str(target.get("dedup_key") or ""),
                 "sender_account": str(target.get("sender_account") or ""),
+                "sender_account_id": str(target.get("sender_account_id") or ""),
+                "nickname": str(target.get("nickname") or ""),
+                "unique_id": str(target.get("unique_id") or ""),
+                "uid": str(target.get("uid") or ""),
+                "sec_uid": str(target.get("sec_uid") or ""),
+                "template_id": str(self.template_combo.currentData(Qt.ItemDataRole.UserRole).get("id") or ""),
                 "message": message,
                 "line_index": line_index,
                 "aweme_id": str(target.get("aweme_id") or ""),
@@ -1178,21 +1261,17 @@ class PrivateMessagePage(QWidget):
         if not accounts:
             self._render_targets()
             return
-        names = [
-            str(getattr(account, "nickname", "") or getattr(account, "display_name", "账号"))
-            for account in accounts
-        ]
+        names = [str(getattr(account, "nickname", "") or getattr(account, "display_name", "账号")) for account in accounts]
         account_limit = self.account_limit.value()
         global_limit = self.global_limit.value()
         per_account_counts = [0 for _ in accounts]
         assigned = 0
         settings = self._task_settings()
         cursor = int(settings.value("private_message/account_rotation_index", 0)) % len(accounts)
-        pending_targets = [
-            target for target in self._targets if not _is_private_target_sent(target)
-        ]
+        pending_targets = [target for target in self._targets if str(target.get("status") or "待发送") in READY_STATUSES]
         for target in pending_targets:
             target["sender_account"] = ""
+            target["sender_account_id"] = ""
             target["sent_at"] = ""
             target["status"] = "未分配（超出上限）"
         for target in pending_targets:
@@ -1210,6 +1289,7 @@ class PrivateMessagePage(QWidget):
             if selected is None:
                 break
             target["sender_account"] = names[selected]
+            target["sender_account_id"] = str(getattr(accounts[selected], "id", "") or "")
             target["status"] = "已分配（未发送）"
             per_account_counts[selected] += 1
             assigned += 1
@@ -1223,17 +1303,31 @@ class PrivateMessagePage(QWidget):
     def _target_context_menu(self, position) -> None:
         menu = QMenu(self)
         select_all = menu.addAction("全选目标")
+        details = menu.addAction("查看选中目标发送记录")
+        retry = menu.addAction("重置选中的失败/待人工项")
+        confirm_sent = menu.addAction("结果未知：已在平台核实发送，标记已发送")
         delete_selected = menu.addAction("删除选中目标")
         delete_all = menu.addAction("删除全部目标")
+        for action in (retry, confirm_sent, delete_selected, delete_all):
+            action.setEnabled(not getattr(self, "_busy", False))
         action = menu.exec(self.target_table.viewport().mapToGlobal(position))
         if action is select_all:
             self.target_table.selectAll()
+        elif action is details:
+            self.show_selected_attempts()
+        elif action is retry:
+            self.retry_selected_failures()
+        elif action is confirm_sent:
+            self.confirm_selected_sent()
         elif action is delete_selected:
             self.remove_selected_targets()
         elif action is delete_all:
             self.remove_all_targets()
 
     def remove_selected_targets(self) -> None:
+        if getattr(self, "_busy", False):
+            self._set_status("请先停止私信任务再删除目标")
+            return
         selected_rows = sorted(
             {index.row() for index in self.target_table.selectionModel().selectedRows()},
             reverse=True,
@@ -1257,6 +1351,9 @@ class PrivateMessagePage(QWidget):
         self._set_status("已删除 {} 个目标，其他目标保留。".format(len(keys)))
 
     def remove_all_targets(self) -> None:
+        if getattr(self, "_busy", False):
+            self._set_status("请先停止私信任务再删除目标")
+            return
         count = len(self._targets)
         if not count:
             self._set_status("当前没有可删除的私信目标。")
@@ -1269,6 +1366,60 @@ class PrivateMessagePage(QWidget):
         self._targets.clear()
         self._render_targets()
         self._set_status("已删除全部 {} 个私信目标。".format(count))
+
+    def _selected_target_keys(self) -> List[str]:
+        return [
+            str(self._visible_targets[i.row()]["dedup_key"])
+            for i in self.target_table.selectionModel().selectedRows()
+            if i.row() < len(self._visible_targets)
+        ]
+
+    def retry_selected_failures(self) -> None:
+        keys = self._selected_target_keys()
+        if not keys or not self._database or getattr(self, "_busy", False):
+            return
+        if not show_confirm_dialog(self, "重置失败项", "仅将选中的发送失败/待人工项重置为待发送。请先检查错误原因并恢复账号；已发送和结果未知项保持不变。", confirm_text="重置"):
+            return
+        try:
+            self._database.reset_failed_private_message_targets(keys)
+        except ValueError as error:
+            self._set_status(str(error))
+            return
+        self.load_targets()
+
+    def show_selected_attempts(self) -> None:
+        keys = set(self._selected_target_keys())
+        if not keys or not self._database:
+            return
+        rows = [r for r in self._database.list_private_message_attempts() if r["dedup_key"] in keys]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("私信发送记录（结果未知项不自动重发）")
+        dialog.resize(700, 440)
+        layout = QVBoxLayout(dialog)
+        editor = QPlainTextEdit()
+        editor.setReadOnly(True)
+        editor.setPlainText("\n\n".join(
+            "目标：{dedup_key}\n账号ID：{account_id}\n状态：{state}\n消息ID：{message_id}\n时间：{updated_at}\n原因：{error}\n附加动作：{actions}".format(**r)
+            for r in rows
+        ) or "该目标暂无执行记录")
+        layout.addWidget(editor)
+        close = QPushButton("关闭")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+
+    def confirm_selected_sent(self) -> None:
+        keys = self._selected_target_keys()
+        if not keys or not self._database or getattr(self, "_busy", False):
+            return
+        if not show_confirm_dialog(self, "人工核实已发送", "请先在平台会话记录中确认消息已发出。此操作只将选中的结果未知项标记为已发送，并记录人工确认；不会再次发送。", confirm_text="已核实，标记已发送"):
+            return
+        try:
+            self._database.confirm_private_message_sent(keys)
+        except ValueError as error:
+            self._set_status(str(error))
+            return
+        self.load_targets()
 
     def _confirm_delete_all_targets(self, count: int) -> bool:
         return show_confirm_dialog(
