@@ -16,7 +16,9 @@ from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig
 from dyops.database import Database
 from dyops.models import AccountProfile
-from dyops.private_message_browser import PrivateMessageBrowserTransport
+from dyops.private_message_browser import (
+    PrivateMessageBrowserTransport, decode_binary_receipt, request_matches,
+)
 from dyops.private_message_runtime import PrivateMessageRunner, PauseControl
 from tests.test_private_message_runtime import FastPause
 
@@ -29,6 +31,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
         blob = data.encode("utf-8") if html else json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8" if html else "application/json")
+        self.send_header("Content-Length", str(len(blob)))
+        self.end_headers()
+        self.wfile.write(blob)
+
+    def reply_bytes(self, blob, status=200, content_type="application/octet-stream"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(blob)))
         self.end_headers()
         self.wfile.write(blob)
@@ -52,6 +61,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             <html><body>本地目标
             <button id="open" onclick="document.getElementById('im').hidden=false">私信</button>
             <button data-e2e="user-follow-button" aria-pressed="false" onclick="action('/follow/',this)">关注</button>
+            <div data-e2e="user-post-list"><a href="/video/7001">第一作品</a></div>
             <div data-e2e="im-dialog" id="im" hidden data-conversation-short-id="conv">
               <div data-e2e="conversation-header">HEADER_LINK</div>
               <div data-e2e="msg-input"><div contenteditable="true" EDITOR></div></div>
@@ -169,6 +179,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.reply({}, 500)
             elif case == "bad_json":
                 self.reply("not-json", html=True)
+            elif case == "protobuf_ok":
+                # Live contract: HTTP 200 + application/x-protobuf, no readable id.
+                self.reply_bytes(b"\x0a\x04\x08\x00\x12\x00", 200, "application/x-protobuf")
             else:
                 self.reply({"status_code": 0, "data": {"message_id": "local-1"}})
         elif self.path == "/fixture/verify":
@@ -293,6 +306,13 @@ class LocalBrowserTests(unittest.TestCase):
                 self.assertEqual(len(commits), 1)
                 self.assertEqual(len(self.server.sent), 0 if case == "no_request" else 1)
 
+    def test_protobuf_receipt_counts_as_sent(self):
+        outcome, commits = self.send("protobuf_ok")
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertTrue(outcome.message_id.startswith("pb:"))
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(len(self.server.sent), 1)
+
     def test_enter_is_single_submission_when_send_button_absent(self):
         outcome, commits = self.send("enter_fallback")
         self.assertEqual(outcome.state, "sent", outcome.error)
@@ -327,6 +347,62 @@ class LocalBrowserTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.create_private_message_run([self.snapshot], {"interval_min": 1, "interval_max": 1})
         self.assertEqual(len(self.server.sent), 1)
+
+
+class BinaryReceiptTests(unittest.TestCase):
+    """Live sample: POST /v1/message/send returns HTTP 200 + application/x-protobuf."""
+
+    body = bytes.fromhex("0a1a08001208636f6e76657273617465") + b"\xa3\xa3"
+
+    def test_clean_protobuf_200_is_accepted(self):
+        outcome = decode_binary_receipt(200, self.body)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertTrue(outcome.message_id.startswith("pb:"))
+
+    def test_readable_rejection_text_is_needs_human(self):
+        outcome = decode_binary_receipt(200, b"\x0a\x0c" + "操作过于频繁".encode("utf-8"))
+        self.assertEqual(outcome.state, "needs_human")
+        self.assertIn("频繁", outcome.error)
+
+    def test_empty_body_is_unknown(self):
+        self.assertEqual(decode_binary_receipt(200, b"").state, "unknown")
+
+    def test_rate_limit_and_server_error(self):
+        self.assertEqual(decode_binary_receipt(429, self.body).state, "needs_human")
+        self.assertEqual(decode_binary_receipt(503, self.body).state, "unknown")
+
+
+class ReceiptRequestBodyTests(unittest.TestCase):
+    """A binary /message/send body must never raise or be read as a mismatch."""
+
+    target = {"uid": "200", "sec_uid": "sec200"}
+
+    @staticmethod
+    def _request(raw_bytes, text=None):
+        class Req:
+            post_data_buffer = raw_bytes
+
+            @property
+            def post_data(self):
+                if text is None:
+                    raise UnicodeDecodeError("utf-8", b"\xa3", 0, 1, "invalid start byte")
+                return text
+
+        return Req()
+
+    def test_binary_body_is_undecided_not_mismatch(self):
+        request = self._request(b"\x0a\x03\xa3\xa3\xa3")
+        self.assertIsNone(request_matches(request, self.target, "你好"))
+
+    def test_binary_body_with_plain_text_evidence_matches(self):
+        body = b"\x0a\x03\xa3" + "你好".encode("utf-8")
+        self.assertTrue(request_matches(self._request(body), self.target, "你好"))
+
+    def test_json_body_still_correlates_and_rejects(self):
+        good = json.dumps({"receiver_uid": "200", "content": "你好"}, ensure_ascii=False)
+        wrong = json.dumps({"receiver_uid": "999", "content": "你好"}, ensure_ascii=False)
+        self.assertTrue(request_matches(self._request(b"", good), self.target, "你好"))
+        self.assertFalse(request_matches(self._request(b"", wrong), self.target, "你好"))
 
 
 if __name__ == "__main__":

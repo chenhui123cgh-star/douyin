@@ -1,7 +1,9 @@
 """DOM adapter based on reference evidence; changed/unrecognised live DOM fails closed."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import random
 import re
 import time
@@ -13,7 +15,9 @@ from playwright.sync_api import sync_playwright
 
 from .browser import DOUYIN_ORIGIN, has_authenticated_session, profile_from_payload
 from .private_message_runtime import SendOutcome, MessageCancelled, validate_message
-from .private_message_verification import MessageVerificationMixin, VerificationRequired, VerificationRestart
+from .private_message_verification import (
+    MessageVerificationMixin, VerificationRequired, VerificationRestart, hide_trust_login,
+)
 from .private_message_identity import (
     HEADER_SELECTOR, ACTIVE_SELECTOR, href_identity, evaluate_chat_evidence, collect_chat_evidence,
 )
@@ -23,6 +27,22 @@ def identity_matches(payload, target):
     """All shared strong identifiers must agree; nickname is not identity proof."""
     shared = [str(payload[k]) == str(target[k]) for k in ("uid", "sec_uid") if payload.get(k) and target.get(k)]
     return bool(shared) and all(shared)
+
+
+ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
+
+
+def normalize_message(text):
+    """Compare editor output with the send plan without fighting zero-width variants.
+
+    The sensitive-word panel deliberately inserts zero-width characters, while a
+    rich-text editor may normalise them away. Comparing raw inner_text() against
+    the plan therefore fails on text the operator never changed.
+    """
+    if not isinstance(text, str):
+        return ""
+    cleaned = "".join(ch for ch in text if ch not in ZERO_WIDTH)
+    return re.sub(r"[ \t\u00a0]+", " ", cleaned).strip()
 
 
 def decode_send_receipt(http_status, payload):
@@ -54,15 +74,90 @@ def decode_send_receipt(http_status, payload):
     return SendOutcome("unknown", "缺少明确成功状态或消息 ID，需人工核实", halt=True)
 
 
-def request_matches(request, target, text, conversation_id=""):
-    """Correlate with target AND available text, not an unrelated background POST."""
-    raw = request.post_data or ""
+# Confirmed from a live sample: POST /v1/message/send answers HTTP 200 with
+# Content-Type application/x-protobuf, so neither json() nor a JSON regex can
+# read it. Only readable rejection text is trusted; a clean 200 counts as accepted.
+PROTOBUF_REJECT_MARKERS = (
+    "失败", "限制", "频繁", "验证", "禁止", "不能", "错误", "拒绝", "拉黑",
+)
+
+
+def decode_binary_receipt(http_status, body):
+    if http_status in (401, 403, 429):
+        return SendOutcome(
+            "needs_human", "发送受限 HTTP {}，请人工检查账号".format(http_status),
+            halt=True, session_status="expired" if http_status == 401 else "needs_human",
+        )
+    if http_status >= 500:
+        return SendOutcome("unknown", "服务端异常，消息结果需人工核实", halt=True)
+    if not body:
+        return SendOutcome("unknown", "发送回执为空，需人工核实", halt=True)
+    # Only contiguous CJK runs are trusted as rejection text. Random protobuf
+    # bytes decoded with errors="ignore" must not be mistaken for a message.
+    for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", body.decode("utf-8", "ignore")):
+        for marker in PROTOBUF_REJECT_MARKERS:
+            if marker in chunk:
+                return SendOutcome("needs_human", "平台拒收：{}".format(chunk[:60]),
+                                   halt=True, session_status="needs_human")
+    if 200 <= http_status < 300:
+        # No platform message id is exposed by this protocol. The digest proves
+        # which response confirmed this send; it is not a Douyin message id.
+        digest = hashlib.sha1(body).hexdigest()[:12]
+        return SendOutcome("sent", message_id="pb:" + digest)
+    if 400 <= http_status < 500:
+        return SendOutcome("failed", "HTTP {}".format(http_status))
+    return SendOutcome("unknown", "发送回执状态未识别，需人工核实", halt=True)
+
+
+def _request_body(request):
+    """Read both views of the body without ever raising a decode error.
+
+    Douyin's /message/send body is not UTF-8 text. Reading request.post_data on
+    such a payload raises UnicodeDecodeError, which previously aborted receipt
+    correlation and reported a delivered message as "unknown".
+    """
     try:
-        payload = json.loads(raw)
-    except (ValueError, TypeError):
-        payload = {key: values[-1] for key, values in parse_qs(raw).items()}
+        raw_bytes = request.post_data_buffer or b""
+    except Exception:
+        raw_bytes = b""
+    try:
+        raw = request.post_data or ""
+    except Exception:
+        raw = ""
+    return raw, raw_bytes
+
+
+def _binary_body_matches(raw_bytes, target, text):
+    """True only on positive evidence; None means "cannot decide, do not reject"."""
+    if not raw_bytes:
+        return None
+    if text and text.encode("utf-8") in raw_bytes:
+        return True
+    for key in ("uid", "sec_uid"):
+        value = str(target.get(key) or "")
+        if value and value.encode("utf-8") in raw_bytes:
+            return True
+    return None
+
+
+def request_matches(request, target, text, conversation_id=""):
+    """Correlate with target AND available text, not an unrelated background POST.
+
+    Returns True (matched), False (proves another recipient/body), or None
+    (binary body, no usable evidence). Callers must not treat None as a mismatch.
+    """
+    raw, raw_bytes = _request_body(request)
+    payload = None
+    if raw:
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            try:
+                payload = {key: values[-1] for key, values in parse_qs(raw).items()}
+            except Exception:
+                payload = None
     if not isinstance(payload, dict):
-        return False
+        return _binary_body_matches(raw_bytes, target, text)
     for field in ("body", "data"):
         if isinstance(payload.get(field), dict):
             payload = dict(payload, **payload[field])
@@ -98,6 +193,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self.rng = rng or random.Random()
         self._playwright = self._browser = None
         self._contexts = {}
+        self._verified_accounts = set()
         self.saved_states = {}
         self._verified_session_storage = {}
         self._active_gate = None
@@ -142,6 +238,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
     def _poll(self, page, predicate, stop, pause=None):
         deadline = time.monotonic() + self.timeout_ms / 1000
+        # Scanning every frame for a challenge is far heavier than the predicate
+        # itself. Keep it responsive but not on every 100 ms tick.
+        next_gate = 0.0
         while time.monotonic() < deadline:
             if stop.is_set():
                 raise MessageCancelled("私信任务已停止")
@@ -151,7 +250,10 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if value:
                 self._check_gate(page)
                 return value
-            self._check_gate(page)
+            now = time.monotonic()
+            if now >= next_gate:
+                self._check_gate(page)
+                next_gate = now + 0.5
             page.wait_for_timeout(100)
         return None
 
@@ -166,6 +268,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         session = self._contexts.get(account.id)
         if session and not session[1].is_closed():
             context, page = session
+            if account.id in self._verified_accounts:
+                # Same live headless context, same immutable account id, already
+                # verified in this run. Re-navigating the home feed cost several
+                # seconds per target and added request volume for no identity gain.
+                # Target identity is still re-proved per target in _send_once.
+                return (context, page), None
         else:
             context = self.service._new_context(self._browser, self.saved_states.get(account.id, storage))
             session_values = self._verified_session_storage.get(account.id)
@@ -176,6 +284,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     "sessionStorage.setItem(k,v);}"
                 )
             context.set_default_timeout(min(self.timeout_ms, 5000))
+            hide_trust_login(context)
             page = context.new_page()
             self._contexts[account.id] = (context, page)
         observed = []
@@ -190,7 +299,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
         page.on("response", observe)
         try:
-            page.goto(self.origin + "/", wait_until="domcontentloaded", timeout=self.timeout_ms)
+            page.goto(self.origin + "/", wait_until="commit", timeout=self.timeout_ms)
             self._check_gate(page)
             restriction = self._restricted(page)
             if restriction:
@@ -204,6 +313,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 context.close()
                 return None, SendOutcome("needs_human", "当前浏览器账号身份未核实，请重新校验会话并补齐 UID", halt=True)
             self._contexts[account.id] = (context, page)
+            self._verified_accounts.add(account.id)
             return (context, page), None
         finally:
             if not page.is_closed():
@@ -266,8 +376,10 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         """
         dialogs = page.locator("[data-e2e='im-dialog']")
         dialog = self._one(dialogs, "私信会话")
+        # A list-only panel never grows the editor, so waiting the full validation
+        # timeout (45 s) only delays the single reopen that fixes it.
         timeout = self.timeout_ms
-        self.timeout_ms = max(timeout, self.service.config.validation_timeout_seconds * 1000)
+        self.timeout_ms = min(timeout, 8000)
         try:
             ready = self._poll(page, lambda: self._visible(dialog.locator("[data-e2e='msg-input']")), stop, pause)
         finally:
@@ -327,6 +439,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             self._attempt = None
 
     def _replace_verified_session(self, account_id, storage):
+        self._verified_accounts.discard(account_id)
         session = self._contexts.pop(account_id, None)
         if session:
             try:
@@ -363,7 +476,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             page.on("response", observe_profile)
             try:
                 path = "/user/" if target.get("sec_uid") else "/user/profile/"
-                page.goto(self.origin + path + quote(identifier, safe=""), wait_until="domcontentloaded", timeout=self.timeout_ms)
+                page.goto(self.origin + path + quote(identifier, safe=""), wait_until="commit", timeout=self.timeout_ms)
                 self._check_gate(page)
                 restriction = self._restricted(page)
                 if restriction:
@@ -387,9 +500,17 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 return self._dialog_failure(dialog, target, progress)
             editor = self._one(dialog.locator("[data-e2e='msg-input'] [contenteditable='true']"), "消息输入框")
             self._check_gate(page)
+            expected = normalize_message(snapshot["message"])
             editor.fill(snapshot["message"])
-            if editor.inner_text() != snapshot["message"]:
-                return SendOutcome("failed", "输入内容与发送计划不一致")
+            if normalize_message(editor.inner_text()) != expected:
+                # Rich-text editors occasionally swallow fill(). Retype once through
+                # the keyboard and re-check; still zero submissions at this point.
+                editor.click()
+                editor.press("Control+A")
+                editor.press("Delete")
+                page.keyboard.insert_text(snapshot["message"])
+                if normalize_message(editor.inner_text()) != expected:
+                    return SendOutcome("failed", "输入内容与发送计划不一致")
             self._check_gate(page)
             restriction = self._restricted(page)
             if restriction:
@@ -403,6 +524,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 allowed_host = host == urlsplit(self.origin).hostname or host.endswith(".douyin.com")
                 if allowed_host and response.request.method == "POST" and re.search(r"/message/send/?$", parsed.path):
                     responses.append(response)
+                    self._dump_receipt(response, progress)
 
             send_buttons = self._visible(dialog.locator(".e2e-send-msg-btn"))
             if len(send_buttons) > 1:
@@ -411,7 +533,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             try:
                 pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
                 self._check_gate(page)
-                if not self._verify_dialog(dialog, target, page) or editor.inner_text() != snapshot["message"]:
+                if (not self._verify_dialog(dialog, target, page)
+                        or normalize_message(editor.inner_text()) != expected):
                     return SendOutcome("failed", "提交前会话目标或正文发生变化")
                 before_dispatch()
                 dispatched = True
@@ -430,27 +553,152 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 if not responses:
                     self._check_gate(page)
                     return SendOutcome("unknown", "已提交但未收到发送回执；请人工核实，不自动重发", halt=True)
-                matching = [r for r in responses if request_matches(r.request, target, snapshot["message"], conversation_id)]
+                decisions = [
+                    (item, request_matches(item.request, target, snapshot["message"], conversation_id))
+                    for item in responses
+                ]
+                matching = [item for item, verdict in decisions if verdict is True]
+                undecided = [item for item, verdict in decisions if verdict is None]
+                if not matching and len(undecided) == 1 and len(responses) == 1:
+                    # Binary body: one click produced exactly one /message/send
+                    # response, so attribute it and let the payload decide success.
+                    matching = undecided
+                    progress("请求体为二进制协议，按本次单条 /message/send 回执关联目标；成败仍以响应体为准")
                 if len(matching) != 1:
                     return SendOutcome("unknown", "回执未唯一关联目标/正文（含未支持的二进制协议），请人工核实", halt=True)
                 response = matching[0]
+                payload = None
                 try:
                     payload = response.json()
                 except Exception:
-                    payload = None
-                outcome = decode_send_receipt(response.status, payload)
+                    # Some bodies carry a prefix before the JSON object; the reference
+                    # tool also extracts with a regex before parsing.
+                    try:
+                        found = re.search(r"\{.*\}", response.text(), re.S)
+                        payload = json.loads(found.group(0)) if found else None
+                    except Exception:
+                        payload = None
+                if isinstance(payload, dict):
+                    outcome = decode_send_receipt(response.status, payload)
+                elif "protobuf" in (response.headers.get("content-type") or "").lower():
+                    try:
+                        body = response.body()
+                    except Exception:
+                        body = b""
+                    outcome = decode_binary_receipt(response.status, body)
+                else:
+                    # Unreadable body that is not the known protobuf contract keeps
+                    # the original fail-closed result instead of counting as sent.
+                    outcome = decode_send_receipt(response.status, None)
                 if outcome.state != "sent":
                     # A verification response/UI is not permission to replay send.
                     self._check_gate(page)
             finally:
                 page.remove_listener("response", capture)
             if outcome.state == "sent":
+                # Close the conversation first, like the reference tool: the next
+                # target then starts from a clean panel instead of a stale chat.
+                self._close_chat_panel(page, dialog)
                 self._run_actions(page, target, snapshot.get("actions", {}), outcome, stop, pause, progress)
             return outcome
         except (MessageCancelled, VerificationRestart, VerificationRequired):
             raise
         except Exception as error:
             return SendOutcome("unknown" if dispatched else "failed", str(error).splitlines()[0][:240], halt=dispatched)
+
+    def _dump_receipt(self, response, progress):
+        """Opt-in evidence capture for adapting a changed /message/send contract.
+
+        Enabled only through DYOPS_PM_DIAG=1. Stores structure, never cookies or
+        message text, so a real sample can be inspected without leaking accounts.
+        """
+        if os.environ.get("DYOPS_PM_DIAG") != "1":
+            return
+        try:
+            raw, raw_bytes = _request_body(response.request)
+            try:
+                parsed = json.loads(raw)
+                shape = sorted(parsed)[:40] if isinstance(parsed, dict) else [type(parsed).__name__]
+            except (ValueError, TypeError):
+                shape = ["non-json", "body_bytes={}".format(len(raw_bytes))]
+            head = ""
+            try:
+                head = response.text()[:512]
+            except Exception:
+                head = ""
+            body_hex = ""
+            try:
+                body_hex = response.body()[:256].hex()
+            except Exception:
+                body_hex = ""
+            directory = Path(self.service.config.database_path).parent / "diagnostics"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / ("message-send-{}.json".format(uuid4().hex[:12]))
+            path.write_text(json.dumps({
+                "url": response.url, "status": response.status,
+                "content_type": response.headers.get("content-type", ""),
+                "request_fields": shape, "body_bytes": len(raw_bytes),
+                "body_decodes_as_utf8": bool(raw), "response_head": head,
+                "response_hex_first_256": body_hex,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            progress("发送回执诊断已保存（不含正文与凭据）：{}".format(path))
+        except Exception:
+            progress("发送回执诊断未写入；不影响发送结果判定")
+
+    def _open_first_video(self, page, target, stop, pause):
+        """Open the target's first post, mirroring the reference pipeline.
+
+        The reference tool runs follow -> dm -> open_first_video -> like/collect,
+        so the interaction object is the author's first post, not the comment's
+        source video.
+        """
+        identifier = str(target.get("sec_uid") or target.get("uid") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
+            return None, "目标标识缺失或格式不正确"
+        path = "/user/" if target.get("sec_uid") else "/user/profile/"
+        try:
+            page.goto(self.origin + path + quote(identifier, safe=""),
+                      wait_until="commit", timeout=self.timeout_ms)
+        except Exception:
+            return None, "用户主页打开失败"
+        self._check_gate(page)
+        restriction = self._restricted(page)
+        if restriction:
+            return None, restriction.error
+        posts = page.locator("[data-e2e='user-post-list'] a")
+        if not self._poll(page, lambda: bool(self._visible(posts)), stop, pause):
+            return None, "该用户没有可打开的作品"
+        visible = self._visible(posts)
+        if not visible:
+            return None, "该用户没有可打开的作品"
+        found = re.search(r"/video/(\d+)", visible[0].get_attribute("href") or "")
+        if not found:
+            return None, "第一作品地址未识别"
+        try:
+            page.goto(self.origin + "/video/" + found.group(1),
+                      wait_until="commit", timeout=self.timeout_ms)
+        except Exception:
+            return None, "未能打开第一作品"
+        return page.url, ""
+
+    def _close_chat_panel(self, page, dialog):
+        """Close the chat panel like the reference tool's closeImPage click.
+
+        Leaving it open made the next target reuse a stale conversation and burn a
+        full initialization cycle.
+        """
+        for selector in (
+            "[data-e2e='im-dialog'] [class*='closeImPage']",
+            "[data-e2e='im-dialog'] [class*='RightPanelHeader'] [class*='close']",
+        ):
+            try:
+                button = page.locator(selector).first
+                if button.count() and button.is_visible():
+                    button.click(timeout=2000)
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _run_actions(self, page, target, probabilities, outcome, stop, pause, progress):
         for action, probability in probabilities.items():
@@ -462,14 +710,13 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 if action == "follow":
                     identifier = target.get("sec_uid") or target["uid"]
                     path = "/user/" if target.get("sec_uid") else "/user/profile/"
-                    page.goto(self.origin + path + quote(str(identifier), safe=""), wait_until="domcontentloaded", timeout=self.timeout_ms)
+                    page.goto(self.origin + path + quote(str(identifier), safe=""), wait_until="commit", timeout=self.timeout_ms)
                     selector, marker = "[data-e2e='user-follow-button']", "/follow/"
                 elif action in ("like", "favorite"):
-                    video = str(target.get("aweme_id") or "")
-                    if not re.fullmatch(r"\d+", video):
-                        outcome.actions[action] = "未执行：缺少有效来源视频 ID"
+                    video_url, reason = self._open_first_video(page, target, stop, pause)
+                    if not video_url:
+                        outcome.actions[action] = "未执行：{}".format(reason)
                         continue
-                    page.goto(self.origin + "/video/" + video, wait_until="domcontentloaded", timeout=self.timeout_ms)
                     selector, marker = (
                         ("[data-e2e='video-player-digg']", "/commit/item/digg/")
                         if action == "like" else ("[data-e2e='video-player-collect']", "/collect/")
@@ -484,12 +731,19 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     outcome.actions[action] = "待人工处理"
                     break
                 button = self._one(page.locator(selector), "附加动作按钮")
-                state = button.get_attribute("aria-pressed") or button.get_attribute("data-state")
+                if action == "follow":
+                    state = (button.get_attribute("aria-pressed")
+                             or button.get_attribute("data-state") or "")
+                else:
+                    state = (button.get_attribute("data-e2e-state")
+                             or button.get_attribute("aria-pressed") or "")
                 label = button.inner_text()
-                if state in ("true", "active", "followed") or (action == "follow" and label in ("已关注", "互相关注")):
+                if state in ("true", "active", "followed", "video-player-is-digged") or (
+                        action == "follow" and label in ("已关注", "互相关注")):
                     outcome.actions[action] = "已完成，未重复点击"
                     continue
-                if state not in ("false", "inactive", "unfollowed") and not (action == "follow" and label in ("关注", "+ 关注")):
+                if state not in ("false", "inactive", "unfollowed", "video-player-no-digged") and not (
+                        action == "follow" and label in ("关注", "+ 关注")):
                     outcome.actions[action] = "未执行：按钮状态未识别"
                     continue
                 progress("执行附加动作：{}".format(action))

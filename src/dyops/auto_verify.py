@@ -45,7 +45,9 @@ VERIFY_TEXT_MARKERS = (
 )
 
 CONTAINER_SELECTORS = (
+    "#vc_captcha_box",
     "#captcha_container",
+    ".captcha-verify-container",
     "[id*='captcha']",
     "[class*='captcha']",
     "[class*='verify']",
@@ -54,6 +56,10 @@ CONTAINER_SELECTORS = (
 )
 
 BG_SELECTORS = (
+    # Douyin's current slider puzzle: the background (with the gap) is this id.
+    "#captcha_verify_image",
+    "#captcha_container img",
+    "[class*='captcha-verify-image']",
     "[class*='captcha-bg']",
     "[class*='captcha_bg']",
     "[class*='bg'] img",
@@ -66,6 +72,10 @@ BG_SELECTORS = (
 )
 
 HANDLE_SELECTORS = (
+    # Current Douyin handle lives inside #vc_captcha_box as .dragger-item.
+    "#vc_captcha_box .dragger-item",
+    "#vc_captcha_box [class*='dragger']",
+    ".captcha_verify_slide--button",
     ".secsdk-captcha-drag-icon",
     "[class*='drag-icon']",
     "[class*='drag-btn']",

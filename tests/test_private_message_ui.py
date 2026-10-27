@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QSettings, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from dyops.browser import EdgeBrowserService
@@ -23,7 +23,26 @@ from dyops.models import AccountProfile
 from dyops.private_message_runtime import SendOutcome, MessageCancelled
 from dyops.private_message_handoff import VerificationViewSession
 from dyops.ui_main import MainWindow
+from dyops.ui_private_message import PrivateMessagePage
 from tests.test_private_message_runtime import Credentials, Transport
+
+
+_SETTINGS_TMP = None
+
+
+def setUpModule():
+    # Never read or write the operator's saved task parameters during a test run.
+    global _SETTINGS_TMP
+    _SETTINGS_TMP = tempfile.TemporaryDirectory()
+    PrivateMessagePage.SETTINGS_OVERRIDE = QSettings(
+        os.path.join(_SETTINGS_TMP.name, "task-params.ini"), QSettings.IniFormat
+    )
+
+
+def tearDownModule():
+    PrivateMessagePage.SETTINGS_OVERRIDE = None
+    if _SETTINGS_TMP is not None:
+        _SETTINGS_TMP.cleanup()
 
 
 class MessageUiTests(unittest.TestCase):
@@ -73,18 +92,43 @@ class MessageUiTests(unittest.TestCase):
         with patch("dyops.ui_main.PrivateMessageBrowserTransport", return_value=fake) as constructor:
             self.page.start_task_button.click()
             self.assertIsNotNone(self.window.worker)
-            self.assertFalse(self.page.start_task_button.isEnabled())
+            # The primary button stays clickable while running so it can stop.
+            self.assertTrue(self.page.start_task_button.isEnabled())
+            self.assertEqual(self.page.start_task_button.text(), "运行中")
             self.assertTrue(self.page.pause_task_button.isEnabled())
             self.wait_until(lambda: self.window.worker is None)
             self.assertTrue(constructor.call_args[1]["headless"])
-            self.assertTrue(callable(constructor.call_args[1]["manual_view_factory"]))
+            # Challenges now hand off to a real visible Edge window; the Qt
+            # screenshot dialog is an opt-in fallback, never the default.
+            self.assertIsNone(constructor.call_args[1].get("manual_view_factory"))
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(fake.calls[0][1]["message"], "你好本地用户")
         self.assertEqual(self.db.list_private_message_targets()[0]["status"], "已发送")
         self.assertTrue(self.page.start_task_button.isEnabled())
-        self.assertFalse(self.page.stop_task_button.isEnabled())
+        self.assertEqual(self.page.start_task_button.text(), "立即启动")
         self.assertEqual(self.window.private_message_content_page.editor.toPlainText(), "保留这段内容")
         self.assertEqual(self.window.private_message_content_page.name_input.text(), "未保存草稿")
+
+    def test_stale_probe_defaults_migrate_once_then_respect_operator(self):
+        original = PrivateMessagePage.SETTINGS_OVERRIDE
+        store = QSettings(os.path.join(self.temp.name, "legacy.ini"), QSettings.IniFormat)
+        store.setValue("private_message/account_limit", 1)
+        store.setValue("private_message/global_limit", 1)
+        store.setValue("private_message/interval_min_seconds", 30)
+        store.setValue("private_message/interval_max_seconds", 120)
+        PrivateMessagePage.SETTINGS_OVERRIDE = store
+        try:
+            self.page._restore_task_parameters()
+            self.assertEqual(self.page.account_limit.value(), 20)
+            self.assertEqual(self.page.global_limit.value(), 0)
+            self.assertEqual(self.page.interval_max_seconds.value(), 90)
+            # After migration the operator's own edits must survive a restart.
+            self.page.account_limit.setValue(5)
+            self.page.save_task_parameters()
+            self.page._restore_task_parameters()
+            self.assertEqual(self.page.account_limit.value(), 5)
+        finally:
+            PrivateMessagePage.SETTINGS_OVERRIDE = original
 
     def test_pause_resume_stop_and_running_delete_guard(self):
         started = threading.Event()
@@ -103,7 +147,8 @@ class MessageUiTests(unittest.TestCase):
             self.assertEqual(len(self.db.list_private_message_targets()), 1)
             self.page.pause_task_button.click()
             self.assertFalse(self.window._private_pause.paused.is_set())
-            self.page.stop_task_button.click()
+            self.assertEqual(self.page.start_task_button.text(), "运行中")
+            self.page.start_task_button.click()
             self.wait_until(lambda: self.window.worker is None)
         self.assertEqual(self.db.list_private_message_targets()[0]["status"], "待发送")
 

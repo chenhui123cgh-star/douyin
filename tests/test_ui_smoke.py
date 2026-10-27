@@ -15,7 +15,7 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
@@ -28,6 +28,25 @@ from dyops.fonts import load_chinese_ui_font
 from dyops.models import CommentRecord, VideoRecord
 from dyops.security import CredentialStore
 from dyops.ui import CollectionLogPanel, MainWindow
+from dyops.ui_private_message import PrivateMessagePage
+
+
+_SETTINGS_TMP = None
+
+
+def setUpModule():
+    # Keep task parameters out of the operator's registry during tests.
+    global _SETTINGS_TMP
+    _SETTINGS_TMP = tempfile.TemporaryDirectory()
+    PrivateMessagePage.SETTINGS_OVERRIDE = QSettings(
+        os.path.join(_SETTINGS_TMP.name, "task-params.ini"), QSettings.IniFormat
+    )
+
+
+def tearDownModule():
+    PrivateMessagePage.SETTINGS_OVERRIDE = None
+    if _SETTINGS_TMP is not None:
+        _SETTINGS_TMP.cleanup()
 from dyops.ui_comment import CommentCollectionPage
 from dyops.ui_video import VideoCollectionPage
 
@@ -727,7 +746,7 @@ class CollectionLogTests(unittest.TestCase):
             self.assertEqual(window.private_message_page.target_table.item(0, 5).text(), "私信预检账号")
             self.assertEqual(window.private_message_page.target_table.item(0, 7).text(), "已分配（未发送）")
             self.assertFalse(window.private_message_page.pause_task_button.isEnabled())
-            self.assertFalse(window.private_message_page.stop_task_button.isEnabled())
+            self.assertEqual(window.private_message_page.start_task_button.text(), "立即启动")
             database.create_account("私信轮询账号", b"state")
             window.private_message_page.push_comments([
                 {"sec_uid": "sec-b", "nickname": "用户 B", "uid": "u-b"},

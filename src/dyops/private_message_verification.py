@@ -13,6 +13,25 @@ from .browser import has_authenticated_session
 from .private_message_runtime import MessageCancelled
 
 
+# The reference tool hides the "save login info?" dialog permanently through CSS
+# and only keeps a short watcher as a fallback. Without it the dialog can sit on
+# top of the message editor or a CAPTCHA and swallow the click.
+TRUST_LOGIN_HIDE_CSS = (
+    ".trust-login-dialog-mask,.trust-login-dialog,[class*='trust-login-dialog']"
+    "{display:none !important;visibility:hidden !important;pointer-events:none !important;}"
+)
+
+
+def hide_trust_login(context):
+    context.add_init_script(
+        "document.addEventListener('DOMContentLoaded',()=>{"
+        "if(document.getElementById('dyops-hide-trust-login'))return;"
+        "const s=document.createElement('style');s.id='dyops-hide-trust-login';"
+        "s.textContent=" + json.dumps(TRUST_LOGIN_HIDE_CSS) + ";"
+        "(document.head||document.documentElement).appendChild(s);});"
+    )
+
+
 class VerificationRestart(Exception):
     def __init__(self, storage):
         super().__init__("验证完成，重新核对账号和目标")
@@ -42,7 +61,8 @@ class MessageVerificationMixin:
         # URL without presenting a CAPTCHA. Inspect rendered challenge UI, not
         # frame URLs, document titles, or arbitrary chat/video text.
         selectors = (
-            "#captcha_container", ".secsdk-captcha-wrapper",
+            "#captcha_container", "#vc_captcha_box", "#captcha_verify_image",
+            ".secsdk-captcha-wrapper",
             "[class*='captcha-verify']", "[class*='captcha_verify']",
             "[class*='captcha_verify_container']", "[data-e2e='captcha']",
         )
@@ -121,7 +141,9 @@ class MessageVerificationMixin:
 
     def _challenge_clip(self, page):
         """Only capture the challenge surface, never the surrounding chat."""
-        selector = "#captcha_container,.secsdk-captcha-wrapper,[class*='captcha-verify'],[class*='captcha_verify'],[data-e2e='captcha']"
+        selector = ("#captcha_container,#vc_captcha_box,#captcha_verify_image,"
+                    ".secsdk-captcha-wrapper,[class*='captcha-verify'],"
+                    "[class*='captcha_verify'],[data-e2e='captcha']")
         viewport = page.viewport_size or page.evaluate("() => ({width:innerWidth,height:innerHeight})")
         for frame in page.frames:
             try:
@@ -276,6 +298,7 @@ class MessageVerificationMixin:
             browser = self._launch_manual_browser()
             context = self.service._new_context(browser, storage)
             context.set_default_timeout(min(self.timeout_ms, 5000))
+            hide_trust_login(context)
             context.add_init_script(
                 "if (location.origin === " + json.dumps(source_origin) + ") {"
                 "const values = " + json.dumps(session_storage) + ";"

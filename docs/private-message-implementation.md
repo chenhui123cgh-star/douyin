@@ -46,10 +46,10 @@ like_status、collect_status、send_account、error_msg、retry_count、operated
 | 项目 | 原来 | 现在 |
 |---|---|---|
 | 后台发送 | 无 transport/线程接线 | BrowserTaskThread + PrivateMessageRunner + 默认无头 Edge；验证按设置先自动尝试，未通过时临时显示人工窗口 |
-| 发送账号 | 用昵称分配，同名可能混淆 | 不可变 account_id；每目标校验当前浏览器账号 UID/SecUID |
+| 发送账号 | 用昵称分配，同名可能混淆 | 不可变 account_id；每个无头会话首次使用时校验 UID/SecUID，同会话后续目标沿用；目标身份仍每目标强校验 |
 | 目标身份 | 计划里没有 UID/SecUID | 完整目标快照、主页接口强身份匹配、活动会话标题链接再次核对 |
 | 正文 | 仅预览 | 保存模板快照、逐行轮换、占位符展开、输入后及提交前逐字核对 |
-| 成功条件 | 预览就增加模板调用数 | POST 回执关联目标/正文 + status_code=0 + 消息 ID，成功与计数同事务 |
+| 成功条件 | 预览就增加模板调用数 | JSON 回执：关联目标/正文 + status_code=0 + 消息 ID；protobuf 回执（现网实测 application/x-protobuf）：HTTP 200 + 无中文拒收文本，消息 ID 记为响应体摘要 pb:xxxxxxxxxxxx；两者都与计数同事务 |
 | 防重复 | 只看目标表已发送状态 | CAS 状态机 + 保留历史账本；删目标重新导入也不自动重发 |
 | 停止/崩溃 | 无发送进程 | 未提交保留待发送；已提交但不确定为结果未知 |
 | 暂停 | 无 | 暂停新的提交和间隔计时；已提交项继续核验回执 |
@@ -59,7 +59,10 @@ like_status、collect_status、send_account、error_msg、retry_count、operated
 | 记录 | 昵称/状态 | run、attempt、稳定账号、正文快照、时间、消息 ID、错误、分动作结果 |
 | 参数/目标编辑 | 无运行保护 | 运行时禁参数/删除；数据库同时阻止活动任务期间删除 |
 
-附加动作沿用本项目“点赞/收藏**来源视频**”含义，不照搬参考软件“目标的首个作品”。
+附加动作按参考软件 `FollowDMPipeline.run` 的实际顺序执行：关注用户 → 发送私信 → 打开目标主页的**第一条作品** → 点赞/收藏该作品。
+此前按“评论来源视频”处理，与参考软件语义不符，已纠正；作品列表取 `[data-e2e='user-post-list'] a` 的首项，
+点赞/收藏前读 `data-e2e-state`（`video-player-is-digged` / `video-player-no-digged`）避免重复点击或取消已点状态。
+私信确认后会先关闭会话面板（对应参考软件的 `closeImPage`），再执行附加动作。
 按钮状态/选择器未识别时记录未执行，不把点击等同于完成；消息已确认后附加动作失败不会重发消息。
 普通 Unicode 表情随正文发送；参考软件特有的 {face}/{sticker}/{gif}/{fav} 自定义标记不在现有模板格式中。
 

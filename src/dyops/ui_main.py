@@ -451,29 +451,31 @@ class MainWindow(QMainWindow):
             return
 
         def task(stop_event, progress):
-            def manual_view_factory():
-                session = VerificationViewSession()
-                self.private_verification_requested.emit(session)
-                # The main thread creates the dialog and starts its timer; no
-                # QWidget is constructed from the browser worker.
-                for _ in range(100):
-                    if session.ready.wait(0.1) or stop_event.is_set():
-                        break
-                else:
-                    session.close()
-                    raise RuntimeError("人工验证窗口启动超时")
-                return session
-
+            # A challenge opens a real visible Edge window. The operator works in
+            # that native window (slider, tap-to-select, SMS, QR all work), and the
+            # verified storage state is written back before the single uncommitted
+            # target is retried. Screenshot forwarding into a Qt dialog remains
+            # available through manual_view_factory, but it cannot reach controls
+            # outside the challenge frame and loses drags when the pointer leaves
+            # the canvas, so it is not the default path.
             transport = PrivateMessageBrowserTransport(
-                self.browser_service, headless=True, manual_view_factory=manual_view_factory
+                self.browser_service, headless=True
             )
             runner = PrivateMessageRunner(
                 self.database, self.credentials, transport, pause=self._private_pause
             )
             return runner.run(run_id, stop_event, progress)
 
+        account_cap = config.get("account_limit") or 0
+        global_cap = config.get("global_limit") or 0
         self.private_message_page.append_task_log(
-            "无头发送已启动：计划 {} 条；验证码先按系统设置自动尝试，未通过则显示原会话人工验证画面，不另建浏览器；发送须核实 /message/send 回执。".format(len(plan))
+            "无头发送已启动：本次计划 {} 条；单账号上限 {}，全局上限 {}，间隔 {}-{} 秒；"
+            "验证码先自动尝试，未通过则打开可见 Edge 供人工处理；成败以 /message/send 回执为准。".format(
+                len(plan),
+                "不限" if not account_cap else account_cap,
+                "不限" if not global_cap else global_cap,
+                config.get("interval_min"), config.get("interval_max"),
+            )
         )
         self._start_worker(
             task,
@@ -1521,8 +1523,8 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             if self._active_surface is self.private_message_page:
-                self.private_message_page.stop_task_button.setText("停止中")
-                self.private_message_page.stop_task_button.setEnabled(False)
+                self.private_message_page.start_task_button.setText("停止中")
+                self.private_message_page.start_task_button.setEnabled(False)
                 self.private_message_page.pause_task_button.setEnabled(False)
                 self.private_message_page._set_status("正在停止私信任务；已提交项仍需确认回执，未提交项保留")
             self.statusBar().showMessage("正在停止当前浏览器操作...")

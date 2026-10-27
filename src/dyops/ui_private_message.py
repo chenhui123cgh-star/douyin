@@ -626,7 +626,7 @@ class PrivateMessagePage(QWidget):
         limits_row.addWidget(QLabel("–"))
         self.interval_max_seconds = QSpinBox()
         self.interval_max_seconds.setRange(1, 86400)
-        self.interval_max_seconds.setValue(120)
+        self.interval_max_seconds.setValue(90)
         self.interval_max_seconds.setFixedWidth(90)
         limits_row.addWidget(self.interval_max_seconds)
         limits_row.addStretch(1)
@@ -645,8 +645,8 @@ class PrivateMessagePage(QWidget):
         actions_grid.setHorizontalSpacing(12)
         actions_grid.setVerticalSpacing(4)
         self.follow_option = _TickCheckBox("关注目标")
-        self.like_option = _TickCheckBox("点赞来源视频")
-        self.favorite_option = _TickCheckBox("收藏来源视频")
+        self.like_option = _TickCheckBox("第一作品点赞")
+        self.favorite_option = _TickCheckBox("第一作品收藏")
         self.follow_probability = self._probability_slider()
         self.like_probability = self._probability_slider()
         self.favorite_probability = self._probability_slider()
@@ -667,17 +667,15 @@ class PrivateMessagePage(QWidget):
             setattr(self, "{}_probability_label".format(("follow", "like", "favorite")[row]), value_label)
         dialog_layout.addLayout(actions_grid)
 
-        self.start_task_button = QPushButton("启动任务")
+        self.start_task_button = QPushButton("立即启动")
         self.start_task_button.setObjectName("primaryButton")
         self.start_task_button.setEnabled(True)
+        self.start_task_button.setToolTip("按当前参数启动发送；运行中再次点击即停止")
         self.pause_task_button = QPushButton("暂停")
         self.pause_task_button.setEnabled(False)
-        self.stop_task_button = QPushButton("停止")
-        self.stop_task_button.setEnabled(False)
         for button, width in (
             (self.start_task_button, 92),
             (self.pause_task_button, 64),
-            (self.stop_task_button, 64),
         ):
             button.setFixedWidth(width)
             button.setFixedHeight(36)
@@ -715,7 +713,6 @@ class PrivateMessagePage(QWidget):
         top_actions.addWidget(self.configure_params_button)
         top_actions.addWidget(self.start_task_button)
         top_actions.addWidget(self.pause_task_button)
-        top_actions.addWidget(self.stop_task_button)
         config_layout.addLayout(top_actions)
 
         self.operation_status = QLabel("等待加载目标")
@@ -789,14 +786,13 @@ class PrivateMessagePage(QWidget):
         self.target_search.textChanged.connect(lambda _text: self._render_targets())
         self.target_status_filter.currentIndexChanged.connect(lambda _index: self._render_targets())
         self.target_table.customContextMenuRequested.connect(self._target_context_menu)
-        self.start_task_button.clicked.connect(lambda: self.start_task(execute=True))
+        self.start_task_button.clicked.connect(self._on_primary_clicked)
         self.save_params_button.clicked.connect(self.save_task_parameters)
         self.close_params_button.clicked.connect(self.parameters_dialog.accept)
         self.configure_params_button.clicked.connect(
             lambda: self.parameters_dialog.exec()
         )
         self.pause_task_button.clicked.connect(self.pause_requested.emit)
-        self.stop_task_button.clicked.connect(self.stop_requested.emit)
         self.refresh_templates()
         self._restore_task_parameters()
 
@@ -814,15 +810,38 @@ class PrivateMessagePage(QWidget):
         slider.setTickPosition(QSlider.TickPosition.NoTicks)
         return slider
 
+    # Shipped defaults for a fresh profile. 30 s is the floor for Douyin private
+    # messages; 90 s keeps the average near a minute without looking mechanical.
+    DEFAULT_ACCOUNT_LIMIT = 20
+    DEFAULT_GLOBAL_LIMIT = 0
+    DEFAULT_INTERVAL_MIN = 30
+    DEFAULT_INTERVAL_MAX = 90
+    TASK_SETTINGS_VERSION = 2
+
+    # Tests inject a throwaway store so a run never writes the operator's own
+    # saved parameters under HKCU.
+    SETTINGS_OVERRIDE = None
+
     def _task_settings(self) -> QSettings:
+        if PrivateMessagePage.SETTINGS_OVERRIDE is not None:
+            return PrivateMessagePage.SETTINGS_OVERRIDE
         return QSettings("LocalTools", "DataOperationsConsole")
 
     def _restore_task_parameters(self) -> None:
         settings = self._task_settings()
-        self.account_limit.setValue(int(settings.value("private_message/account_limit", 20)))
-        self.global_limit.setValue(int(settings.value("private_message/global_limit", 0)))
-        minimum = int(settings.value("private_message/interval_min_seconds", 30))
-        maximum = int(settings.value("private_message/interval_max_seconds", 120))
+        if int(settings.value("private_message/config_version", 0) or 0) < self.TASK_SETTINGS_VERSION:
+            # One-off migration from builds that shipped a single-target probe
+            # default (1/1). Applied exactly once; later operator edits persist.
+            settings.setValue("private_message/account_limit", self.DEFAULT_ACCOUNT_LIMIT)
+            settings.setValue("private_message/global_limit", self.DEFAULT_GLOBAL_LIMIT)
+            settings.setValue("private_message/interval_min_seconds", self.DEFAULT_INTERVAL_MIN)
+            settings.setValue("private_message/interval_max_seconds", self.DEFAULT_INTERVAL_MAX)
+            settings.setValue("private_message/config_version", self.TASK_SETTINGS_VERSION)
+            settings.sync()
+        self.account_limit.setValue(int(settings.value("private_message/account_limit", self.DEFAULT_ACCOUNT_LIMIT)))
+        self.global_limit.setValue(int(settings.value("private_message/global_limit", self.DEFAULT_GLOBAL_LIMIT)))
+        minimum = int(settings.value("private_message/interval_min_seconds", self.DEFAULT_INTERVAL_MIN))
+        maximum = int(settings.value("private_message/interval_max_seconds", self.DEFAULT_INTERVAL_MAX))
         if maximum < minimum:
             maximum = minimum
         self.interval_min_seconds.setValue(minimum)
@@ -861,6 +880,7 @@ class PrivateMessagePage(QWidget):
 
     def save_task_parameters(self) -> None:
         settings = self._task_settings()
+        settings.setValue("private_message/config_version", self.TASK_SETTINGS_VERSION)
         settings.setValue("private_message/account_limit", self.account_limit.value())
         settings.setValue("private_message/global_limit", self.global_limit.value())
         settings.setValue("private_message/interval_min_seconds", self.interval_min_seconds.value())
@@ -947,12 +967,22 @@ class PrivateMessagePage(QWidget):
     def stop_task(self) -> None:
         self.stop_requested.emit()
 
+    def _on_primary_clicked(self) -> None:
+        # One button owns the lifecycle: idle starts, running stops.
+        if getattr(self, "_busy", False):
+            self.stop_requested.emit()
+        else:
+            self.start_task(execute=True)
+
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = bool(busy)
-        self.start_task_button.setEnabled(not busy)
+        # The primary button stays clickable while running so it can stop the task.
+        self.start_task_button.setText("运行中" if busy else "立即启动")
+        self.start_task_button.setToolTip(
+            "正在发送；点击停止当前任务" if busy else "按当前参数启动发送"
+        )
+        self.start_task_button.setEnabled(True)
         self.pause_task_button.setEnabled(bool(busy))
-        self.stop_task_button.setEnabled(bool(busy))
-        self.stop_task_button.setText("停止")
         self.configure_params_button.setEnabled(not busy)
         self.pause_task_button.setText("暂停")
         if not hasattr(self, "_progress_timer"):
@@ -1126,7 +1156,6 @@ class PrivateMessagePage(QWidget):
             return
         self._send_plan = []
         self.pause_task_button.setEnabled(False)
-        self.stop_task_button.setEnabled(False)
         template = self.template_combo.currentData(Qt.ItemDataRole.UserRole)
         template_id = str(template.get("id") or "").strip() if isinstance(template, dict) else ""
         saved_template = next((
@@ -1204,7 +1233,7 @@ class PrivateMessagePage(QWidget):
                 "、{} 个待发送目标因上限未分配".format(unassigned) if unassigned else "",
                 "；跳过 {} 个已发送或待核实目标".format(skipped_sent) if skipped_sent else "",
                 len(self._send_plan),
-                "，将无头运行 Edge 实际发送；仅遇到真实验证码时弹窗" if execute else "（预览模式，不会实际发送）",
+                "，将无头运行 Edge 实际发送；验证码自动未通过时打开可见 Edge 供人工处理" if execute else "（预览模式，不会实际发送）",
             )
         )
         self._set_status("已生成 {} 条发送计划{}".format(
