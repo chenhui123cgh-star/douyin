@@ -252,34 +252,52 @@ class MainWindow(QMainWindow):
         self.user_card = QFrame()
         self.user_card.setObjectName("userCard")
         self.user_card.setStyleSheet(
-            "#userCard{background:rgba(255,255,255,0.08);"
-            "border:1px solid rgba(255,255,255,0.1);"
+            "#userCard{background:rgba(255,255,255,0.06);"
+            "border:1px solid rgba(255,255,255,0.08);"
             "border-radius:10px;}"
         )
         uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(14,12,14,12); uc_lay.setSpacing(6)
-        uc_row = QHBoxLayout(); uc_row.setSpacing(8)
-        self.user_title_label = QLabel("当前账号")
-        self.user_title_label.setStyleSheet("color:#94a3b8;font-size:11px;background:transparent;")
+        uc_lay.setContentsMargins(14,12,14,12); uc_lay.setSpacing(5)
+
+        # 第一行：账号
+        uc_row1 = QHBoxLayout(); uc_row1.setSpacing(6)
+        lbl1 = QLabel("账号：")
+        lbl1.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
         self.user_name_label = QLabel("未登录")
         self.user_name_label.setStyleSheet("color:#ffffff;font-size:13px;font-weight:600;background:transparent;")
-        uc_row.addWidget(self.user_title_label); uc_row.addWidget(self.user_name_label); uc_row.addStretch(1)
+        uc_row1.addWidget(lbl1)
+        uc_row1.addWidget(self.user_name_label)
+        uc_row1.addStretch(1)
+        uc_lay.addLayout(uc_row1)
+
+        # 第二行：类型
+        uc_row2 = QHBoxLayout(); uc_row2.setSpacing(6)
+        lbl2 = QLabel("类型：")
+        lbl2.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
+        self.plan_label = QLabel("")
+        self.plan_label.setStyleSheet(
+            "background:rgba(59,130,246,0.2);color:#93c5fd;font-size:10px;"
+            "padding:2px 8px;border-radius:8px;font-weight:600;"
+        )
+        uc_row2.addWidget(lbl2)
+        uc_row2.addWidget(self.plan_label)
+        uc_row2.addStretch(1)
+        uc_lay.addLayout(uc_row2)
+
+        # 第三行：有效期
         self.user_expire_label = QLabel("")
-        self.user_expire_label.setStyleSheet("color:#34d399;font-size:11px;background:transparent;")
-        uc_lay.addLayout(uc_row)
+        self.user_expire_label.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
         uc_lay.addWidget(self.user_expire_label)
         sidebar_layout.addWidget(self.user_card)
 
-        # 检查更新按钮单独放
+        # 检查更新按钮：深色风格
         self.check_update_btn = QPushButton("  检查更新")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check_update_btn.setFixedHeight(34)
         self.check_update_btn.setStyleSheet(
-            "QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-            "stop:0 #3b82f6,stop:1 #2563eb);color:white;font-size:12px;font-weight:500;"
-            "border:none;border-radius:17px;}"
-            "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-            "stop:0 #2563eb,stop:1 #1d4ed8);}"
+            "QPushButton{background:rgba(255,255,255,0.06);color:#94a3b8;font-size:12px;"
+            "border:1px solid rgba(255,255,255,0.08);border-radius:8px;}"
+            "QPushButton:hover{background:rgba(255,255,255,0.1);color:#e2e8f0;}"
         )
         sidebar_layout.addWidget(self.check_update_btn)
 

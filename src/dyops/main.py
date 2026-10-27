@@ -153,6 +153,34 @@ def main() -> int:
         window.user_name_label.setText(kauth.current_username or "已登录")
         if expire_text:
             window.user_expire_label.setText(expire_text)
+        # 根据到期时间设置套餐标签
+        if info.get("expire_time"):
+            try:
+                from datetime import datetime
+                exp_str = info["expire_time"]
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+                    try:
+                        exp_dt = datetime.strptime(exp_str[:19] if len(exp_str) >= 19 else exp_str, fmt)
+                        break
+                    except Exception:
+                        exp_dt = None
+                if exp_dt:
+                    days = (exp_dt - datetime.now()).days
+                    if days <= 1:
+                        tag, color, bg = "天卡", "#fca5a5", "rgba(239,68,68,0.2)"
+                    elif days <= 7:
+                        tag, color, bg = "周卡", "#fdba74", "rgba(249,115,22,0.2)"
+                    elif days <= 31:
+                        tag, color, bg = "月卡", "#93c5fd", "rgba(59,130,246,0.2)"
+                    else:
+                        tag, color, bg = "年卡", "#6ee7b7", "rgba(16,185,129,0.2)"
+                    window.plan_label.setText(tag)
+                    window.plan_label.setStyleSheet(
+                        "background:%s;color:%s;font-size:10px;padding:2px 8px;"
+                        "border-radius:8px;font-weight:600;" % (bg, color)
+                    )
+            except Exception:
+                pass
 
         if need_update:
             from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout

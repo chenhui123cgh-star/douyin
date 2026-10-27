@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -25,15 +26,15 @@ from .ui_common import ConfirmDialog, show_floating_toast
 
 
 class SettingsPage(QWidget):
-    """系统设置：代理 IP 池管理 + 全局默认代理 + 自动验证开关。"""
+    """系统设置：标签式布局（代理IP / 全局代理 / 自动验证）。"""
 
-    proxy_list_changed = Signal(list)  # 通知账号管理更新下拉选项
-    auto_solve_changed = Signal(bool)  # 自动验证开关变化
+    proxy_list_changed = Signal(list)
+    auto_solve_changed = Signal(bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._database: Optional[Database] = None
-        self._proxies: List[str] = []  # 内存中的代理地址列表
+        self._proxies: List[str] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 24)
@@ -41,12 +42,18 @@ class SettingsPage(QWidget):
 
         heading = QLabel("系统设置")
         heading.setObjectName("pageTitle")
-        subtitle = QLabel("代理 IP 池管理。单个账号的代理绑定在「账号管理」中设置。")
-        subtitle.setObjectName("pageSubtitle")
         root.addWidget(heading)
-        root.addWidget(subtitle)
 
-        # 提取配置
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        root.addWidget(self.tabs, 1)
+
+        # ---------- Tab1: 代理IP管理 ----------
+        tab1 = QWidget()
+        t1 = QVBoxLayout(tab1)
+        t1.setContentsMargins(4, 16, 4, 4)
+        t1.setSpacing(12)
+
         fetch_card = QFrame()
         fetch_card.setObjectName("collectionControls")
         fetch_lay = QVBoxLayout(fetch_card)
@@ -89,9 +96,32 @@ class SettingsPage(QWidget):
         btn_row.addWidget(self.verify_all_btn)
         btn_row.addWidget(self.clear_dead_btn)
         fetch_lay.addLayout(btn_row)
-        root.addWidget(fetch_card)
+        t1.addWidget(fetch_card)
 
-        # 全局默认代理
+        self.proxy_table = QTableWidget(0, 6)
+        self.proxy_table.setHorizontalHeaderLabels(
+            ["代理地址", "类型", "状态", "归属地", "延迟", "最后验证"]
+        )
+        self.proxy_table.verticalHeader().setVisible(False)
+        self.proxy_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        h = self.proxy_table.horizontalHeader()
+        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.proxy_table.setColumnWidth(0, 180)
+        t1.addWidget(self.proxy_table, 1)
+
+        self.tabs.addTab(tab1, "代理IP管理")
+
+        # ---------- Tab2: 全局代理 ----------
+        tab2 = QWidget()
+        t2 = QVBoxLayout(tab2)
+        t2.setContentsMargins(4, 16, 4, 4)
+        t2.setSpacing(12)
+
         global_card = QFrame()
         global_card.setObjectName("collectionControls")
         global_lay = QVBoxLayout(global_card)
@@ -117,10 +147,16 @@ class SettingsPage(QWidget):
         self.save_global_btn.setObjectName("primaryButton")
         save_row.addWidget(self.save_global_btn)
         global_lay.addLayout(save_row)
-        root.addWidget(global_card)
-        self.save_global_btn.clicked.connect(self._on_save_global)
+        t2.addWidget(global_card)
+        t2.addStretch(1)
+        self.tabs.addTab(tab2, "全局代理")
 
-        # 自动验证
+        # ---------- Tab3: 自动验证 ----------
+        tab3 = QWidget()
+        t3 = QVBoxLayout(tab3)
+        t3.setContentsMargins(4, 16, 4, 4)
+        t3.setSpacing(12)
+
         auto_card = QFrame()
         auto_card.setObjectName("collectionControls")
         auto_lay = QVBoxLayout(auto_card)
@@ -151,26 +187,13 @@ class SettingsPage(QWidget):
         self.save_auto_btn.setObjectName("primaryButton")
         auto_save_row.addWidget(self.save_auto_btn)
         auto_lay.addLayout(auto_save_row)
-        root.addWidget(auto_card)
+        t3.addWidget(auto_card)
+        t3.addStretch(1)
+        self.tabs.addTab(tab3, "自动验证")
+
+        # 信号
+        self.save_global_btn.clicked.connect(self._on_save_global)
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
-
-        # IP 列表
-        self.proxy_table = QTableWidget(0, 6)
-        self.proxy_table.setHorizontalHeaderLabels(
-            ["代理地址", "类型", "状态", "归属地", "延迟", "最后验证"]
-        )
-        self.proxy_table.verticalHeader().setVisible(False)
-        self.proxy_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        h = self.proxy_table.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.proxy_table.setColumnWidth(0, 180)
-        root.addWidget(self.proxy_table, 1)
-
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
         self.verify_all_btn.clicked.connect(self._on_verify)
@@ -181,7 +204,6 @@ class SettingsPage(QWidget):
         self.load_settings()
 
     def load_settings(self) -> None:
-        """从数据库加载自动验证开关状态。"""
         if self._database is None:
             return
         enabled = self._database.get_setting("auto_solve_captcha", "1") == "1"
@@ -228,7 +250,6 @@ class SettingsPage(QWidget):
         ).exec()
 
     def _on_save_global(self) -> None:
-        addr = self.global_proxy_combo.currentData() or ""
         text = self.global_proxy_combo.currentText()
         ConfirmDialog(
             self, title="保存成功",
