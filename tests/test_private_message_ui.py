@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 import sys
 import tempfile
@@ -391,6 +392,34 @@ class MessageUiTests(unittest.TestCase):
         # 多行内容要换行展示，行高必须够放下三行，不能压成一行。
         self.assertTrue(table.wordWrap())
         self.assertGreaterEqual(table.rowHeight(row), 44)
+
+    def test_sent_at_column_renders_local_time_without_iso_t(self):
+        """发送时间列显示成本地“年-月-日 时:分”，不能把库里的 ISO 串原样贴出来。"""
+        page = self.page
+        page._targets = [
+            {
+                "uid": "200", "sec_uid": "s2", "nickname": "用户甲", "aweme_id": "123",
+                "sender_account": "账号A", "status": "已发送",
+                "sent_at": "2026-10-28T08:24:53+00:00",
+            },
+            {
+                "uid": "201", "sec_uid": "s3", "nickname": "用户乙", "aweme_id": "124",
+                "sender_account": "账号A", "status": "待发送", "sent_at": "",
+            },
+        ]
+        page._render_targets()
+        self.app.processEvents()
+        table = page.target_table
+        first = table.item(0, 6).text()
+        self.assertNotIn("T", first)
+        self.assertNotIn("+00:00", first)
+        # 按本机时区换算，避免测试绑死在 UTC+8
+        expected = datetime.fromisoformat("2026-10-28T08:24:53+00:00").astimezone().strftime("%Y-%m-%d %H:%M")
+        self.assertEqual(first, expected)
+        self.assertEqual(table.item(1, 6).text(), "—")
+        # 历史数据是不带时区的旧格式时按本地时间原样显示，只去掉秒
+        self.assertEqual(page._format_sent_at("2026-10-23 10:00:00"), "2026-10-23 10:00")
+        self.assertEqual(page._format_sent_at("坏数据"), "坏数据")
 
     def test_save_parameters_toast_is_visible_above_the_open_dialog(self):
         """弹窗开着时保存参数，提示要挂在弹窗里，否则会被弹窗整个盖住。"""

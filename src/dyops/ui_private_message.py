@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import re
+from datetime import datetime
 from typing import Dict, List, Sequence, Tuple
 
 from PySide6.QtCore import QRect, QSettings, Qt, Signal, QTimer
@@ -1333,6 +1334,23 @@ class PrivateMessagePage(QWidget):
             self.load_targets()
         self._set_status("目标预览完成：当前队列共 {} 个目标，重复项已跳过导入。".format(len(self._targets)))
 
+    @staticmethod
+    def _format_sent_at(value: object) -> str:
+        """把库里存的 UTC ISO 时间（2026-10-28T08:24:53+00:00）显示成本地时间。
+
+        以前直接 str() 打到表里，会原样带出 ``T`` 和时区后缀，列宽一挤还只剩
+        半截；这里统一转成本地时区、按“年-月-日 时:分”输出。历史数据里如果有
+        不带时区的旧值，astimezone() 会按本地时间处理，不会偏移；解析不了就原样
+        返回，别把已有数据弄丢。
+        """
+        text = str(value or "").strip()
+        if not text:
+            return "—"
+        try:
+            return datetime.fromisoformat(text).astimezone().strftime("%Y-%m-%d %H:%M")
+        except (ValueError, OSError):
+            return text
+
     def _filtered_targets(self) -> List[Dict[str, object]]:
         """目标表筛选只影响显示，不修改队列数据。"""
         text = self.target_search.text().strip().lower()
@@ -1363,7 +1381,7 @@ class PrivateMessagePage(QWidget):
                 str(sequence), str(row.get("nickname") or ""),
                 str(row.get("unique_id") or ""), str(row.get("uid") or ""),
                 str(row.get("aweme_id") or ""), str(row.get("sender_account") or "—"),
-                str(row.get("sent_at") or "—"), str(row.get("status") or "待发送"),
+                self._format_sent_at(row.get("sent_at")), str(row.get("status") or "待发送"),
                 str(row.get("dedup_key") or ""),
             )
             for column, value in enumerate(values):
