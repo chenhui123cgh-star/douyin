@@ -133,6 +133,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
                              + "</div>")
             elif case == "post_empty":
                 post_list = '<div data-e2e="user-post-list"><ul></ul></div>'
+            elif case == "post_slow_render":
+                # First paint leaves the grid container absent (the real
+                # "主页未渲染完成" failure); only a reload paints it.
+                post_list = ('<div id="slow-slot"></div><script>(function(){'
+                             'if(sessionStorage.getItem("painted")){'
+                             'var d=document.createElement("div");'
+                             'd.setAttribute("data-e2e","user-post-list");'
+                             'var a=document.createElement("a");'
+                             'a.setAttribute("href","/video/7001");'
+                             'a.textContent="作品1";d.appendChild(a);'
+                             'document.getElementById("slow-slot").appendChild(d);'
+                             '}else{sessionStorage.setItem("painted","1");}'
+                             '})();</script>')
             html = (html.replace("HEADER_LINK", header_link).replace("SCENARIO", json.dumps(case))
                     .replace("EDITOR", readonly).replace("FOLLOW_BTN", follow_btn)
                     .replace("POST_LIST", post_list))
@@ -548,6 +561,14 @@ class LocalBrowserTests(unittest.TestCase):
             self.assertEqual(outcome.state, "sent", outcome.error)
             self.assertEqual(len(self.server.opened), 1, self.server.opened)
             self.assertIn(self.server.opened[0], {"/video/7001", "/video/7002", "/video/7003"})
+
+    def test_slow_first_paint_reloads_the_profile_once(self):
+        """首屏没渲染出作品容器时刷新一次再扫，避免白丢一次点赞。"""
+        snapshot = dict(self.snapshot, actions={"like": 100})
+        outcome, _ = self.send("post_slow_render", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(outcome.actions["like"], "接口已确认")
+        self.assertEqual(self.server.opened, ["/video/7001"])
 
     def test_missing_recent_post_reports_reason_instead_of_silent_skip(self):
         snapshot = dict(self.snapshot, actions={"like": 100})

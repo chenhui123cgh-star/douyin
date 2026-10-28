@@ -518,6 +518,13 @@ class PrivateMessagePage(QWidget):
     pause_requested = Signal()
     stop_requested = Signal()
 
+    # 底部两张卡片的基准高度。比原来的 140 明显高一档，日志能多看好几行；
+    # 页面高度不够时（小屏 / 窗口被压扁）自动退回紧凑高度，保证不顶出屏幕、
+    # 也不把上面的目标表格挤没。页面底部留白收到 8，卡片一直顶到接近窗口下沿。
+    BOTTOM_CARD_HEIGHT = 188
+    BOTTOM_CARD_HEIGHT_COMPACT = 164
+    BOTTOM_CARD_COMPACT_BELOW = 700
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._database = None
@@ -527,7 +534,8 @@ class PrivateMessagePage(QWidget):
         self._last_push_stats = {"input": 0, "duplicates": 0, "filtered": 0, "pushed": 0}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 16, 22, 18)
+        # 下边距 18 → 8：卡片底边贴着窗口下沿，底部不再留一条空带。
+        root.setContentsMargins(22, 16, 22, 8)
         root.setSpacing(10)
 
         heading = QLabel("私信任务")
@@ -774,10 +782,11 @@ class PrivateMessagePage(QWidget):
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(10)
         root.addLayout(bottom_row, 0)
-        config_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        # 垂直方向不再写死按内容高度，跟着同行更高的日志卡片走，两张卡片上下齐平。
+        config_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bottom_row.addWidget(config_panel, 3)
         self.task_log_panel = CollectionLogPanel(self, draggable=False)
-        self.task_log_panel.setFixedHeight(140)
+        self.task_log_panel.setFixedHeight(self.BOTTOM_CARD_HEIGHT)
         self.task_log_panel.title_label.setText("任务日志")
         self.task_log_panel.show()
         bottom_row.addWidget(self.task_log_panel, 4)
@@ -800,6 +809,25 @@ class PrivateMessagePage(QWidget):
         self.task_log_panel.append(message)
         if not self.task_log_panel.isVisible():
             self.task_log_panel.show()
+
+    def _sync_bottom_card_height(self) -> None:
+        """Pick the tall or compact bottom-card height for the current page size.
+
+        The card is a fixed height so the grid above keeps the rest of the
+        space; switching only between two known values keeps resizing stable
+        (no feedback loop, no layout thrash).
+        """
+        wanted = (
+            self.BOTTOM_CARD_HEIGHT_COMPACT
+            if self.height() < self.BOTTOM_CARD_COMPACT_BELOW
+            else self.BOTTOM_CARD_HEIGHT
+        )
+        if self.task_log_panel.maximumHeight() != wanted:
+            self.task_log_panel.setFixedHeight(wanted)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_bottom_card_height()
 
     @staticmethod
     def _probability_slider() -> QSlider:

@@ -7,8 +7,8 @@ from datetime import datetime
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .browser import BrowserTaskCancelled, EdgeBrowserService
 from .database import (
@@ -71,6 +71,8 @@ class MainWindow(QMainWindow):
         self._pending_comment_verification: Optional[str] = None
         self._private_pause = None
         self._private_verification_dialog = None
+        # 任务结束提醒用的托盘图标，首次需要时再建，保持引用避免被回收
+        self._tray_icon: Optional[QSystemTrayIcon] = None
         self.private_verification_requested.connect(self._open_private_verification_dialog)
 
         # 采集期间的刷新合并：避免每条记录都重查全库并重建整张表造成卡顿
@@ -92,7 +94,17 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("抖鲸私信助手")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1120, 700)
-        self.resize(1360, 840)
+        # 默认 1360x840 在 1366x768 这类笔记本上会顶出屏幕底部（标题栏 + 状态栏
+        # 一并被切掉）。按当前屏幕可用区域收一下，窗口整体留在屏幕内。
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(
+                min(1360, max(1120, available.width() - 80)),
+                min(840, max(700, available.height() - 60)),
+            )
+        else:
+            self.resize(1360, 840)
 
         central = QWidget()
         central.setObjectName("workspace")
@@ -311,7 +323,7 @@ class MainWindow(QMainWindow):
         bottom_row = QHBoxLayout(bottom_bar)
         bottom_row.setContentsMargins(0, 0, 0, 0)
         self._size_grip = QSizeGrip(bottom_bar)
-        self._size_grip.setFixedSize(14, 14)
+        self._size_grip.setFixedSize(12, 12)
         bottom_row.addStretch(1)
         bottom_row.addWidget(self._size_grip)
         right_col.addWidget(bottom_bar)
@@ -1598,6 +1610,8 @@ class MainWindow(QMainWindow):
                 self._success_handler(result)
         except Exception as error:
             self._show_warning("保存失败", str(error).splitlines()[0][:300])
+        if self._active_surface is self.private_message_page:
+            self._notify_private_task_finished(result)
 
     def _on_failure(self, message: str) -> None:
         if self._active_surface:
@@ -1607,6 +1621,7 @@ class MainWindow(QMainWindow):
                 self._active_surface.append_collection_log("操作失败：{}".format(message))
             elif self._active_surface is self.private_message_page:
                 self.private_message_page.reload_progress("操作失败：" + message)
+                self._task_finished_notice("私信任务中断", message[:150])
             else:
                 self._active_surface.operation_status.setText("操作失败")
                 self._active_surface.operation_status.setVisible(True)
@@ -1619,6 +1634,54 @@ class MainWindow(QMainWindow):
             self.private_message_page.append_task_log(message or "私信任务已停止")
             self.private_message_page._set_status(message or "私信任务已停止")
         self.statusBar().showMessage(message or "操作已取消", 5000)
+
+    def _notify_private_task_finished(self, result: object) -> None:
+        data = result if isinstance(result, dict) else {}
+        self._task_finished_notice(
+            "私信任务已结束",
+            "已发送 {}，失败 {}，结果未知 {}，待人工 {}".format(
+                data.get("sent", 0), data.get("failed", 0),
+                data.get("unknown", 0), data.get("needs_human", 0),
+            ),
+        )
+
+    def _task_finished_notice(self, title: str, message: str) -> None:
+        """批量任务结束提醒。
+
+        私信任务动辄跑几十分钟，用户不会守在屏幕前。窗口已经在前台时页内
+        状态就够看，不再额外打扰；窗口在后台或最小化时才闪任务栏 + 弹托盘气泡。
+        """
+        if self.isActiveWindow() and not self.isMinimized():
+            return
+        QApplication.alert(self, 0)
+        tray = self._ensure_tray_icon()
+        if tray is not None:
+            tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 10000)
+
+    def _ensure_tray_icon(self) -> Optional[QSystemTrayIcon]:
+        if self._tray_icon is not None and self._tray_icon.isVisible():
+            return self._tray_icon
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        icon = QApplication.windowIcon()
+        if icon.isNull():
+            icon = self.windowIcon()
+        if icon.isNull():
+            return None
+        self._tray_icon = QSystemTrayIcon(icon, self)
+        self._tray_icon.setToolTip("抖鲸私信助手")
+        self._tray_icon.activated.connect(self._restore_from_tray)
+        self._tray_icon.show()
+        return self._tray_icon
+
+    def _restore_from_tray(self, reason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def _on_worker_finished(self) -> None:
         surface = self._active_surface or self.accounts_page

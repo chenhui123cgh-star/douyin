@@ -23,3 +23,6 @@ data/diagnostics/
 data/
 .workbuddy/
 .tmp_*
+
+# 设计/命名产物（本地保留，不入库）
+.creative-design/

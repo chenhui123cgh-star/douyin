@@ -884,24 +884,38 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
             return None, "", "目标标识缺失或格式不正确"
         path = "/user/" if target.get("sec_uid") else "/user/profile/"
-        try:
-            page.goto(self.origin + path + quote(identifier, safe=""),
-                      wait_until="commit", timeout=self.timeout_ms)
-        except Exception:
-            return None, "", "用户主页打开失败"
-        self._check_gate(page)
-        restriction = self._restricted(page)
-        if restriction:
-            return None, "", restriction.error
-        # The grid is client-rendered and takes a few seconds; waiting for its
-        # container first keeps the scan from reading an empty shell.
-        try:
-            page.wait_for_selector("[data-e2e='user-post-list']", timeout=self.timeout_ms)
-        except Exception:
-            pass
-        candidates = self._recent_posts(page, stop, pause)
+        url = self.origin + path + quote(identifier, safe="")
+        candidates, reason = [], ""
+        # The grid is client-rendered, and a slow first paint used to cost the
+        # whole like/collect pair ("主页未渲染完成"). One reload is a cheap
+        # second chance. A profile that really has no posts reports an empty
+        # grid, so it is not retried — that would only waste a full timeout.
+        for attempt in (1, 2):
+            try:
+                if attempt == 1:
+                    page.goto(url, wait_until="commit", timeout=self.timeout_ms)
+                else:
+                    page.reload(wait_until="commit", timeout=self.timeout_ms)
+            except Exception:
+                return None, "", "用户主页打开失败"
+            self._check_gate(page)
+            restriction = self._restricted(page)
+            if restriction:
+                return None, "", restriction.error
+            # Waiting for the container first keeps the scan from reading an
+            # empty shell.
+            try:
+                page.wait_for_selector("[data-e2e='user-post-list']", timeout=self.timeout_ms)
+            except Exception:
+                pass
+            candidates = self._recent_posts(page, stop, pause)
+            if candidates:
+                break
+            reason = self._recent_post_reason(page)
+            if reason != "主页未渲染完成，无法定位作品":
+                break
         if not candidates:
-            return None, "", self._recent_post_reason(page)
+            return None, "", reason
         kind, post_id = self.rng.choice(candidates)
         try:
             page.goto(self.origin + "/" + kind + "/" + post_id,

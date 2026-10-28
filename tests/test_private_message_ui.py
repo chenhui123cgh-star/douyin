@@ -12,7 +12,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFrame
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QSettings, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
@@ -202,6 +202,90 @@ class MessageUiTests(unittest.TestCase):
         self.assertTrue(session.cancelled.is_set())
         self.assertFalse(session.finished.is_set())
         self.assertIsNone(self.window._private_verification_dialog)
+
+    def test_bottom_cards_share_height_and_step_down_on_short_pages(self):
+        """底部两卡片等高；页面变矮时自动退回紧凑高度，保证不顶出屏幕。"""
+        page = self.page
+        with patch.object(page, "height", return_value=800):
+            page._sync_bottom_card_height()
+        self.assertEqual(page.task_log_panel.maximumHeight(), page.BOTTOM_CARD_HEIGHT)
+        with patch.object(page, "height", return_value=520):
+            page._sync_bottom_card_height()
+        self.assertEqual(page.task_log_panel.maximumHeight(), page.BOTTOM_CARD_HEIGHT_COMPACT)
+
+        # 真实布局下两张卡片等高：左侧配置卡片跟着日志卡片走
+        self.window.resize(1360, 840)
+        self.window.show()
+        self.app.processEvents()
+        log_height = page.task_log_panel.height()
+        self.assertGreaterEqual(log_height, page.BOTTOM_CARD_HEIGHT_COMPACT)
+        config_card = next(
+            widget for widget in page.findChildren(QFrame)
+            if widget.objectName() == "panel" and abs(widget.y() - page.task_log_panel.y()) <= 2
+        )
+        self.assertEqual(config_card.height(), log_height)
+
+
+class _FakeTray:
+    """只记录 showMessage 的假托盘，避免测试依赖真实系统托盘。"""
+
+    def __init__(self) -> None:
+        self.messages = []
+
+    def showMessage(self, title, message, icon=None, timeout=0) -> None:
+        self.messages.append((title, message))
+
+
+class TaskFinishedNoticeTests(unittest.TestCase):
+    """任务结束提醒：只有窗口不在前台时才闪任务栏 + 弹托盘气泡。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "notice.sqlite")
+        self.db.initialize()
+        self.db.create_account("测试账号", b"state", profile=AccountProfile(uid="100"))
+        self.window = MainWindow(self.db, Credentials(), EdgeBrowserService(AppConfig()), "fixture")
+
+    def tearDown(self):
+        self.window.close()
+        self.window.deleteLater()
+        self.temp.cleanup()
+
+    def test_active_window_gets_no_extra_popup(self):
+        tray = _FakeTray()
+        with patch.object(self.window, "isActiveWindow", return_value=True), \
+                patch.object(self.window, "isMinimized", return_value=False), \
+                patch.object(self.window, "_ensure_tray_icon", return_value=tray), \
+                patch("dyops.ui_main.QApplication.alert") as alert:
+            self.window._notify_private_task_finished(
+                {"sent": 3, "failed": 1, "unknown": 0, "needs_human": 0}
+            )
+        self.assertEqual(tray.messages, [])
+        alert.assert_not_called()
+
+    def test_background_window_is_alerted_with_run_summary(self):
+        tray = _FakeTray()
+        with patch.object(self.window, "isActiveWindow", return_value=False), \
+                patch.object(self.window, "_ensure_tray_icon", return_value=tray), \
+                patch("dyops.ui_main.QApplication.alert") as alert:
+            self.window._notify_private_task_finished(
+                {"sent": 3, "failed": 1, "unknown": 2, "needs_human": 4}
+            )
+        alert.assert_called_once()
+        self.assertEqual(len(tray.messages), 1)
+        title, message = tray.messages[0]
+        self.assertEqual(title, "私信任务已结束")
+        for expected in ("已发送 3", "失败 1", "结果未知 2", "待人工 4"):
+            self.assertIn(expected, message)
+
+    def test_tray_icon_is_optional_when_the_platform_has_none(self):
+        """系统托盘不可用（无桌面 / 被禁用）时必须安静返回 None，不能抛异常。"""
+        with patch("dyops.ui_main.QSystemTrayIcon.isSystemTrayAvailable", return_value=False):
+            self.assertIsNone(self.window._ensure_tray_icon())
 
 
 if __name__ == "__main__":

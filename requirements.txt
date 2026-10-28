@@ -2,3 +2,9 @@ PySide6==6.6.3.1
 playwright==1.48.0
 numpy>=1.19,<2
 Pillow>=7,<12
+# 卡密校验 SDK（src/dyops/kauth.py）：requests 发请求，rsa 做公钥运算，
+# pycryptodome 提供 Crypto.Cipher.AES / PKCS1_v1_5。缺任何一个启动都会报
+# “验证服务未就绪”。
+requests>=2.31,<3
+rsa>=4.9,<5
+pycryptodome>=3.19,<4
