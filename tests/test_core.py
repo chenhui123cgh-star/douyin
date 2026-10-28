@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -139,6 +140,60 @@ class ProfileTests(unittest.TestCase):
         )
         self.assertEqual(profile.uid, "")
         self.assertEqual(profile.sec_uid, sec_uid)
+
+
+class ProfileIsolationTests(unittest.TestCase):
+    """A stranger inside a payload must never become the logged-in account."""
+
+    def test_chat_list_never_yields_an_account(self) -> None:
+        # Shape of /im/user/info/: the conversation list, i.e. other people.
+        profile = profile_from_payload(
+            {
+                "status_code": 0,
+                "data": [
+                    {"uid": "59191735907", "sec_uid": "sec-a", "nickname": "李大宝"},
+                    {"uid": "111443835690", "sec_uid": "sec-b", "nickname": "跛足道人"},
+                ],
+            }
+        )
+        self.assertFalse(profile.has_identity)
+        self.assertEqual(profile.nickname, "")
+
+    def test_nested_list_is_not_walked(self) -> None:
+        profile = profile_from_payload(
+            {"extra": {"list": [{"uid": "9", "sec_uid": "sec-x", "nickname": "路人"}]}}
+        )
+        self.assertFalse(profile.has_identity)
+
+    def test_known_container_wins_over_a_deeper_stranger(self) -> None:
+        profile = profile_from_payload(
+            {
+                "user": {"uid": "100", "sec_uid": "sec-self", "nickname": "本人"},
+                "extra": {"author": {"uid": "999", "sec_uid": "sec-other", "nickname": "别人"}},
+            }
+        )
+        self.assertEqual(profile.uid, "100")
+        self.assertEqual(profile.sec_uid, "sec-self")
+
+    def test_expected_sec_uid_vetoes_a_stranger(self) -> None:
+        profile = profile_from_payload(
+            {"user": {"uid": "999", "sec_uid": "sec-other", "nickname": "别人"}},
+            "sec-self",
+        )
+        self.assertFalse(profile.has_identity)
+
+    def test_expected_sec_uid_accepts_the_owner(self) -> None:
+        profile = profile_from_payload(
+            {"user": {"uid": "100", "sec_uid": "sec-self", "nickname": "本人"}},
+            "sec-self",
+        )
+        self.assertEqual(profile.uid, "100")
+
+    def test_unknown_shape_still_parses_dict_children(self) -> None:
+        profile = profile_from_payload(
+            {"result": {"profile": {"uid": "100", "sec_uid": "sec-self"}}}
+        )
+        self.assertEqual(profile.sec_uid, "sec-self")
 
 
 class VideoParserTests(unittest.TestCase):
@@ -505,6 +560,45 @@ class DatabaseTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_account_is_enabled_by_default_and_can_be_toggled(self) -> None:
+        account_id = self.database.create_account("测试号", b"state")
+        self.assertTrue(self.database.get_account(account_id).enabled)
+
+        self.assertTrue(self.database.set_account_enabled(account_id, False))
+        self.assertFalse(self.database.get_account(account_id).enabled)
+        self.assertFalse(self.database.list_accounts()[0].enabled)
+
+        self.assertEqual(self.database.set_all_accounts_enabled(True), 1)
+        self.assertTrue(self.database.get_account(account_id).enabled)
+
+    def test_account_enabled_column_is_added_to_an_existing_database(self) -> None:
+        legacy_path = Path(self.temp_dir.name) / "legacy.db"
+        connection = sqlite3.connect(legacy_path)
+        with connection:
+            connection.execute(
+                """
+                CREATE TABLE accounts (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    encrypted_storage_state BLOB NOT NULL,
+                    session_status TEXT NOT NULL DEFAULT 'unknown',
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_checked_at TEXT
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO accounts VALUES('old-id', '旧账号', X'00', 'valid', '', 'now', 'now', NULL)"
+            )
+        connection.close()
+
+        legacy = Database(legacy_path)
+        legacy.initialize()
+        # An existing row must keep working: shipping the column may not disable it.
+        self.assertTrue(legacy.get_account("old-id").enabled)
 
     def test_private_message_template_rename_keeps_id_and_rejects_name_collision(self) -> None:
         first_id = self.database.save_private_message_template("模板一", "第一条")

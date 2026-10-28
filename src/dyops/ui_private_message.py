@@ -1194,13 +1194,21 @@ class PrivateMessagePage(QWidget):
             self.append_task_log("启动检查未通过：发送间隔范围无效")
             self._set_status("发送间隔范围无效")
             return
+        accounts = self._database.list_accounts() if self._database else []
         valid_accounts = [
-            account for account in self._database.list_accounts()
-            if account.session_status == SessionStatus.VALID.value
-        ] if self._database else []
+            account for account in accounts
+            if account.session_status == SessionStatus.VALID.value and account.enabled
+        ]
         if not valid_accounts:
-            self.append_task_log("启动检查未通过：没有有效登录账号，请先在账号管理中校验会话")
-            self._set_status("没有有效登录账号")
+            paused = any(
+                account.session_status == SessionStatus.VALID.value and not account.enabled
+                for account in accounts
+            )
+            self.append_task_log("启动检查未通过：" + (
+                "有效账号已全部停用，请先在账号管理中启用账号"
+                if paused else "没有有效登录账号，请先在账号管理中校验会话"
+            ))
+            self._set_status("有效账号已全部停用" if paused else "没有有效登录账号")
             return
         eligible_targets = [
             target for target in self._targets

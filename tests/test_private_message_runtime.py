@@ -282,6 +282,18 @@ class ReceiptAndTextTests(unittest.TestCase):
         self.assertFalse(identity_matches({"uid": "1", "sec_uid": "a"}, {"uid": "1", "sec_uid": "b"}))
         self.assertTrue(identity_matches({"uid": "1"}, {"uid": "1", "sec_uid": "b"}))
 
+    def test_sec_uid_outranks_a_legacy_uid(self):
+        # Same person, two uid formats: 11-digit legacy row vs 16-digit response.
+        self.assertTrue(identity_matches(
+            {"uid": "3336338821616451", "sec_uid": "MS4wLjABAAAA"},
+            {"uid": "111443835690", "sec_uid": "MS4wLjABAAAA"},
+        ))
+        # A different sec_uid still fails, whatever the uid says.
+        self.assertFalse(identity_matches(
+            {"uid": "111443835690", "sec_uid": "MS4wLjABAAAAother"},
+            {"uid": "111443835690", "sec_uid": "MS4wLjABAAAA"},
+        ))
+
     def test_request_correlation(self):
         class Request:
             post_data = ""

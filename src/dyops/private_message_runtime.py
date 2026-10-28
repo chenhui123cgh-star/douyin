@@ -104,16 +104,6 @@ class PrivateMessageRunner:
 
                     try:
                         validate_message(snapshot["message"])
-                        hidden = sum(
-                            1 for ch in snapshot["message"] if ch in "\u200b\u200c\u200d\u2060\ufeff"
-                        )
-                        if hidden and hidden * 3 > len(snapshot["message"]):
-                            progress(
-                                "提醒：正文 {} 个字符中有 {} 个是不可见零宽字符，"
-                                "抖音会话列表按字符截断，预览会明显变短".format(
-                                    len(snapshot["message"]), hidden
-                                )
-                            )
                         account = self.database.get_account(snapshot["sender_account_id"])
                         if not account or account.session_status != SessionStatus.VALID.value:
                             outcome = SendOutcome("needs_human", "发送账号已删除或会话待校验", halt=True)

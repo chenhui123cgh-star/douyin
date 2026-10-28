@@ -13,7 +13,10 @@ from uuid import uuid4
 
 from playwright.sync_api import sync_playwright
 
-from .browser import DOUYIN_ORIGIN, has_authenticated_session, profile_from_payload
+from .browser import (
+    DOUYIN_ORIGIN, has_authenticated_session, profile_from_payload, profile_from_storage_state,
+)
+from .models import AccountProfile
 from .private_message_runtime import SendOutcome, MessageCancelled, validate_message
 from .private_message_verification import (
     MessageVerificationMixin, VerificationRequired, VerificationRestart, hide_trust_login,
@@ -24,9 +27,19 @@ from .private_message_identity import (
 
 
 def identity_matches(payload, target):
-    """All shared strong identifiers must agree; nickname is not identity proof."""
-    shared = [str(payload[k]) == str(target[k]) for k in ("uid", "sec_uid") if payload.get(k) and target.get(k)]
-    return bool(shared) and all(shared)
+    """sec_uid is the anchor; uid only decides when no sec_uid is available.
+
+    The same account can answer with a 16-digit uid on newer endpoints and an
+    11-digit legacy uid elsewhere, so a uid mismatch on its own must not fail a
+    session that is provably the same person. A different sec_uid always fails.
+    """
+    observed_sec_uid = str(payload.get("sec_uid") or "")
+    target_sec_uid = str(target.get("sec_uid") or "")
+    if observed_sec_uid and target_sec_uid:
+        return observed_sec_uid == target_sec_uid
+    observed_uid = str(payload.get("uid") or "")
+    target_uid = str(target.get("uid") or "")
+    return bool(observed_uid and target_uid and observed_uid == target_uid)
 
 
 ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
@@ -186,8 +199,16 @@ def request_matches(request, target, text, conversation_id=""):
 
 
 class PrivateMessageBrowserTransport(MessageVerificationMixin):
+    # Identity is proved once per headless context. The home feed used to answer
+    # this with its own /user/profile/self/ request, but / now redirects to
+    # /jingxuan, which never asks who is logged in -- so the old check timed out
+    # on every run. Evidence now comes cheapest first: the stored session, then
+    # the profile page that always issues the request.
+    IDENTITY_PAGES = ("/user/self", "/jingxuan")
+
     def __init__(self, browser_service, headless=True, origin=DOUYIN_ORIGIN, timeout_ms=15000, rng=None,
-                 manual_timeout_seconds=None, manual_view_factory=None):
+                 manual_timeout_seconds=None, manual_view_factory=None, account_store=None,
+                 follow_cooldown_seconds=None):
         self.service, self.headless = browser_service, headless
         self.origin, self.timeout_ms = origin.rstrip("/"), timeout_ms
         self.rng = rng or random.Random()
@@ -196,9 +217,20 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self._verified_accounts = set()
         self.saved_states = {}
         self._verified_session_storage = {}
+        self._identity_corrections = {}
+        self.account_store = account_store
         self._active_gate = None
         self._attempt = None
         self.manual_view_factory = manual_view_factory
+        # A captcha on one secondary action blocks only that action: DM delivery
+        # is the primary job and must keep running.
+        self._blocked_actions = {}
+        # Douyin answers a restricted follow with HTTP 403 + a captcha image and
+        # no visible challenge, so a single refusal is not proof the account is
+        # blocked forever: retry once after a cooldown before giving up.
+        self.follow_cooldown_seconds = follow_cooldown_seconds or (45.0, 75.0)
+        self._follow_cooldown_used = False
+        self._manual_prompts = 0
         self.manual_timeout_seconds = (
             self.service.config.login_timeout_seconds if manual_timeout_seconds is None else manual_timeout_seconds
         )
@@ -236,8 +268,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             raise ValueError("{}应唯一可见，当前 {} 个".format(description, len(visible)))
         return visible[0]
 
-    def _poll(self, page, predicate, stop, pause=None):
-        deadline = time.monotonic() + self.timeout_ms / 1000
+    def _poll(self, page, predicate, stop, pause=None, timeout_ms=None):
+        window = self.timeout_ms if timeout_ms is None else min(self.timeout_ms, timeout_ms)
+        deadline = time.monotonic() + window / 1000
         # Scanning every frame for a challenge is far heavier than the predicate
         # itself. Keep it responsive but not on every 100 ms tick.
         next_gate = 0.0
@@ -287,37 +320,103 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             hide_trust_login(context)
             page = context.new_page()
             self._contexts[account.id] = (context, page)
+
+        expected = {"uid": account.uid, "sec_uid": account.sec_uid}
+        if not has_authenticated_session(context.cookies([self.origin])):
+            context.close()
+            return None, SendOutcome("needs_human", "未检测到有效登录态，请重新登录", halt=True, session_status="expired")
+        profile, source = self._prove_identity(context, page, expected, stop, pause)
+        if not profile:
+            context.close()
+            return None, SendOutcome(
+                "needs_human",
+                "当前浏览器账号身份未核实（{}），请重新校验会话".format(source),
+                halt=True,
+            )
+        note = self._record_identity(account, profile)
+        if note:
+            self._identity_corrections[account.id] = note
+        self._contexts[account.id] = (context, page)
+        self._verified_accounts.add(account.id)
+        return (context, page), None
+
+    def _prove_identity(self, context, page, expected, stop, pause):
+        """(profile, source) for the signed-in account; source explains a miss.
+
+        The stored session is checked first: storage_state already carries
+        localStorage ``user_info``, whose uid field is really the sec_uid, so a
+        fresh context can prove identity in milliseconds without a navigation.
+        Only when that evidence is absent does the page get visited.
+
+        A stored legacy uid (11 digits) no longer forces a page visit: the live
+        self-profile request can take 8-11 seconds to arrive here, and making
+        every send wait on it was exactly the stall this change removes. The
+        stored uid is repaired by the account's session check instead, which is
+        a deliberate, user-initiated wait.
+        """
+        try:
+            stored = profile_from_storage_state(context.storage_state())
+        except Exception:
+            stored = None
+        if stored and stored.has_identity and identity_matches(
+            {"uid": stored.uid, "sec_uid": stored.sec_uid}, expected
+        ):
+            return stored, "本地会话"
+
         observed = []
 
         def observe(response):
             if "/user/profile/self/" in response.url:
                 try:
-                    profile = profile_from_payload(response.json())
-                    observed.append({"uid": profile.uid, "sec_uid": profile.sec_uid})
+                    profile = profile_from_payload(response.json(), expected.get("sec_uid", ""))
+                    if profile.has_identity:
+                        observed.append({"uid": profile.uid, "sec_uid": profile.sec_uid})
                 except Exception:
                     pass
 
         page.on("response", observe)
         try:
-            page.goto(self.origin + "/", wait_until="commit", timeout=self.timeout_ms)
-            self._check_gate(page)
-            restriction = self._restricted(page)
-            if restriction:
-                context.close()
-                return None, restriction
-            if not has_authenticated_session(context.cookies([self.origin])):
-                context.close()
-                return None, SendOutcome("needs_human", "未检测到有效登录态，请重新登录", halt=True, session_status="expired")
-            expected = {"uid": account.uid, "sec_uid": account.sec_uid}
-            if not self._poll(page, lambda: any(identity_matches(item, expected) for item in observed), stop, pause):
-                context.close()
-                return None, SendOutcome("needs_human", "当前浏览器账号身份未核实，请重新校验会话并补齐 UID", halt=True)
-            self._contexts[account.id] = (context, page)
-            self._verified_accounts.add(account.id)
-            return (context, page), None
+            for path in self.IDENTITY_PAGES:
+                if stop.is_set():
+                    break
+                try:
+                    page.goto(self.origin + path, wait_until="commit", timeout=self.timeout_ms)
+                except Exception:
+                    continue
+                self._check_gate(page)
+                restriction = self._restricted(page)
+                if restriction:
+                    return None, restriction.error
+                found = self._poll(
+                    page,
+                    lambda: next((item for item in observed if identity_matches(item, expected)), None),
+                    stop,
+                    pause,
+                    timeout_ms=6000,
+                )
+                if found:
+                    return AccountProfile(uid=found.get("uid", ""), sec_uid=found.get("sec_uid", "")), path
+            return None, "本地会话、{} 均未返回本人身份".format("、".join(self.IDENTITY_PAGES))
         finally:
             if not page.is_closed():
                 page.remove_listener("response", observe)
+
+    def _record_identity(self, account, profile):
+        """Correct a stale uid instead of failing a session that is the same person.
+
+        Older account rows carry an 11-digit legacy uid while the profile
+        endpoint answers with a 16-digit one; sec_uid proved it is the same
+        account, so the stored uid is repaired and the run continues.
+        """
+        if not profile.uid or not account.uid or profile.uid == account.uid:
+            return ""
+        sec_uid = profile.sec_uid or account.sec_uid
+        if self.account_store is not None:
+            try:
+                self.account_store.update_account_identity(account.id, profile.uid, sec_uid)
+            except Exception:
+                return "账号 UID 与抖音不一致（记录 {}，实际 {}），但未能写回数据库".format(account.uid, profile.uid)
+        return "已按 sec_uid 确认是同一账号，UID 由 {} 纠正为 {}".format(account.uid, profile.uid)
 
     @staticmethod
     def _href_matches(href, target, origin):
@@ -458,6 +557,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if failure:
                 return failure
             context, page = session
+            correction = self._identity_corrections.pop(account.id, "")
+            if correction:
+                progress(correction)
             pause.checkpoint(stop)
             target = dict(snapshot)
             identifier = str(target.get("sec_uid") or target.get("uid") or "")
@@ -599,7 +701,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 # Close the conversation first, like the reference tool: the next
                 # target then starts from a clean panel instead of a stale chat.
                 self._close_chat_panel(page, dialog)
-                self._run_actions(page, target, snapshot.get("actions", {}), outcome, stop, pause, progress)
+                self._run_actions(page, target, snapshot.get("actions", {}), outcome, stop, pause, progress, account)
             return outcome
         except (MessageCancelled, VerificationRestart, VerificationRequired):
             raise
@@ -645,41 +747,168 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         except Exception:
             progress("发送回执诊断未写入；不影响发送结果判定")
 
-    def _open_first_video(self, page, target, stop, pause):
-        """Open the target's first post, mirroring the reference pipeline.
+    POST_HREF_RE = re.compile(r"(?:^|/)(?:video|note)/(\d+)")
+    POST_MODAL_RE = re.compile(r"[?&]modal_id=(\d+)")
+    POST_ID_ATTRS = ("data-aweme-id", "data-awemeid", "data-item-id", "data-id")
+    POST_ITEM_SELECTORS = (
+        "[data-e2e='user-post-list'] a",
+        "[data-e2e='user-post-list'] li",
+        "[data-e2e='user-tab-post'] a",
+        "[data-e2e='scroll-list'] a",
+    )
+    # 点赞/收藏只从最新这几条作品里随机挑一条，不往下翻。
+    RECENT_POST_COUNT = 3
+    # 最多看主页顶部这几格：留一点余量，跳过置顶合集/广告位，但绝不滚动加载。
+    RECENT_SCAN_LIMIT = 6
 
-        The reference tool runs follow -> dm -> open_first_video -> like/collect,
-        so the interaction object is the author's first post, not the comment's
-        source video.
+    @classmethod
+    def _post_target(cls, href):
+        """Resolve one profile link to ("video" | "note", id) or None.
+
+        Profile grids link to /video/<id> for videos and /note/<id> for image
+        posts; some builds only carry the id in ?modal_id=. All three forms are
+        accepted so a first item that is not a plain video link still resolves.
+        """
+        if not href:
+            return None
+        found = cls.POST_HREF_RE.search(href)
+        if found:
+            return ("note" if "note/" in found.group(0) else "video"), found.group(1)
+        found = cls.POST_MODAL_RE.search(href)
+        if found:
+            return "video", found.group(1)
+        return None
+
+    @classmethod
+    def _item_post_target(cls, item):
+        try:
+            target = cls._post_target(item.get_attribute("href"))
+            if target:
+                return target
+            for name in cls.POST_ID_ATTRS:
+                value = item.get_attribute(name)
+                if value and re.fullmatch(r"\d+", value):
+                    return "video", value
+            inner = item.locator("a[href]").first
+            if inner.count():
+                return cls._post_target(inner.get_attribute("href"))
+        except Exception:
+            return None
+        return None
+
+    @classmethod
+    def _post_candidates(cls, locator, want=None, scan=None):
+        """Collect up to `want` posts from the top of the profile grid.
+
+        Only the first `scan` grid cells are inspected: the newest posts sit at
+        the top, so there is no scrolling and no lazy-load wait. Unusable cells
+        (collection links, ads, anchors whose href is filled in later) are
+        skipped rather than aborting the whole action.
+        """
+        want = want or cls.RECENT_POST_COUNT
+        scan = scan or cls.RECENT_SCAN_LIMIT
+        found = []
+        seen = set()
+        for index in range(min(locator.count(), scan)):
+            item = locator.nth(index)
+            try:
+                if not item.is_visible():
+                    continue
+            except Exception:
+                continue
+            target = cls._item_post_target(item)
+            if not target or target[1] in seen:
+                continue
+            seen.add(target[1])
+            found.append(target)
+            if len(found) >= want:
+                break
+        return found
+
+    def _recent_posts(self, page, stop, pause):
+        """Newest posts visible at the top of the profile, without scrolling."""
+        combined = page.locator(", ".join(self.POST_ITEM_SELECTORS))
+        found = self._poll(
+            page,
+            lambda: self._post_candidates(combined),
+            stop,
+            pause,
+        )
+        if found:
+            return found
+        # A virtualised grid can still be filling in after the first sweep; one
+        # extra pass per selector covers late rendering without another full wait.
+        for selector in self.POST_ITEM_SELECTORS:
+            found = self._post_candidates(page.locator(selector))
+            if found:
+                return found
+        return []
+
+    @staticmethod
+    def _recent_post_reason(page):
+        """Report what the grid actually contained, so a miss stays diagnosable."""
+        try:
+            total = page.locator("[data-e2e='user-post-list'] li").count()
+        except Exception:
+            total = 0
+        if not total:
+            try:
+                # The container itself is the render signal: an absent container
+                # means the profile never painted, an empty one means no posts.
+                rendered = page.locator("[data-e2e='user-post-list']").count() > 0
+            except Exception:
+                rendered = False
+            return "该用户没有可打开的作品" if rendered else "主页未渲染完成，无法定位作品"
+        samples = []
+        try:
+            anchors = page.locator("[data-e2e='user-post-list'] a")
+            for index in range(min(anchors.count(), 3)):
+                href = anchors.nth(index).get_attribute("href")
+                if href:
+                    samples.append(href[:48])
+        except Exception:
+            samples = []
+        detail = "作品项 {} 个".format(total)
+        detail += ("，链接样例 " + " / ".join(samples)) if samples else "，作品项内没有可解析的链接或作品 ID"
+        return "作品地址未识别（{}）".format(detail)
+
+    def _open_recent_post(self, page, target, stop, pause):
+        """Open one of the author's newest posts, picked at random.
+
+        Follow -> dm -> open one recent post -> like/collect, matching the
+        reference pipeline. Only the top few cells are read, so the action stays
+        fast instead of paging down to the very first published post.
+        Returns (url, kind, reason); kind drives the button set.
         """
         identifier = str(target.get("sec_uid") or target.get("uid") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
-            return None, "目标标识缺失或格式不正确"
+            return None, "", "目标标识缺失或格式不正确"
         path = "/user/" if target.get("sec_uid") else "/user/profile/"
         try:
             page.goto(self.origin + path + quote(identifier, safe=""),
                       wait_until="commit", timeout=self.timeout_ms)
         except Exception:
-            return None, "用户主页打开失败"
+            return None, "", "用户主页打开失败"
         self._check_gate(page)
         restriction = self._restricted(page)
         if restriction:
-            return None, restriction.error
-        posts = page.locator("[data-e2e='user-post-list'] a")
-        if not self._poll(page, lambda: bool(self._visible(posts)), stop, pause):
-            return None, "该用户没有可打开的作品"
-        visible = self._visible(posts)
-        if not visible:
-            return None, "该用户没有可打开的作品"
-        found = re.search(r"/video/(\d+)", visible[0].get_attribute("href") or "")
-        if not found:
-            return None, "第一作品地址未识别"
+            return None, "", restriction.error
+        # The grid is client-rendered and takes a few seconds; waiting for its
+        # container first keeps the scan from reading an empty shell.
         try:
-            page.goto(self.origin + "/video/" + found.group(1),
+            page.wait_for_selector("[data-e2e='user-post-list']", timeout=self.timeout_ms)
+        except Exception:
+            pass
+        candidates = self._recent_posts(page, stop, pause)
+        if not candidates:
+            return None, "", self._recent_post_reason(page)
+        kind, post_id = self.rng.choice(candidates)
+        try:
+            page.goto(self.origin + "/" + kind + "/" + post_id,
                       wait_until="commit", timeout=self.timeout_ms)
         except Exception:
-            return None, "未能打开第一作品"
-        return page.url, ""
+            return None, "", "未能打开作品"
+        return page.url, kind, ""
 
     def _close_chat_panel(self, page, dialog):
         """Close the chat panel like the reference tool's closeImPage click.
@@ -700,27 +929,308 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 continue
         return False
 
-    def _run_actions(self, page, target, probabilities, outcome, stop, pause, progress):
+    DONE_STATES = (
+        "true", "active", "followed", "collected",
+        "video-player-is-digged", "video-player-digged", "video-player-collected",
+    )
+    PENDING_STATES = (
+        "false", "inactive", "unfollowed",
+        "video-player-no-digged", "video-player-no-collect",
+        "video-player-not-collect", "video-player-no-collected",
+    )
+    FOLLOW_DONE_LABELS = ("已关注", "互相关注")
+    FOLLOW_PENDING_LABELS = ("关注", "+ 关注")
+
+    def _wait_control(self, page, selectors, stop, pause, timeout_ms=10000):
+        """Wait for an action control to render.
+
+        The profile page needs ~5 s before the follow button exists, and the post
+        page mounts its action bar asynchronously; a one-shot check always missed
+        both and reported "Unable to confirm" for actions that never ran.
+        """
+        def find():
+            for selector in selectors:
+                visible = self._visible(page.locator(selector))
+                if visible:
+                    return visible[0]
+            return None
+
+        return self._poll(page, find, stop, pause, timeout_ms=timeout_ms)
+
+    def _bar_control(self, page, action):
+        """Fallback control from the post page's bottom action bar.
+
+        That bar carries no data-e2e on the like/collect items: only the share
+        button is tagged, so the siblings are addressed by position
+        (like=1, comment=2, collect=3).
+        """
+        share = page.locator("[data-e2e='video-share-icon-container']")
+        if not self._visible(share):
+            return None
+        index = 1 if action == "like" else 3
+        return share.locator("xpath=..").locator("xpath=./*[{}]".format(index))
+
+    @staticmethod
+    def _control_state(control):
+        """(state, label, counter) for one action control.
+
+        `counter` is the numeric text next to like/collect; it is the only proof
+        available on the bottom bar, where the elements carry no state attribute.
+        """
+        state = ""
+        for attribute in ("data-e2e-state", "aria-pressed", "data-state"):
+            try:
+                state = state or (control.get_attribute(attribute) or "")
+            except Exception:
+                continue
+        try:
+            label = (control.inner_text() or "").strip()
+        except Exception:
+            label = ""
+        found = re.search(r"\d[\d,]*", label)
+        return state, label, (found.group(0) if found else None)
+
+    @classmethod
+    def _control_changed(cls, control, before_state, before_counter, action):
+        """True once the control reports the action as done.
+
+        Like/collect on the current post page expose no state attribute, so the
+        counter next to the icon is the observable: it moves by one when the
+        click actually reached the server, and stays put when it did not.
+        """
+        try:
+            state, label, counter = cls._control_state(control)
+        except Exception:
+            return False
+        if action == "follow":
+            return state in cls.DONE_STATES or label in cls.FOLLOW_DONE_LABELS
+        if before_counter is not None and counter is not None and counter != before_counter:
+            return True
+        return state in cls.DONE_STATES
+
+    @classmethod
+    def _action_verdict(cls, action, receipts):
+        """Verdict from the network receipt, or "" when nothing was captured."""
+        if not receipts:
+            return ""
+        response = receipts[0]
+        if response.status in (401, 403, 429):
+            # Douyin answers a rate-limited follow with 403 and a captcha image.
+            return "触发验证（验证码），未执行"
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict) and payload.get("status_code") not in (None, 0):
+            return "接口拒绝（status_code={}）".format(payload.get("status_code"))
+        return "接口已确认"
+
+    FOLLOW_MAX_ROUNDS = 3
+    # Clicking a freshly hydrated button can stall past the 5 s context default
+    # without failing; give the click room before treating it as "no reaction".
+    CLICK_TIMEOUT_MS = 15000
+
+    def _settle_control(self, page, stop, pause, seconds=(1.6, 2.4)):
+        """Wait for the page to hydrate before clicking a control.
+
+        Douyin ships the follow button inside the server-rendered HTML and binds
+        its click handler only after hydration. A click in that window produces
+        no network request at all -- which is exactly the "clicked, unconfirmed"
+        that the follow action used to report for every target.
+        """
+        page.wait_for_timeout(int(self.rng.uniform(*seconds) * 1000))
+        pause.checkpoint(stop)
+
+    @staticmethod
+    def _page_notice(page):
+        """Douyin often explains a refused follow only through a toast.
+
+        Reading it turns "HTTP 403" into the sentence the operator actually saw
+        on screen (e.g. 服务器打瞌睡了), which is the difference between a code
+        bug and a platform-side refusal.
+        """
+        try:
+            text = page.evaluate(
+                "() => {const n = document.querySelectorAll('[class*=toast],[class*=Toast],[role=alert]');"
+                "for (const e of n) {const t = (e.innerText || '').trim();"
+                "if (t && t.length <= 40 && !t.includes('\\n')) return t;} return '';}"
+            )
+        except Exception:
+            return ""
+        return (text or "").strip()
+
+    def _click(self, control):
+        """Click without letting a stalled actionability check kill the run.
+
+        Douyin rebinds handlers after hydration, so a click can hang until the
+        locator timeout while the request still goes out. Callers decide the
+        outcome from the captured receipts, so a raised timeout is not a failure
+        by itself — swallowing it keeps one slow button from aborting a batch.
+        """
+        try:
+            control.click(timeout=self.CLICK_TIMEOUT_MS)
+            return True
+        except Exception:
+            return False
+
+    def _follow_once(self, page, target, stop, pause):
+        """Click follow once and classify the result.
+
+        Douyin has two very different refusals that both arrive as HTTP 403:
+        a real challenge (its UI is on screen, so it can be solved) and a silent
+        account-level restriction (only a captcha image in the body, nothing to
+        solve). They must not share one verdict, because only the second one
+        justifies a cooldown retry.
+        """
+        identifier = target.get("sec_uid") or target["uid"]
+        path = "/user/" if target.get("sec_uid") else "/user/profile/"
+        try:
+            page.goto(self.origin + path + quote(str(identifier), safe=""),
+                      wait_until="commit", timeout=self.timeout_ms)
+        except Exception:
+            return "missing", "用户主页打开失败"
+        self._check_gate(page)
+        restriction = self._restricted(page)
+        if restriction:
+            return ("challenge" if self._has_challenge(page) else "rejected"), restriction.error
+        control = self._wait_control(
+            page, ("[data-e2e='user-info-follow-btn']", "[data-e2e='user-follow-button']"),
+            stop, pause, timeout_ms=10000,
+        )
+        if control is None:
+            return "missing", "关注按钮未渲染"
+        state, label, counter = self._control_state(control)
+        if state in self.DONE_STATES or label in self.FOLLOW_DONE_LABELS:
+            return "already", ""
+        if (state and state not in self.PENDING_STATES) and label not in self.FOLLOW_PENDING_LABELS:
+            return "rejected", "按钮状态未识别（{}）".format(state[:24])
+        self._settle_control(page, stop, pause)
+        receipts = []
+
+        def capture(response):
+            if "/follow/" in urlsplit(response.url).path and response.request.method == "POST":
+                receipts.append(response)
+
+        for click_index in range(2):
+            receipts.clear()
+            page.on("response", capture)
+            try:
+                self._click(control)
+                self._poll(page, lambda: receipts or self._control_changed(control, state, counter, "follow"),
+                           stop, timeout_ms=10000)
+            finally:
+                page.remove_listener("response", capture)
+            if self._control_changed(control, state, counter, "follow"):
+                return "done", ""
+            if receipts:
+                break
+            # No request at all: the click landed before the handler was bound.
+            # Re-clicking is safe because the account is still un-followed here.
+            if click_index == 0:
+                page.wait_for_timeout(int(self.rng.uniform(1.0, 1.8) * 1000))
+        if not receipts:
+            return "unconfirmed", ""
+        response = receipts[0]
+        status = response.status
+        if status in (401, 403, 429):
+            if status == 401:
+                return "rejected", "登录态失效（HTTP 401）"
+            if self._has_challenge(page):
+                return "challenge", "HTTP {}".format(status)
+            # The refusal often arrives together with a toast; waiting briefly
+            # lets the text reach the DOM so the log can quote it.
+            page.wait_for_timeout(700)
+            notice = self._page_notice(page)
+            detail = "HTTP {}".format(status)
+            if notice:
+                detail += "，页面提示「{}」".format(notice)
+            return "limited", detail
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict) and payload.get("status_code") not in (None, 0):
+            return "rejected", "接口拒绝（status_code={}）".format(payload.get("status_code"))
+        return ("done", "") if 200 <= status < 300 else ("unconfirmed", "HTTP {}".format(status))
+
+    def _run_follow(self, page, target, outcome, stop, pause, progress, account):
+        """Follow with recovery: solve a real challenge first, retry a silent
+        restriction once after a cooldown, and keep the rest of the run alive.
+        """
+        for round_index in range(self.FOLLOW_MAX_ROUNDS):
+            verdict, detail = self._follow_once(page, target, stop, pause)
+            if verdict == "already":
+                outcome.actions["follow"] = "已完成，未重复点击"
+                return
+            if verdict == "done":
+                outcome.actions["follow"] = "已关注成功"
+                return
+            if verdict == "challenge":
+                # Same order as everywhere else: automatic solver first, and only
+                # a failed solve hands the frame to the operator. One prompt per
+                # run keeps a batch from turning into a stack of windows.
+                if self._manual_prompts >= 1:
+                    outcome.actions["follow"] = "待人工验证（本次运行已提示过一次）"
+                    return
+                self._manual_prompts += 1
+                progress("关注被要求验证：先尝试自动验证，自动失败才转人工")
+                self._resolve_verification(account, page, stop, pause, progress)
+                progress("验证已处理，重试一次关注")
+                continue
+            if verdict == "limited":
+                if round_index == 0 and not self._follow_cooldown_used:
+                    self._follow_cooldown_used = True
+                    delay = self.rng.uniform(*self.follow_cooldown_seconds)
+                    if delay > 0:
+                        progress("关注被抖音拒绝（{}，页面未出现验证码框），冷却 {:.0f} 秒后重试一次".format(
+                            detail or "403", delay))
+                        pause.wait(delay, stop)
+                    continue
+                self._blocked_actions["follow"] = "抖音网页端拒绝关注（{}，没有验证码可过）".format(detail or "403")
+                progress(
+                    "关注未成功：抖音网页端拒绝关注（{}，接口 403 但没有验证码弹窗）；"
+                    "本次运行不再尝试关注，私信与点赞收藏照常".format(detail or "403")
+                )
+                outcome.actions["follow"] = "未成功：抖音网页端拒绝关注（{}）；后续目标跳过，下次运行自动重试".format(
+                    detail or "403")
+                return
+            if verdict == "missing":
+                outcome.actions["follow"] = "未执行：{}".format(detail)
+                return
+            if verdict == "unconfirmed":
+                outcome.actions["follow"] = "已点击，结果未确认（不重试）"
+                return
+            outcome.actions["follow"] = "未成功：{}".format(detail or verdict)
+
+    def _run_actions(self, page, target, probabilities, outcome, stop, pause, progress, account=None):
+        # One recent post is picked per target: like and collect act on the same
+        # post, so the second action reuses it instead of reloading the page.
+        chosen = {}
         for action, probability in probabilities.items():
             if not probability or self.rng.random() * 100 >= probability:
                 outcome.actions[action] = "未抽中"
                 continue
+            if action in self._blocked_actions:
+                outcome.actions[action] = "跳过：{}".format(self._blocked_actions[action])
+                continue
             try:
                 pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
                 if action == "follow":
-                    identifier = target.get("sec_uid") or target["uid"]
-                    path = "/user/" if target.get("sec_uid") else "/user/profile/"
-                    page.goto(self.origin + path + quote(str(identifier), safe=""), wait_until="commit", timeout=self.timeout_ms)
-                    selector, marker = "[data-e2e='user-follow-button']", "/follow/"
-                elif action in ("like", "favorite"):
-                    video_url, reason = self._open_first_video(page, target, stop, pause)
-                    if not video_url:
-                        outcome.actions[action] = "未执行：{}".format(reason)
+                    self._run_follow(page, target, outcome, stop, pause, progress, account)
+                    continue
+                if action in ("like", "favorite"):
+                    if "url" not in chosen:
+                        url, kind, reason = self._open_recent_post(page, target, stop, pause)
+                        chosen.update(url=url, kind=kind, reason=reason)
+                    if not chosen["url"]:
+                        outcome.actions[action] = "未执行：{}".format(chosen["reason"])
                         continue
-                    selector, marker = (
-                        ("[data-e2e='video-player-digg']", "/commit/item/digg/")
-                        if action == "like" else ("[data-e2e='video-player-collect']", "/collect/")
+                    selectors = (
+                        ("[data-e2e='video-player-digg']", "[data-e2e='note-player-digg']")
+                        if action == "like"
+                        else ("[data-e2e='video-player-collect']", "[data-e2e='note-player-collect']")
                     )
+                    marker = "/commit/item/digg/" if action == "like" else "/collect/"
                 else:
                     outcome.actions[action] = "未支持"
                     continue
@@ -730,21 +1240,22 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     outcome.halt, outcome.session_status, outcome.error = True, restriction.session_status, restriction.error
                     outcome.actions[action] = "待人工处理"
                     break
-                button = self._one(page.locator(selector), "附加动作按钮")
-                if action == "follow":
-                    state = (button.get_attribute("aria-pressed")
-                             or button.get_attribute("data-state") or "")
-                else:
-                    state = (button.get_attribute("data-e2e-state")
-                             or button.get_attribute("aria-pressed") or "")
-                label = button.inner_text()
-                if state in ("true", "active", "followed", "video-player-is-digged") or (
-                        action == "follow" and label in ("已关注", "互相关注")):
+                control = self._wait_control(page, selectors, stop, pause, timeout_ms=10000)
+                if control is None and action in ("like", "favorite"):
+                    # Tagged control hidden: use the bottom bar's positional one.
+                    control = self._bar_control(page, action)
+                if control is None:
+                    outcome.actions[action] = "未执行：{}按钮未渲染".format(
+                        "关注" if action == "follow" else ("点赞" if action == "like" else "收藏"))
+                    continue
+                state, label, counter = self._control_state(control)
+                if state in self.DONE_STATES or (
+                        action == "follow" and label in self.FOLLOW_DONE_LABELS):
                     outcome.actions[action] = "已完成，未重复点击"
                     continue
-                if state not in ("false", "inactive", "unfollowed", "video-player-no-digged") and not (
-                        action == "follow" and label in ("关注", "+ 关注")):
-                    outcome.actions[action] = "未执行：按钮状态未识别"
+                if (state and state not in self.PENDING_STATES and state not in self.DONE_STATES) and not (
+                        action == "follow" and label in self.FOLLOW_PENDING_LABELS):
+                    outcome.actions[action] = "未执行：按钮状态未识别（{}）".format(state[:24])
                     continue
                 progress("执行附加动作：{}".format(action))
                 receipts = []
@@ -755,21 +1266,26 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
                 page.on("response", capture)
                 try:
-                    button.click()
-                    self._poll(page, lambda: receipts, stop)
-                    if len(receipts) == 1:
-                        response = receipts[0]
-                        payload = response.json()
-                        if response.status in (401, 403, 429):
-                            outcome.halt, outcome.session_status = True, "needs_human"
-                            outcome.error = "附加动作触发账号限制，请人工处理"
-                        outcome.actions[action] = "接口已确认" if response.ok and payload.get("status_code") == 0 else "接口未确认"
+                    self._click(control)
+                    self._poll(
+                        page,
+                        lambda: receipts or self._control_changed(control, state, counter, action),
+                        stop,
+                        timeout_ms=8000,
+                    )
+                    verdict = self._action_verdict(action, receipts)
+                    if verdict:
+                        outcome.actions[action] = verdict
+                        if verdict == "触发验证（验证码），未执行":
+                            # Block this action only; the run keeps sending DMs.
+                            self._blocked_actions[action] = "本次运行已触发抖音验证，后续跳过"
+                            progress("附加动作 {} 触发抖音验证，本次运行不再尝试该动作".format(action))
+                    elif self._control_changed(control, state, counter, action):
+                        outcome.actions[action] = "已完成"
                     else:
-                        outcome.actions[action] = "已点击，结果未知（不重试）"
+                        outcome.actions[action] = "已点击，结果未确认（不重试）"
                 finally:
                     page.remove_listener("response", capture)
-                if outcome.halt:
-                    break
             except VerificationRestart as restart:
                 # DM has already been acknowledged. Only the next target's context
                 # may be refreshed; never replay DM or an ancillary click.
@@ -783,5 +1299,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             except MessageCancelled:
                 outcome.actions[action] = "已停止，私信已确认"
                 break
-            except Exception:
-                outcome.actions[action] = "未确认，私信已确认；不重试"
+            except Exception as error:
+                # The reason matters: a swallowed exception is what made every
+                # failed action read as a bare "unconfirmed" with no next step.
+                detail = str(error).splitlines()[0][:60] if str(error) else type(error).__name__
+                outcome.actions[action] = "未确认（{}），私信已确认；不重试".format(detail)

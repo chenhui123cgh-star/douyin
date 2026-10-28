@@ -64,7 +64,8 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
                     note TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    last_checked_at TEXT
+                    last_checked_at TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1
                 );
 
                 CREATE TABLE IF NOT EXISTS verification_incidents (
@@ -339,6 +340,9 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
             "uid": "TEXT NOT NULL DEFAULT ''",
             "sec_uid": "TEXT NOT NULL DEFAULT ''",
             "account_type": "TEXT NOT NULL DEFAULT 'unknown'",
+            # Existing rows must count as enabled: shipping this column must not
+            # silently stop a working rotation.
+            "enabled": "INTEGER NOT NULL DEFAULT 1",
         }
         for name, declaration in additions.items():
             if name not in existing:
@@ -456,7 +460,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at
+                       note, created_at, updated_at, last_checked_at, enabled
                 FROM accounts
                 ORDER BY updated_at DESC, display_name COLLATE NOCASE
                 """
@@ -469,7 +473,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at
+                       note, created_at, updated_at, last_checked_at, enabled
                 FROM accounts WHERE id = ?
                 """,
                 (account_id,),
@@ -583,6 +587,27 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
             )
             connection.commit()
 
+    def update_account_identity(self, account_id: str, uid: str, sec_uid: str) -> None:
+        """Repair uid/sec_uid without touching the stored session.
+
+        Douyin answers with a 16-digit uid on the profile endpoint while older
+        rows still hold the 11-digit legacy value (or, worse, a chat partner's
+        uid). sec_uid proved the account is the same one, so the row is fixed in
+        place rather than forcing the operator to log in again.
+        """
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE accounts
+                SET uid = CASE WHEN ? <> '' THEN ? ELSE uid END,
+                    sec_uid = CASE WHEN ? <> '' THEN ? ELSE sec_uid END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (uid, uid, sec_uid, sec_uid, utc_now(), account_id),
+            )
+            connection.commit()
+
     def set_session_status(self, account_id: str, status: SessionStatus) -> None:
         now = utc_now()
         with self.connect() as connection:
@@ -608,6 +633,29 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
             )
             connection.commit()
         return cursor.rowcount > 0
+
+    def set_account_enabled(self, account_id: str, enabled: bool) -> bool:
+        """Enable or disable one account without touching its stored session."""
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE accounts
+                SET enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (1 if enabled else 0, utc_now(), account_id),
+            )
+            connection.commit()
+        return cursor.rowcount > 0
+
+    def set_all_accounts_enabled(self, enabled: bool) -> int:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE accounts SET enabled = ?, updated_at = ?",
+                (1 if enabled else 0, utc_now()),
+            )
+            connection.commit()
+            return cursor.rowcount
 
     def delete_account(self, account_id: str) -> bool:
         with self.connect() as connection:
@@ -1568,6 +1616,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
             last_checked_at=str(row["last_checked_at"]) if row["last_checked_at"] else None,
+            enabled=bool(row["enabled"]),
         )
 
     @staticmethod

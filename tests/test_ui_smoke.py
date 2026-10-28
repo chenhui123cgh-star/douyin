@@ -25,9 +25,10 @@ from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig, find_edge_executable
 from dyops.database import Database
 from dyops.fonts import load_chinese_ui_font
-from dyops.models import CommentRecord, VideoRecord
+from dyops.models import AccountRecord, CommentRecord, VideoRecord
 from dyops.security import CredentialStore
 from dyops.ui import CollectionLogPanel, MainWindow
+from dyops.ui_accounts import AccountsPage
 from dyops.ui_private_message import PrivateMessagePage
 
 
@@ -1056,6 +1057,54 @@ class CollectionLogTests(unittest.TestCase):
         self.assertNotIn("sec-user-123456", sanitized)
         self.assertIn("用户：已隐藏", sanitized)
         self.assertIn("SecUID: 已隐藏", sanitized)
+
+
+class AccountEnableToggleTests(unittest.TestCase):
+    """账号启用/停用：单账号勾选框 + 全部启用/停用。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    @staticmethod
+    def _record(account_id: str, name: str, enabled: bool) -> AccountRecord:
+        return AccountRecord(
+            id=account_id,
+            display_name=name,
+            nickname=name,
+            uid="10001",
+            sec_uid="MS4wLjABAAAATEST",
+            account_type="personal",
+            encrypted_storage_state=b"x",
+            session_status="valid",
+            note="",
+            created_at="2026-10-28T00:00:00+00:00",
+            updated_at="2026-10-28T00:00:00+00:00",
+            last_checked_at=None,
+            enabled=enabled,
+        )
+
+    def test_checkbox_shows_state_without_emitting_on_load(self) -> None:
+        page = AccountsPage(edge_path="C:/Edge/msedge.exe")
+        seen = []
+        page.enabled_changed.connect(lambda aid, state: seen.append((aid, state)))
+        page.set_accounts([self._record("a1", "甲", True), self._record("a2", "乙", False)])
+        self.assertEqual(page.table.item(0, 9).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(page.table.item(1, 9).checkState(), Qt.CheckState.Unchecked)
+        # 载入表格不能当成用户操作，否则每次刷新都会写库。
+        self.assertEqual(seen, [])
+
+        page.table.item(1, 9).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(seen, [("a2", True)])
+
+    def test_all_buttons_emit_enable_and_disable(self) -> None:
+        page = AccountsPage(edge_path="C:/Edge/msedge.exe")
+        seen = []
+        page.enable_all_requested.connect(seen.append)
+        page.set_accounts([self._record("a1", "甲", True)])
+        page.disable_all_button.click()
+        page.enable_all_button.click()
+        self.assertEqual(seen, [False, True])
 
 
 if __name__ == "__main__":

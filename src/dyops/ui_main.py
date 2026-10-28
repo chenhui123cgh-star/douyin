@@ -326,6 +326,8 @@ class MainWindow(QMainWindow):
         self.accounts_page.note_requested.connect(self.edit_account_note)
         self.accounts_page.delete_requested.connect(self.delete_account)
         self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
+        self.accounts_page.enabled_changed.connect(self.set_account_enabled)
+        self.accounts_page.enable_all_requested.connect(self.set_all_accounts_enabled)
         self.accounts_page.refresh_requested.connect(self.refresh_accounts)
         self.accounts_page.stop_requested.connect(self.stop_current_task)
         self.video_page.start_requested.connect(self.quick_start_video_collection)
@@ -459,7 +461,7 @@ class MainWindow(QMainWindow):
             # outside the challenge frame and loses drags when the pointer leaves
             # the canvas, so it is not the default path.
             transport = PrivateMessageBrowserTransport(
-                self.browser_service, headless=True
+                self.browser_service, headless=True, account_store=self.database
             )
             runner = PrivateMessageRunner(
                 self.database, self.credentials, transport, pause=self._private_pause
@@ -652,7 +654,7 @@ class MainWindow(QMainWindow):
             return
         account = next(
             (item for item in self.database.list_accounts()
-             if item.session_status == SessionStatus.VALID.value),
+             if item.session_status == SessionStatus.VALID.value and item.enabled),
             None,
         )
         if not account:
@@ -908,7 +910,7 @@ class MainWindow(QMainWindow):
             return
         account = next(
             (item for item in self.database.list_accounts()
-             if item.session_status == SessionStatus.VALID.value),
+             if item.session_status == SessionStatus.VALID.value and item.enabled),
             None,
         )
         if not account:
@@ -1355,6 +1357,30 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.accounts_page.operation_status.setText("备注已保存")
         self.statusBar().showMessage("备注已保存", 5000)
+
+    def set_account_enabled(self, account_id: str, enabled: bool) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self.accounts_page.operation_status.setText("账号不存在，请刷新列表")
+            return
+        if not self.database.set_account_enabled(account_id, enabled):
+            self._show_warning("保存失败", "账号不存在，请刷新列表后重试。")
+            return
+        label = account.nickname or account.display_name or "账号"
+        message = "{} 已{}".format(label, "启用" if enabled else "停用")
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText(message)
+        self.statusBar().showMessage(message, 4000)
+
+    def set_all_accounts_enabled(self, enabled: bool) -> None:
+        if not self.database.list_accounts():
+            self.accounts_page.operation_status.setText("没有账号可操作")
+            return
+        count = self.database.set_all_accounts_enabled(enabled)
+        message = "已{} {} 个账号".format("启用" if enabled else "停用", count)
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText(message)
+        self.statusBar().showMessage(message, 4000)
 
     def delete_account(self, account_id: str) -> None:
         account = self.database.get_account(account_id)

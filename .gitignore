@@ -18,3 +18,8 @@ screenshots/
 */.kauth_cred
 
 data/diagnostics/
+
+# 本地数据目录与探针产物（数据库、浏览器 profile、截图均不入库）
+data/
+.workbuddy/
+.tmp_*

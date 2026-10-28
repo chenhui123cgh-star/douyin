@@ -28,6 +28,8 @@ class AccountsPage(QWidget):
     note_requested = Signal(str)
     delete_requested = Signal(str)
     delete_all_requested = Signal()
+    enabled_changed = Signal(str, bool)
+    enable_all_requested = Signal(bool)
     refresh_requested = Signal()
     stop_requested = Signal()
 
@@ -35,6 +37,8 @@ class AccountsPage(QWidget):
         super().__init__(parent)
         self._accounts: List[AccountRecord] = []
         self._proxy_options: List[str] = []
+        # Guard so repopulating the table does not look like an operator toggle.
+        self._loading = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 24)
@@ -66,6 +70,12 @@ class AccountsPage(QWidget):
         self.verify_button.clicked.connect(self._request_verification)
         self.delete_button = QPushButton("删除账号")
         self.delete_button.clicked.connect(self._request_delete)
+        self.enable_all_button = QPushButton("全部启用")
+        self.enable_all_button.setToolTip("所有账号参与私信轮询与采集")
+        self.enable_all_button.clicked.connect(lambda: self.enable_all_requested.emit(True))
+        self.disable_all_button = QPushButton("全部停用")
+        self.disable_all_button.setToolTip("暂停所有账号，不参与私信轮询与采集")
+        self.disable_all_button.clicked.connect(lambda: self.enable_all_requested.emit(False))
         self.stop_button = QPushButton("停止当前操作")
         self.stop_button.clicked.connect(self.stop_requested)
         self.stop_button.setVisible(False)
@@ -84,6 +94,8 @@ class AccountsPage(QWidget):
             (self.validate_all_button, 92),
             (self.verify_button, 116),
             (self.delete_button, 92),
+            (self.enable_all_button, 84),
+            (self.disable_all_button, 84),
             (self.stop_button, 116),
             (self.refresh_button, 68),
             (self.check_ip_button, 100),
@@ -97,6 +109,8 @@ class AccountsPage(QWidget):
             self.validate_all_button,
             self.verify_button,
             self.delete_button,
+            self.enable_all_button,
+            self.disable_all_button,
             self.stop_button,
         ):
             action_row.addWidget(button)
@@ -122,9 +136,9 @@ class AccountsPage(QWidget):
         panel.setObjectName("panel")
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(1, 1, 1, 1)
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
-            ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "出口 IP", "备注"]
+            ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "出口 IP", "备注", "启用"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -142,10 +156,12 @@ class AccountsPage(QWidget):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
         header.resizeSection(0, 120)
         header.resizeSection(1, 90)
         header.resizeSection(2, 110)
         self.table.itemSelectionChanged.connect(self._sync_action_state)
+        self.table.itemChanged.connect(self._on_item_changed)
         self.table.cellDoubleClicked.connect(self._handle_cell_double_click)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
@@ -156,6 +172,14 @@ class AccountsPage(QWidget):
     def set_accounts(self, accounts: List[AccountRecord]) -> None:
         selected_id = self.selected_account_id()
         self._accounts = accounts
+        self._loading = True
+        try:
+            self._fill_rows(accounts, selected_id)
+        finally:
+            self._loading = False
+        self._sync_action_state()
+
+    def _fill_rows(self, accounts: List[AccountRecord], selected_id: Optional[str]) -> None:
         self.table.setRowCount(len(accounts))
         row_to_select = -1
         for row, account in enumerate(accounts):
@@ -203,6 +227,22 @@ class AccountsPage(QWidget):
             ip_item.setToolTip("实际出口 IP（待接入）")
             self.table.setItem(row, 7, ip_item)
             self.table.setItem(row, 8, note_item)
+            # 列9：启用开关（默认启用）。停用的账号不参与私信轮询与采集。
+            enabled_item = QTableWidgetItem("启用" if account.enabled else "已停用")
+            enabled_item.setFlags(
+                Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            enabled_item.setCheckState(
+                Qt.CheckState.Checked if account.enabled else Qt.CheckState.Unchecked
+            )
+            enabled_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            enabled_item.setData(Qt.ItemDataRole.UserRole, account.id)
+            enabled_item.setToolTip("勾选=参与私信轮询；取消勾选=暂停该账号")
+            if not account.enabled:
+                muted = QColor("#94a3b8")
+                name_item.setForeground(muted)
+                enabled_item.setForeground(muted)
+            self.table.setItem(row, 9, enabled_item)
             if account.id == selected_id:
                 row_to_select = row
         if row_to_select >= 0:
@@ -234,6 +274,15 @@ class AccountsPage(QWidget):
             "账号「{}」代理已设为：{}".format(name, choice),
             "success",
         )
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        """Only the 启用 column writes back; repopulation sets _loading first."""
+        if self._loading or item.column() != 9:
+            return
+        account_id = item.data(Qt.ItemDataRole.UserRole)
+        if not account_id:
+            return
+        self.enabled_changed.emit(str(account_id), item.checkState() == Qt.CheckState.Checked)
 
     def _check_exit_ip(self) -> None:
         self.check_ip_button.setEnabled(False)
@@ -302,6 +351,8 @@ class AccountsPage(QWidget):
         self.verify_button.setEnabled(has_selection and not busy)
         self.delete_button.setEnabled(has_selection and not busy)
         self.validate_all_button.setEnabled(bool(self._accounts) and not busy)
+        self.enable_all_button.setEnabled(bool(self._accounts) and not busy)
+        self.disable_all_button.setEnabled(bool(self._accounts) and not busy)
 
     def _show_context_menu(self, pos) -> None:
         menu = QMenu(self)

@@ -45,9 +45,11 @@ VERIFICATION_TEXT_MARKERS = (
     "身份验证",
 )
 
+# Only endpoints that answer "who am I". /im/user/info/ deliberately stays out:
+# it returns the conversation list, i.e. other people, and reading it as the
+# logged-in profile is how a chat partner's uid got written into the account row.
 PROFILE_RESPONSE_MARKERS = (
     "/user/profile/self/",
-    "/im/user/info/",
     "/passport/web/account/info/",
     "/passport/account/info/",
 )
@@ -129,33 +131,91 @@ def _account_type_from_payload(payload: Dict[str, Any]) -> str:
     return "unknown"
 
 
-def profile_from_payload(payload: Any) -> AccountProfile:
+SELF_PROFILE_PATHS = (
+    ("user",),
+    ("user_info",),
+    ("userInfo",),
+    ("data", "user"),
+    ("data", "user_info"),
+    ("data",),
+)
+
+
+def _self_profile_node(payload: Any) -> Optional[Dict[str, Any]]:
+    """First known container that actually carries an identity."""
+    for path in SELF_PROFILE_PATHS:
+        node = payload
+        for key in path:
+            if not isinstance(node, dict) or key not in node:
+                node = None
+                break
+            node = node[key]
+        if not isinstance(node, dict):
+            continue
+        uid, sec_uid = _normalize_identity(
+            _clean_text(node.get("uid") or node.get("user_id")),
+            _clean_text(node.get("sec_uid") or node.get("sec_user_id")),
+        )
+        if uid or sec_uid:
+            return node
+    return None
+
+
+def _sec_uid_agrees(sec_uid: str, expected: str) -> bool:
+    """A known sec_uid vetoes anything else; absence of one proves nothing."""
+    return not expected or not sec_uid or sec_uid == expected
+
+
+def profile_from_payload(payload: Any, expected_sec_uid: str = "") -> AccountProfile:
+    """Read the logged-in account from a self-profile payload.
+
+    Scoring every dict in a payload and keeping the best one is not safe: chat
+    lists and feed payloads are full of other users, all of them scoring the
+    same. Known self containers are tried first, and the fallback walk descends
+    through dict children only -- never into arrays -- so a stranger sitting in
+    ``data[]`` can no longer be returned as the account.
+    """
+    node = _self_profile_node(payload)
+    if node is not None:
+        uid, sec_uid = _normalize_identity(
+            _clean_text(node.get("uid") or node.get("user_id")),
+            _clean_text(node.get("sec_uid") or node.get("sec_user_id")),
+        )
+        if _sec_uid_agrees(sec_uid, expected_sec_uid):
+            return AccountProfile(
+                nickname=_clean_text(node.get("nickname") or node.get("name")),
+                uid=uid,
+                sec_uid=sec_uid,
+                account_type=_account_type_from_payload(node),
+            )
+
     best = AccountProfile()
     best_score = -1
 
     def visit(value: Any, depth: int = 0) -> None:
         nonlocal best, best_score
-        if depth > 8:
+        if depth > 8 or not isinstance(value, dict):
             return
-        if isinstance(value, dict):
-            nickname = _clean_text(value.get("nickname") or value.get("name"))
-            uid = _clean_text(value.get("uid") or value.get("user_id"))
-            sec_uid = _clean_text(value.get("sec_uid") or value.get("sec_user_id"))
-            uid, sec_uid = _normalize_identity(uid, sec_uid)
-            score = (3 if uid else 0) + (3 if sec_uid else 0) + (1 if nickname else 0)
-            if score > best_score and (uid or sec_uid):
-                best = AccountProfile(
-                    nickname=nickname,
-                    uid=uid,
-                    sec_uid=sec_uid,
-                    account_type=_account_type_from_payload(value),
-                )
-                best_score = score
-            for child in value.values():
-                visit(child, depth + 1)
-        elif isinstance(value, list):
-            for child in value[:50]:
-                visit(child, depth + 1)
+        uid, sec_uid = _normalize_identity(
+            _clean_text(value.get("uid") or value.get("user_id")),
+            _clean_text(value.get("sec_uid") or value.get("sec_user_id")),
+        )
+        nickname = _clean_text(value.get("nickname") or value.get("name"))
+        score = (3 if uid else 0) + (3 if sec_uid else 0) + (1 if nickname else 0)
+        if (
+            score > best_score
+            and (uid or sec_uid)
+            and _sec_uid_agrees(sec_uid, expected_sec_uid)
+        ):
+            best = AccountProfile(
+                nickname=nickname,
+                uid=uid,
+                sec_uid=sec_uid,
+                account_type=_account_type_from_payload(value),
+            )
+            best_score = score
+        for child in value.values():
+            visit(child, depth + 1)
 
     visit(payload)
     return best
@@ -926,8 +986,11 @@ def search_page_needs_human(page: Page, collector: SearchResponseCollector) -> b
 
 
 class ProfileCollector:
-    def __init__(self) -> None:
+    def __init__(self, expected_sec_uid: str = "") -> None:
         self.profile = AccountProfile()
+        # Known sec_uid from the stored session: any response naming a different
+        # account is ignored instead of overwriting the real identity.
+        self.expected_sec_uid = expected_sec_uid
 
     def observe(self, response: Any) -> None:
         url = response.url.lower()
@@ -939,7 +1002,7 @@ class ProfileCollector:
             payload = response.json()
         except (PlaywrightError, ValueError, TypeError):
             return
-        candidate = profile_from_payload(payload)
+        candidate = profile_from_payload(payload, self.expected_sec_uid)
         if candidate.has_identity:
             self.profile = merge_profiles(self.profile, candidate)
 
@@ -1161,7 +1224,8 @@ class EdgeBrowserService:
             )
             try:
                 context = self._new_context(browser, storage_state)
-                profile_collector = ProfileCollector()
+                stored_identity = profile_from_storage_state(storage_state or {})
+                profile_collector = ProfileCollector(stored_identity.sec_uid)
                 context.on("response", profile_collector.observe)
                 page = context.new_page()
                 if stop_event.is_set():
@@ -2262,7 +2326,11 @@ class EdgeBrowserService:
 
         if collector.profile.sec_uid:
             progress("正在补全账号资料...")
-            profile_url = "{}/user/{}".format(DOUYIN_ORIGIN, collector.profile.sec_uid)
+            # /user/self always issues the self-profile request; opening
+            # /user/<sec_uid> can fall through to the "other user" endpoint,
+            # which is not a marker, so the uid stayed empty and the wait below
+            # burned its full timeout on every session check.
+            profile_url = "{}/user/self".format(DOUYIN_ORIGIN)
             try:
                 page.goto(profile_url, wait_until="domcontentloaded", timeout=15000)
             except (PlaywrightError, PlaywrightTimeoutError):
@@ -2276,6 +2344,9 @@ class EdgeBrowserService:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not stop_event.is_set():
             profile = collector.profile
+            # A session check is a deliberate, user-initiated wait, so it is the
+            # right place to also refresh uid: a legacy 11-digit uid is repaired
+            # here once instead of stalling every private-message send.
             if (
                 profile.nickname
                 and profile.uid

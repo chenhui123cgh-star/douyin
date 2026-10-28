@@ -62,6 +62,7 @@ class MessageVerificationMixin:
         # frame URLs, document titles, or arbitrary chat/video text.
         selectors = (
             "#captcha_container", "#vc_captcha_box", "#captcha_verify_image",
+            "#nocaptcha-container", "[id*='nocaptcha']", "[class*='nocaptcha']",
             ".secsdk-captcha-wrapper",
             "[class*='captcha-verify']", "[class*='captcha_verify']",
             "[class*='captcha_verify_container']", "[data-e2e='captcha']",

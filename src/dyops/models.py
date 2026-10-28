@@ -39,6 +39,9 @@ class AccountRecord:
     created_at: str
     updated_at: str
     last_checked_at: Optional[str]
+    # Disabled accounts keep their session but take no part in sending or
+    # collection; the flag is on by default so existing rows keep working.
+    enabled: bool = True
 
 
 @dataclass(frozen=True)

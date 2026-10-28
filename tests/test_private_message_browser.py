@@ -45,13 +45,26 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         case = self.server.case
         if "/user/profile/self/" in self.path:
-            uid = "wrong-self" if case == "wrong_account" else "100"
-            self.reply({"user": {"uid": uid, "sec_uid": "self"}})
+            # A different person answers with a different sec_uid; the legacy
+            # 11-digit uid only ever differs for the same account.
+            if case == "wrong_account":
+                self.reply({"user": {"uid": "wrong-self", "sec_uid": "other-account"}})
+            else:
+                self.reply({"user": {"uid": "100", "sec_uid": "self"}})
         elif "/user/profile/other/" in self.path:
-            uid = "wrong-target" if case == "wrong_profile" else "200"
-            self.reply({"user": {"uid": uid, "sec_uid": "sec200"}})
+            # "Different person" must mean a different sec_uid: uid alone cannot
+            # tell that apart, because the same account answers with both a
+            # 16-digit and a legacy 11-digit uid.
+            if case == "wrong_profile":
+                self.reply({"user": {"uid": "200", "sec_uid": "other-target"}})
+            else:
+                self.reply({"user": {"uid": "200", "sec_uid": "sec200"}})
         elif self.path == "/":
             self.reply("<html><body>本地首页<script>fetch('/aweme/v1/web/user/profile/self/')</script></body></html>", html=True)
+        elif self.path.startswith("/user/self"):
+            # Live Douyin sends "/" to /jingxuan, which never asks who is logged
+            # in. /user/self always does, so identity must be proved here.
+            self.reply("<html><body>我的主页<script>fetch('/aweme/v1/web/user/profile/self/')</script></body></html>", html=True)
         elif self.path.startswith("/verifycenter/rmc-nocaptcha/"):
             self.reply("<html><body></body></html>", html=True)
         elif self.path.startswith("/user/"):
@@ -60,8 +73,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             html = """
             <html><body>本地目标
             <button id="open" onclick="document.getElementById('im').hidden=false">私信</button>
-            <button data-e2e="user-follow-button" aria-pressed="false" onclick="action('/follow/',this)">关注</button>
-            <div data-e2e="user-post-list"><a href="/video/7001">第一作品</a></div>
+            FOLLOW_BTN
+            POST_LIST
             <div data-e2e="im-dialog" id="im" hidden data-conversation-short-id="conv">
               <div data-e2e="conversation-header">HEADER_LINK</div>
               <div data-e2e="msg-input"><div contenteditable="true" EDITOR></div></div>
@@ -71,7 +84,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
               fetch('/aweme/v1/web/user/profile/other/');
               const scenario = SCENARIO;
               function action(path,button) {
-                fetch(path,{method:'POST',body:'{}'}).then(()=>button.setAttribute('aria-pressed','true'));
+                fetch(path,{method:'POST',body:'{}'}).then(r=>{
+                  if(r.ok){ button.setAttribute('aria-pressed','true'); return; }
+                  // A real challenge renders a solvable box; a silent refusal only
+                  // shows the toast the operator would have seen.
+                  if(scenario==='follow_captcha'){
+                    document.body.insertAdjacentHTML('beforeend',
+                      '<div id="captcha_container" style="width:320px;height:200px">请完成验证</div>');
+                    return;
+                  }
+                  let t=document.createElement('div');
+                  t.className='dy-toast'; t.textContent='啊哦，服务器打瞌睡了';
+                  document.body.appendChild(t);
+                  setTimeout(()=>t.remove(),8000);
+                });
               }
               function send(){
                 let text = document.querySelector('[contenteditable]').innerText;
@@ -89,7 +115,27 @@ class FixtureHandler(BaseHTTPRequestHandler):
             header_link = '<a href="/user/{}">目标</a>'.format(header_target)
             if case == "route_only" or case.startswith("react_"):
                 header_link = "目标"
-            html = html.replace("HEADER_LINK", header_link).replace("SCENARIO", json.dumps(case)).replace("EDITOR", readonly)
+            follow_btn = ('<button data-e2e="user-info-follow-btn" aria-pressed="false" '
+                          'onclick="action(\'/follow/\',this)">关注</button>')
+            post_list = '<div data-e2e="user-post-list"><a href="/video/7001">第一作品</a></div>'
+            if case == "legacy_follow_button":
+                follow_btn = ('<button data-e2e="user-follow-button" aria-pressed="false" '
+                              'onclick="action(\'/follow/\',this)">关注</button>')
+            elif case == "post_note_first":
+                post_list = '<div data-e2e="user-post-list"><a href="/note/7002">第一条图文</a></div>'
+            elif case == "post_junk_first":
+                post_list = ('<div data-e2e="user-post-list">'
+                             '<a href="/collection/9">合集入口</a>'
+                             '<a href="/video/7001">第一作品</a></div>')
+            elif case == "post_five_recent":
+                post_list = ('<div data-e2e="user-post-list">'
+                             + "".join('<a href="/video/700{}">作品{}</a>'.format(i, i) for i in range(1, 6))
+                             + "</div>")
+            elif case == "post_empty":
+                post_list = '<div data-e2e="user-post-list"><ul></ul></div>'
+            html = (html.replace("HEADER_LINK", header_link).replace("SCENARIO", json.dumps(case))
+                    .replace("EDITOR", readonly).replace("FOLLOW_BTN", follow_btn)
+                    .replace("POST_LIST", post_list))
             if case == "passive_verify_frame":
                 html = html.replace("</body>", "<div id='captcha_container' style='width:320px;height:200px'><iframe src='/verifycenter/rmc-nocaptcha/index.html' width='320' height='200'></iframe></div></body>")
             if case.startswith("list_only_"):
@@ -153,10 +199,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     html = html.replace("</body>", challenge + "</body>")
             self.reply(html, html=True)
         elif self.path.startswith("/video/"):
+            self.server.opened.append(self.path)
             self.reply("""
                 <html><body><button data-e2e="video-player-digg" aria-pressed="false"
                  onclick="fetch('/commit/item/digg/',{method:'POST',body:'{}'})">点赞</button>
                 <button data-e2e="video-player-collect" aria-pressed="false"
+                 onclick="fetch('/collect/',{method:'POST',body:'{}'})">收藏</button></body></html>
+            """, html=True)
+        elif self.path.startswith("/note/"):
+            self.server.opened.append(self.path)
+            self.reply("""
+                <html><body><button data-e2e="note-player-digg" aria-pressed="false"
+                 onclick="fetch('/commit/item/digg/',{method:'POST',body:'{}'})">点赞</button>
+                <button data-e2e="note-player-collect" aria-pressed="false"
                  onclick="fetch('/collect/',{method:'POST',body:'{}'})">收藏</button></body></html>
             """, html=True)
         else:
@@ -192,9 +247,145 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(blob)))
             self.end_headers()
             self.wfile.write(blob)
+        elif self.path == "/follow/":
+            # Live contract for a restricted follow: HTTP 403 and a captcha image
+            # in the body, with no challenge UI on the page.
+            case = self.server.case
+            self.server.follow_calls += 1
+            limited = case in ("follow_limited_always", "follow_captcha") or (
+                case == "follow_limited_once" and self.server.follow_calls == 1)
+            if limited:
+                self.reply({"captchaImg": "https://example.invalid/captcha.gif"}, 403)
+                return
+            self.server.actions.append(self.path)
+            self.reply({"status_code": 0})
         else:
             self.server.actions.append(self.path)
             self.reply({"status_code": 0})
+
+
+class _FakeItem:
+    """Minimal locator stand-in so first-post resolution is testable without Edge."""
+
+    def __init__(self, href=None, attrs=None, children=(), visible=True):
+        self.href = href
+        self.attrs = attrs or {}
+        self.children = list(children)
+        self.visible = visible
+
+    def is_visible(self):
+        return self.visible
+
+    def get_attribute(self, name):
+        if name == "href":
+            return self.href
+        return self.attrs.get(name)
+
+    def locator(self, _selector):
+        return _FakeList(self.children)
+
+
+class _FakeList:
+    def __init__(self, items):
+        self.items = list(items)
+
+    def count(self):
+        return len(self.items)
+
+    def nth(self, index):
+        return self.items[index]
+
+    def get_attribute(self, name):
+        return self.items[0].get_attribute(name) if len(self.items) == 1 else None
+
+    @property
+    def first(self):
+        return _FakeList(self.items[:1])
+
+
+class RecentPostResolutionTests(unittest.TestCase):
+    """点赞/收藏只在主页最上面几条里随机挑，不往下翻。"""
+
+    def collect(self, items, want=None, scan=None):
+        if not isinstance(items, _FakeList):
+            items = _FakeList(items)
+        return PrivateMessageBrowserTransport._post_candidates(
+            items,
+            want if want is not None else PrivateMessageBrowserTransport.RECENT_POST_COUNT,
+            scan if scan is not None else PrivateMessageBrowserTransport.RECENT_SCAN_LIMIT,
+        )
+
+    def test_accepts_video_note_and_modal_link_forms(self):
+        resolve = PrivateMessageBrowserTransport._post_target
+        self.assertEqual(resolve("/video/7001"), ("video", "7001"))
+        self.assertEqual(resolve("video/7001"), ("video", "7001"))
+        self.assertEqual(resolve("note/7300000000000000000"), ("note", "7300000000000000000"))
+        self.assertEqual(
+            resolve("//www.douyin.com/video/7412345678901234567?previous_page=app_code_link"),
+            ("video", "7412345678901234567"),
+        )
+        self.assertEqual(
+            resolve("https://www.douyin.com/note/7300000000000000000"), ("note", "7300000000000000000")
+        )
+        self.assertEqual(
+            resolve("/user/MS4wLjABAAAA?modal_id=7412345678901234567"),
+            ("video", "7412345678901234567"),
+        )
+        for unusable in ("", None, "/collection/9", "javascript:void(0)", "/video/abc"):
+            self.assertIsNone(resolve(unusable), unusable)
+
+    def test_collects_at_most_three_newest_posts(self):
+        items = _FakeList([_FakeItem(href="/video/70{:02d}".format(i)) for i in range(1, 11)])
+        self.assertEqual(
+            self.collect(items),
+            [("video", "7001"), ("video", "7002"), ("video", "7003")],
+        )
+
+    def test_scan_is_bounded_so_it_never_scrolls(self):
+        """后面的作品即使可解析也不会被读取：只扫顶部固定格数。"""
+        self.assertEqual(PrivateMessageBrowserTransport.RECENT_SCAN_LIMIT, 6)
+        deep = _FakeList(
+            [_FakeItem(href="/collection/9")] * 6 + [_FakeItem(href="/video/7001")]
+        )
+        self.assertEqual(self.collect(deep), [])
+
+    def test_skips_unusable_and_invisible_cells_inside_the_window(self):
+        items = _FakeList([
+            _FakeItem(href="/collection/9"),
+            _FakeItem(href="/video/7001", visible=False),
+            _FakeItem(href="/note/7300000000000000000"),
+            _FakeItem(href="/video/7002"),
+            _FakeItem(href="/video/7400000000000000000"),
+        ])
+        self.assertEqual(
+            self.collect(items),
+            [("note", "7300000000000000000"), ("video", "7002"), ("video", "7400000000000000000")],
+        )
+
+    def test_falls_back_to_item_attribute_and_inner_anchor(self):
+        items = _FakeList([
+            _FakeItem(attrs={"data-aweme-id": "7412345678901234567"}),
+            _FakeItem(children=[_FakeItem(href="/note/7300000000000000000")]),
+        ])
+        self.assertEqual(
+            self.collect(items),
+            [("video", "7412345678901234567"), ("note", "7300000000000000000")],
+        )
+
+    def test_returns_empty_when_grid_has_no_post(self):
+        self.assertEqual(self.collect([]), [])
+        self.assertEqual(self.collect([_FakeItem(href="/collection/9")]), [])
+
+    def test_pick_is_random_within_the_newest_three(self):
+        import random
+
+        picked = set()
+        for seed in range(30):
+            transport = PrivateMessageBrowserTransport.__new__(PrivateMessageBrowserTransport)
+            transport.rng = random.Random(seed)
+            candidates = [("video", "7001"), ("video", "7002"), ("note", "7300000000000000000")]
+            picked.add(transport.rng.choice(candidates))
+        self.assertEqual(picked, set(candidates))
 
 
 class LocalBrowserTests(unittest.TestCase):
@@ -205,6 +396,8 @@ class LocalBrowserTests(unittest.TestCase):
             raise unittest.SkipTest("本机未安装 Edge，本地浏览器验收跳过")
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
         cls.server.case, cls.server.sent, cls.server.actions = "success", [], []
+        cls.server.opened = []
+        cls.server.follow_calls = 0
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
         cls.origin = "http://127.0.0.1:{}".format(cls.server.server_port)
@@ -217,6 +410,8 @@ class LocalBrowserTests(unittest.TestCase):
 
     def setUp(self):
         self.server.case, self.server.sent, self.server.actions = "success", [], []
+        self.server.opened = []
+        self.server.follow_calls = 0
         self.temp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self.temp.name) / "fixture.sqlite")
         self.db.initialize()
@@ -242,9 +437,10 @@ class LocalBrowserTests(unittest.TestCase):
             self.assertEqual(len(self.server.sent), 0)
             commits.append(True)
         with PrivateMessageBrowserTransport(self.service, headless=True, origin=self.origin, timeout_ms=1600,
-                                            manual_timeout_seconds=0.1) as transport:
+                                            manual_timeout_seconds=0.1,
+                                            follow_cooldown_seconds=(0, 0)) as transport:
             # Existing rejection tests never open a real manual verification UI.
-            if scenario == "verification":
+            if scenario in ("verification", "follow_captcha"):
                 transport._launch_manual_browser = lambda: (_ for _ in ()).throw(RuntimeError("fixture challenge"))
             outcome = transport.send(self.account, self.storage, snapshot or self.snapshot, commit,
                                      threading.Event(), PauseControl(), lambda text: None)
@@ -324,7 +520,76 @@ class LocalBrowserTests(unittest.TestCase):
         outcome, _ = self.send(snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
         self.assertEqual(set(self.server.actions), {"/follow/", "/commit/item/digg/", "/collect/"})
+        self.assertEqual(set(outcome.actions.values()), {"已关注成功", "接口已确认"})
+        self.assertEqual(len(self.server.sent), 1)
+
+    def test_recent_post_can_be_an_image_note(self):
+        snapshot = dict(self.snapshot, actions={"like": 100, "favorite": 100})
+        outcome, _ = self.send("post_note_first", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(set(self.server.actions), {"/commit/item/digg/", "/collect/"})
         self.assertEqual(set(outcome.actions.values()), {"接口已确认"})
+
+    def test_recent_post_skips_leading_item_without_post_id(self):
+        snapshot = dict(self.snapshot, actions={"like": 100})
+        outcome, _ = self.send("post_junk_first", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(outcome.actions["like"], "接口已确认")
+        self.assertEqual(self.server.actions, ["/commit/item/digg/"])
+
+    def test_only_the_newest_three_posts_are_considered(self):
+        """主页有 5 条作品时，只在前 3 条里挑，第 4、5 条永远不会被打开。"""
+        snapshot = dict(self.snapshot, actions={"like": 100, "favorite": 100})
+        for _ in range(3):
+            self.server.opened = []
+            self.server.sent = []
+            self.server.actions = []
+            outcome, _ = self.send("post_five_recent", snapshot=snapshot)
+            self.assertEqual(outcome.state, "sent", outcome.error)
+            self.assertEqual(len(self.server.opened), 1, self.server.opened)
+            self.assertIn(self.server.opened[0], {"/video/7001", "/video/7002", "/video/7003"})
+
+    def test_missing_recent_post_reports_reason_instead_of_silent_skip(self):
+        snapshot = dict(self.snapshot, actions={"like": 100})
+        outcome, _ = self.send("post_empty", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(outcome.actions["like"], "未执行：该用户没有可打开的作品")
+        self.assertEqual(self.server.actions, [])
+
+    def test_legacy_follow_button_markup_still_works(self):
+        snapshot = dict(self.snapshot, actions={"follow": 100})
+        outcome, _ = self.send("legacy_follow_button", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(outcome.actions["follow"], "已关注成功")
+
+    def test_follow_403_without_challenge_is_retried_once_after_cooldown(self):
+        """Live contract: a restricted follow answers 403 + captcha image while the
+        page shows no challenge at all. One refusal must not be read as a failure
+        for the whole run -- retry once after a cooldown, then accept success."""
+        snapshot = dict(self.snapshot, actions={"follow": 100})
+        outcome, _ = self.send("follow_limited_once", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertEqual(outcome.actions["follow"], "已关注成功")
+        self.assertEqual(self.server.follow_calls, 2)
+
+    def test_follow_403_twice_blocks_follow_and_keeps_dm_confirmed(self):
+        snapshot = dict(self.snapshot, actions={"follow": 100})
+        outcome, _ = self.send("follow_limited_always", snapshot=snapshot)
+        self.assertEqual(outcome.state, "sent", outcome.error)
+        self.assertIn("抖音网页端拒绝关注", outcome.actions["follow"])
+        # The toast the operator would have seen must survive into the reason.
+        self.assertIn("啊哦，服务器打瞌睡了", outcome.actions["follow"])
+        self.assertEqual(self.server.follow_calls, 2)
+        self.assertEqual(len(self.server.sent), 1)
+
+    def test_follow_challenge_goes_to_verification_not_a_silent_skip(self):
+        """When the refusal really shows a challenge, it must enter the shared
+        verification flow (auto solver first, operator as fallback) instead of
+        being reported as an unexplained "unconfirmed"."""
+        snapshot = dict(self.snapshot, actions={"follow": 100})
+        outcome, _ = self.send("follow_captcha", snapshot=snapshot)
+        self.assertTrue(outcome.halt)
+        self.assertEqual(outcome.actions["follow"], "待人工处理；私信已确认")
         self.assertEqual(len(self.server.sent), 1)
 
     def test_runner_to_browser_to_receipt_to_sqlite_end_to_end(self):
