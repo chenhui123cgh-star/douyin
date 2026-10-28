@@ -223,6 +223,8 @@ class MainWindow(QMainWindow):
         self.private_message_page.set_database(database)
         self.private_message_content_page = PrivateMessageContentPage()
         self.private_message_content_page.set_database(database)
+        # 启动私信任务前要检查私信内容页的模板有没有未保存的修改。
+        self.private_message_page.set_content_page(self.private_message_content_page)
         self.settings_page = SettingsPage()
         self.settings_page.set_database(database)
         self.settings_page.auto_solve_changed.connect(self.browser_service.set_auto_solve)
@@ -443,7 +445,6 @@ class MainWindow(QMainWindow):
         summary = "推送完成：重复 {} 条已跳过，成功推送 {} 条。".format(
             stats["duplicates"], added
         )
-        self.private_message_page._set_status(summary + "选择模板后可直接启动。")
         self.private_message_page.append_task_log(summary + "选择模板后可直接启动。")
         show_floating_toast(self.private_message_page, summary)
 
@@ -459,7 +460,6 @@ class MainWindow(QMainWindow):
             self._private_pause = PauseControl()
         except Exception as error:
             message = str(error).splitlines()[0][:300]
-            self.private_message_page._set_status(message)
             self.private_message_page.append_task_log("启动失败：{}".format(message))
             show_floating_toast(self.private_message_page, message, "error")
             return
@@ -1631,8 +1631,8 @@ class MainWindow(QMainWindow):
         if self._active_surface in (self.video_page, self.comment_page):
             self._active_surface.append_collection_log(message or "操作已停止")
         elif self._active_surface is self.private_message_page:
+            # append_task_log 已经是唯一出口，别再调一次会重复写一条。
             self.private_message_page.append_task_log(message or "私信任务已停止")
-            self.private_message_page._set_status(message or "私信任务已停止")
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _notify_private_task_finished(self, result: object) -> None:
@@ -1685,7 +1685,9 @@ class MainWindow(QMainWindow):
 
     def _on_worker_finished(self) -> None:
         surface = self._active_surface or self.accounts_page
-        current_message = surface.operation_status.text()
+        # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
+        status_widget = getattr(surface, "operation_status", None)
+        current_message = status_widget.text() if status_widget is not None else ""
         transient_prefixes = ("正在", "等待", "Edge 已打开")
         if current_message.startswith(transient_prefixes):
             current_message = ""

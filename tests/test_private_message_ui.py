@@ -12,7 +12,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtWidgets import QApplication, QFrame
+from PySide6.QtWidgets import QApplication, QFrame, QLabel
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QSettings, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
@@ -43,6 +43,24 @@ def tearDownModule():
     PrivateMessagePage.SETTINGS_OVERRIDE = None
     if _SETTINGS_TMP is not None:
         _SETTINGS_TMP.cleanup()
+
+
+def unsaved_dialog(role="cancel"):
+    """不阻塞的确认弹窗替身：固定返回指定角色，并记录弹出次数。"""
+    calls = []
+
+    class _Dialog:
+        def __init__(self, parent=None, title="", message="", buttons=None, danger=False):
+            calls.append({"title": title, "buttons": [button[0] for button in (buttons or [])]})
+
+        def exec(self):
+            return 0
+
+        def result_role(self):
+            return role
+
+    _Dialog.calls = calls
+    return _Dialog
 
 
 class MessageUiTests(unittest.TestCase):
@@ -89,7 +107,8 @@ class MessageUiTests(unittest.TestCase):
         fake = Transport()
         self.window.private_message_content_page.name_input.setText("未保存草稿")
         self.window.private_message_content_page.editor.setPlainText("保留这段内容")
-        with patch("dyops.ui_main.PrivateMessageBrowserTransport", return_value=fake) as constructor:
+        with patch("dyops.ui_private_message.ConfirmDialog", unsaved_dialog("destructive")), \
+                patch("dyops.ui_main.PrivateMessageBrowserTransport", return_value=fake) as constructor:
             self.page.start_task_button.click()
             self.assertIsNotNone(self.window.worker)
             # The primary button stays clickable while running so it can stop.
@@ -130,6 +149,49 @@ class MessageUiTests(unittest.TestCase):
         finally:
             PrivateMessagePage.SETTINGS_OVERRIDE = original
 
+    def test_new_parameters_persist_and_restore(self):
+        """每日上限、轮换方式、重试与熔断参数都要能存下来并读回来。"""
+        page = self.page
+        page.daily_limit.setValue(80)
+        page.message_rotation.setCurrentIndex(page.message_rotation.findData("random"))
+        page.retry_times.setValue(3)
+        page.retry_delay_seconds.setValue(45)
+        page.breaker_failures.setValue(4)
+        page.breaker_pause_minutes.setValue(25)
+        page.action_delay_min.setValue(3)
+        page.action_delay_max.setValue(7)
+        page.save_task_parameters(notify=False)
+
+        page.daily_limit.setValue(0)
+        page.retry_times.setValue(0)
+        page.message_rotation.setCurrentIndex(0)
+        page._restore_task_parameters()
+        self.assertEqual(page.daily_limit.value(), 80)
+        self.assertEqual(page.message_rotation.currentData(), "random")
+        self.assertEqual(page.retry_times.value(), 3)
+        self.assertEqual(page.retry_delay_seconds.value(), 45)
+        self.assertEqual(page.breaker_failures.value(), 4)
+        self.assertEqual(page.breaker_pause_minutes.value(), 25)
+        self.assertEqual(page.action_delay_min.value(), 3)
+        self.assertEqual(page.action_delay_max.value(), 7)
+
+    def test_daily_limit_caps_account_assignment(self):
+        """今天已发 2 条、每日上限 3 条，本次只能再分配 1 个目标。"""
+        page = self.page
+        account = self.db.list_accounts()[0]
+        page.daily_limit.setValue(3)
+        page.account_limit.setValue(0)
+        page.global_limit.setValue(0)
+        page.push_comments([
+            {"uid": str(300 + i), "sec_uid": "sec{}".format(300 + i), "nickname": "目标{}".format(i)}
+            for i in range(4)
+        ])
+        with patch.object(page._database, "count_private_message_sent_today",
+                          return_value={str(account.id): 2}):
+            page._prepare_target_assignments([account])
+        assigned = [t for t in page._targets if t.get("sender_account")]
+        self.assertEqual(len(assigned), 1)
+
     def test_pause_resume_stop_and_running_delete_guard(self):
         started = threading.Event()
         def handler(snapshot, commit, stop):
@@ -152,6 +214,58 @@ class MessageUiTests(unittest.TestCase):
             self.wait_until(lambda: self.window.worker is None)
         self.assertEqual(self.db.list_private_message_targets()[0]["status"], "待发送")
 
+    def test_unsaved_content_blocks_start_until_resolved(self):
+        """私信内容页有未保存修改时，启动前必须问清楚，不能拿旧模板直接发。"""
+        content = self.window.private_message_content_page
+        content.editor.setPlainText("改过但还没保存的文案")
+        fake = unsaved_dialog("cancel")
+        with patch("dyops.ui_private_message.ConfirmDialog", fake):
+            self.page.start_task(execute=True)
+        self.assertEqual(fake.calls[0]["title"], "私信内容有未保存的修改")
+        self.assertEqual(fake.calls[0]["buttons"], ["保存并继续", "用已保存内容继续", "取消启动"])
+        self.assertIsNone(self.window.worker)
+        self.assertEqual(self.page._send_plan, [])
+        self.wait_until(
+            lambda: "未保存" in self.page.task_log_panel.output.toPlainText()
+        )
+
+    def test_unsaved_content_saved_before_start(self):
+        """选“保存并继续”时，本轮发送用的就是刚保存的文案。"""
+        content = self.window.private_message_content_page
+        content.name_input.setText("新模板")
+        content.editor.setPlainText("保存后的文案")
+        fake = unsaved_dialog("accept")
+        with patch("dyops.ui_private_message.ConfirmDialog", fake):
+            self.page.start_task(execute=False)
+        self.assertIn("新模板", [row["name"] for row in self.db.list_private_message_templates()])
+        self.assertEqual(self.page._send_plan[0]["message"], "保存后的文案")
+        self.assertFalse(content.has_unsaved_changes())
+
+    def test_multi_line_template_continues_rotation_across_runs(self):
+        """顺序轮换跨任务续轮：上一轮停在第 3 行，下一轮从第 3 行接着发。"""
+        template_id = self.db.save_private_message_template(
+            "四行", "第一条\n第二条\n第三条\n第四条", self.template
+        )
+        self.page.refresh_templates()
+        self.page.select_template(template_id)
+        self.page.message_rotation.setCurrentIndex(self.page.message_rotation.findData("sequence"))
+        self.page._task_settings().remove("private_message/line_rotation_cursor")
+        self.page.account_limit.setValue(0)
+        self.page.global_limit.setValue(0)
+        self.page.push_comments([
+            {"uid": str(400 + i), "sec_uid": "sec{}".format(400 + i), "nickname": "轮换{}".format(i)}
+            for i in range(2)
+        ])
+        self.page.start_task(execute=False)
+        first = self.page.build_send_plan(advance_rotation=True)
+        self.assertEqual([row["line_index"] for row in first], [0, 1, 2])
+        second = self.page.build_send_plan(advance_rotation=True)
+        self.assertEqual([row["line_index"] for row in second], [3, 0, 1])
+        # 预览不推进游标，否则看一眼就白白消耗一行
+        self.page.build_send_plan()
+        third = self.page.build_send_plan(advance_rotation=True)
+        self.assertEqual([row["line_index"] for row in third], [2, 3, 0])
+
     def test_only_saved_template_snapshot_used_and_preview_has_no_usage(self):
         self.db.save_private_message_template("模板", "已更新{UID}", self.template)
         self.page.start_task(execute=False)
@@ -165,7 +279,9 @@ class MessageUiTests(unittest.TestCase):
             conn.commit()
         self.page.start_task(execute=False)
         self.assertEqual(self.page._send_plan, [])
-        self.assertIn("没有待发送目标", self.page.operation_status.text())
+        self.wait_until(
+            lambda: "没有待发送目标" in self.page.task_log_panel.output.toPlainText()
+        )
 
     def test_nested_and_reversed_braces_rejected(self):
         for text in ("{昵称}}{", "{{昵称}}", "}{"):
@@ -203,8 +319,8 @@ class MessageUiTests(unittest.TestCase):
         self.assertFalse(session.finished.is_set())
         self.assertIsNone(self.window._private_verification_dialog)
 
-    def test_bottom_cards_share_height_and_step_down_on_short_pages(self):
-        """底部两卡片等高；页面变矮时自动退回紧凑高度，保证不顶出屏幕。"""
+    def test_log_card_steps_down_on_short_pages(self):
+        """底部只剩任务日志卡：铺满整行宽度，页面变矮时退回紧凑高度。"""
         page = self.page
         with patch.object(page, "height", return_value=800):
             page._sync_bottom_card_height()
@@ -213,17 +329,117 @@ class MessageUiTests(unittest.TestCase):
             page._sync_bottom_card_height()
         self.assertEqual(page.task_log_panel.maximumHeight(), page.BOTTOM_CARD_HEIGHT_COMPACT)
 
-        # 真实布局下两张卡片等高：左侧配置卡片跟着日志卡片走
+        # 参数卡已撤掉，日志卡宽度跟目标预览卡对齐
         self.window.resize(1360, 840)
         self.window.show()
         self.app.processEvents()
-        log_height = page.task_log_panel.height()
-        self.assertGreaterEqual(log_height, page.BOTTOM_CARD_HEIGHT_COMPACT)
-        config_card = next(
-            widget for widget in page.findChildren(QFrame)
-            if widget.objectName() == "panel" and abs(widget.y() - page.task_log_panel.y()) <= 2
+        page._sync_bottom_card_height()
+        self.app.processEvents()
+        self.assertGreaterEqual(page.task_log_panel.height(), page.BOTTOM_CARD_HEIGHT_COMPACT)
+        self.assertFalse(hasattr(page, "config_panel"))
+        target_panel = page.target_table.parentWidget()
+        self.assertAlmostEqual(page.task_log_panel.width(), target_panel.width(), delta=2)
+        self.assertAlmostEqual(page.task_log_panel.x(), target_panel.x(), delta=2)
+
+    def test_action_buttons_live_in_the_filter_row(self):
+        """搜索框收窄；配置参数/立即启动/暂停跟状态下拉框同一水平线、位于其右侧。"""
+        self.window.resize(1360, 840)
+        self.window.show()
+        self.app.processEvents()
+        page = self.page
+        self.assertFalse(hasattr(page, "config_panel"))
+        self.assertLessEqual(page.target_search.width(), 420)
+        status = page.target_status_filter
+        for button in (page.configure_params_button, page.start_task_button, page.pause_task_button):
+            # 按钮比下拉框高，比较中心线是否在同一水平线上
+            button_center = button.y() + button.height() / 2
+            status_center = status.y() + status.height() / 2
+            self.assertAlmostEqual(button_center, status_center, delta=4)
+            self.assertGreater(button.x(), status.x() + status.width())
+        # 按钮自左向右依次排开，不重叠
+        self.assertGreater(page.start_task_button.x(), page.configure_params_button.x())
+        self.assertGreater(page.pause_task_button.x(), page.start_task_button.x())
+
+    def test_progress_does_not_echo_log_lines_on_the_card(self):
+        """运行进度只写任务日志，参数卡上不再另开一块显示同样的日志。"""
+        page = self.page
+        # 参数卡上不再有状态徽章
+        self.assertFalse(hasattr(page, "operation_status"))
+        page.reload_progress("准备发送 3/20：本地用户")
+        page.reload_progress("私信只打开了会话列表，重新打开目标聊天一次；未输入或发送")
+        # 日志面板成批写入，等它把这两行刷出来
+        self.wait_until(
+            lambda: "未输入或发送" in page.task_log_panel.output.toPlainText()
         )
-        self.assertEqual(config_card.height(), log_height)
+        log_text = page.task_log_panel.output.toPlainText()
+        self.assertIn("准备发送 3/20", log_text)
+        self.assertIn("未输入或发送", log_text)
+
+    def test_saved_template_row_shows_full_content(self):
+        """内容预览要显示全部条目：每条一行，不截断、不打省略号。"""
+        self.db.save_private_message_template("多行", "第一条内容\n第二条内容\n第三条内容")
+        page = self.window.private_message_content_page
+        page.refresh_templates()
+        self.app.processEvents()
+        table = page.saved_template_table
+        row = next(
+            index for index in range(table.rowCount())
+            if table.item(index, 0).text() == "多行"
+        )
+        self.assertEqual(table.item(row, 1).text(), "第一条内容\n第二条内容\n第三条内容")
+        self.assertIn("第三条内容", table.item(row, 1).toolTip())
+        # 多行内容要换行展示，行高必须够放下三行，不能压成一行。
+        self.assertTrue(table.wordWrap())
+        self.assertGreaterEqual(table.rowHeight(row), 44)
+
+    def test_save_parameters_toast_is_visible_above_the_open_dialog(self):
+        """弹窗开着时保存参数，提示要挂在弹窗里，否则会被弹窗整个盖住。"""
+        page = self.page
+        page.parameters_dialog.show()
+        self.app.processEvents()
+        page.save_task_parameters()
+        self.app.processEvents()
+        toast = page.parameters_dialog.findChild(QLabel, "collectionToast")
+        self.assertIsNotNone(toast, "弹窗打开时提示应出现在弹窗内")
+        self.assertIs(toast.parent(), page.parameters_dialog, "提示要挂在弹窗上，不能挂在被遮住的页面上")
+        page.parameters_dialog.close()
+
+    def test_finish_button_saves_parameters_before_closing(self):
+        """点「完成」等于保存并关闭，不会白改一场。"""
+        page = self.page
+        page.parameters_dialog.show()
+        page.account_limit.setValue(37)
+        page.close_params_button.click()
+        self.app.processEvents()
+        self.assertFalse(page.parameters_dialog.isVisible())
+        stored = page._task_settings().value("private_message/account_limit")
+        self.assertEqual(int(stored), 37)
+
+    def test_content_page_cards_fill_the_window_without_overflow(self):
+        """私信内容页：卡片吃满剩余高度，整页不出滚动条、不顶出窗口。"""
+        content = self.window.private_message_content_page
+        for index in range(self.window.stack.count()):
+            if self.window.stack.widget(index) is content:
+                self.window._select_page(index)
+        self.window.resize(1360, 840)
+        self.window.show()
+        self.app.processEvents()
+
+        viewport = content.content_scroll.viewport()
+        self.assertEqual(content.content_scroll.verticalScrollBar().maximum(), 0)
+        editor_card = content.editor.parentWidget()
+        self.assertEqual(editor_card.objectName(), "panel")
+        bottom = editor_card.mapTo(viewport, editor_card.rect().bottomLeft()).y()
+        self.assertLessEqual(bottom, viewport.height())
+        # 卡片吃满高度，不留一条空带
+        self.assertGreater(editor_card.height(), 400)
+        # 敏感词处理独立成标签页，切过去要能完整看到，且同样不需要滚动
+        self.assertEqual(content.content_tabs.count(), 2)
+        content.content_tabs.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertTrue(content.sensitive_panel.isVisible())
+        self.assertEqual(content.content_scroll.verticalScrollBar().maximum(), 0)
+        content.content_tabs.setCurrentIndex(0)
 
 
 class _FakeTray:

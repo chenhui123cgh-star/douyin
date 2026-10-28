@@ -740,7 +740,7 @@ class CollectionLogTests(unittest.TestCase):
                 AssertionError("私信任务启动不应逐个联网校验账号")
             )
             window.private_message_page.start_task()
-            self.assertIn("已生成 1 条发送计划（预览模式）", window.private_message_page.operation_status.text())
+            self.assertIn("已生成 1 条发送计划（预览模式）", window.private_message_page._last_status)
             self.assertEqual(len(window.private_message_page._send_plan), 1)
             self.assertEqual(window.private_message_page._send_plan[0]["message"], "第一条 用户 A")
             self.assertEqual(window.private_message_page._send_plan[0]["actions"]["follow"], 10)

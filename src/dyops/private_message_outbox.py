@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+from datetime import datetime
 from uuid import uuid4
 
 from .private_targets import utc_now, private_target_matches, private_target_strong_keys
@@ -123,6 +124,25 @@ class PrivateMessageOutboxMixin:
         result = dict(row)
         result["config"] = json.loads(result["config_json"])
         return result
+
+    def count_private_message_sent_today(self):
+        """按账号统计今天（本地时区）已确认发送的条数，用于每日上限。"""
+        today = datetime.now().date()
+        counts = {}
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT account_id, updated_at FROM private_message_attempts WHERE state='sent'"
+            ).fetchall()
+        for row in rows:
+            try:
+                stamp = datetime.fromisoformat(row["updated_at"])
+            except (TypeError, ValueError):
+                continue
+            if stamp.tzinfo is not None:
+                stamp = stamp.astimezone()
+            if stamp.date() == today:
+                counts[row["account_id"]] = counts.get(row["account_id"], 0) + 1
+        return counts
 
     def list_private_message_attempts(self, run_id=None):
         with self.connect() as conn:

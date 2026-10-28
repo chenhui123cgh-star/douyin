@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import random
+import sqlite3
 import threading
 import time
 from typing import Dict
@@ -70,12 +71,28 @@ class SendOutcome:
 class PrivateMessageRunner:
     """Transport is injected; commit 'dispatching' BEFORE the single send click."""
 
+    # 本机杀毒、同步盘、备份软件会短暂锁住 sqlite 文件；写一次失败就整轮中止太脆。
+    DB_RETRY_ATTEMPTS = 4
+    DB_RETRY_DELAY = 0.5
+
     def __init__(self, database, credentials, transport, pause=None, rng=None):
         self.database = database
         self.credentials = credentials
         self.transport = transport
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
+
+    def _write(self, call, *args, **kwargs):
+        """数据库「只读/被锁/忙」这类瞬时错误重试几次；语句本身没执行成功，重试不会重复写入。"""
+        for attempt in range(self.DB_RETRY_ATTEMPTS):
+            try:
+                return call(*args, **kwargs)
+            except sqlite3.OperationalError as error:
+                text = str(error).lower()
+                transient = any(key in text for key in ("readonly", "read-only", "locked", "busy"))
+                if not transient or attempt == self.DB_RETRY_ATTEMPTS - 1:
+                    raise
+                time.sleep(self.DB_RETRY_DELAY * (attempt + 1))
 
     def run(self, run_id, stop_event, progress):
         counts = {"sent": 0, "failed": 0, "unknown": 0, "needs_human": 0}
@@ -84,58 +101,30 @@ class PrivateMessageRunner:
         run = self.database.get_private_message_run(run_id)
         config = run["config"]
         entries = self.database.list_private_message_attempts(run_id)
+        # 失败重试只作用于「还没提交、确定没发出去」的项；已提交的一律不重试，
+        # 否则会变成重复私信。熔断用于连续撞墙时自动歇一段时间再继续。
+        retry_times = max(0, int(config.get("retry_times") or 0))
+        retry_delay = max(0.0, float(config.get("retry_delay_seconds") or 30))
+        breaker_failures = max(0, int(config.get("breaker_failures") or 0))
+        breaker_pause = max(0.0, float(config.get("breaker_pause_seconds") or 600))
+        consecutive_failures = 0
         try:
             with self.transport:
                 for index, entry in enumerate(entries):
                     self.pause.checkpoint(stop_event)
-                    if not self.database.claim_private_message_attempt(entry["id"]):
-                        continue
                     snapshot = entry["snapshot"]
-                    progress("准备发送 {}/{}：{}".format(index + 1, len(entries), snapshot.get("nickname") or snapshot["dedup_key"]))
-                    dispatched = False
-                    account = None
-
-                    def before_dispatch():
-                        nonlocal dispatched
-                        self.pause.checkpoint(stop_event)
-                        if not self.database.dispatch_private_message_attempt(entry["id"]):
-                            raise RuntimeError("发送项状态已改变，停止提交")
-                        dispatched = True
-
-                    try:
-                        validate_message(snapshot["message"])
-                        account = self.database.get_account(snapshot["sender_account_id"])
-                        if not account or account.session_status != SessionStatus.VALID.value:
-                            outcome = SendOutcome("needs_human", "发送账号已删除或会话待校验", halt=True)
-                        else:
-                            try:
-                                storage = self.credentials.decrypt_json(account.encrypted_storage_state)
-                            except Exception:
-                                outcome = SendOutcome("needs_human", "账号会话解密失败，请重新登录", halt=True)
-                            else:
-                                outcome = self.transport.send(
-                                    account, storage, snapshot, before_dispatch,
-                                    stop_event, self.pause, progress,
-                                )
-                                if outcome.state == "sent" and (not dispatched or not outcome.message_id):
-                                    outcome = SendOutcome("unknown", "缺少已提交记录或明确的消息回执", halt=True)
-                    except MessageCancelled:
-                        if not dispatched:
-                            self.database.release_private_message_attempt(entry["id"])
-                            raise
-                        outcome = SendOutcome("unknown", "发送提交后停止，需人工核实送达状态", halt=True)
-                    except Exception as error:
-                        outcome = SendOutcome(
-                            "unknown" if dispatched else "failed",
-                            "浏览器操作异常：{}".format(str(error).splitlines()[0][:240]),
-                            halt=dispatched,
-                        )
-                    if outcome.state not in counts:
-                        outcome = SendOutcome("unknown" if dispatched else "failed", "发送器返回了未识别状态", halt=True)
-                    self.database.finish_private_message_attempt(entry["id"], outcome)
+                    label = snapshot.get("nickname") or snapshot["dedup_key"]
+                    progress("准备发送 {}/{}：{}".format(index + 1, len(entries), label))
+                    outcome, account = self._deliver(
+                        entry, snapshot, stop_event, progress,
+                        retry_times, retry_delay, label,
+                    )
+                    if outcome is None:
+                        continue
+                    self._write(self.database.finish_private_message_attempt, entry["id"], outcome)
                     counts[outcome.state] += 1
                     progress("{}：{}{}".format(
-                        snapshot.get("nickname") or snapshot["dedup_key"],
+                        label,
                         STATE_LABELS[outcome.state], "，" + outcome.error if outcome.error else "",
                     ))
                     if outcome.actions:
@@ -148,14 +137,23 @@ class PrivateMessageRunner:
                     if outcome.halt or outcome.state in ("unknown", "needs_human"):
                         final_state, reason = "attention", outcome.error
                         break
+                    consecutive_failures = 0 if outcome.state == "sent" else consecutive_failures + 1
+                    if (breaker_failures and consecutive_failures >= breaker_failures
+                            and index < len(entries) - 1):
+                        progress("已连续 {} 次未成功，自动暂停 {:.0f} 分钟后继续（可随时停止）".format(
+                            consecutive_failures, breaker_pause / 60))
+                        self.pause.wait(breaker_pause, stop_event)
+                        consecutive_failures = 0
+                        continue
                     if index < len(entries) - 1:
                         seconds = self.rng.uniform(config["interval_min"], config["interval_max"])
                         progress("发送间隔：等待 {:.1f} 秒（可暂停或停止）".format(seconds))
                         self.pause.wait(seconds, stop_event)
         except MessageCancelled as error:
             final_state, reason = "stopped", str(error)
-        except Exception:
-            final_state, reason = "failed", "任务中断；已提交项请核实，未提交项保留"
+        except Exception as error:
+            detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__
+            final_state, reason = "failed", "任务中断（{}）；已提交项请核实，未提交项保留".format(detail)
             raise
         finally:
             for account_id, storage in getattr(self.transport, "saved_states", {}).items():
@@ -172,9 +170,69 @@ class PrivateMessageRunner:
                         )
                 except Exception:
                     progress("账号会话更新未保存；已记录的消息状态保持不变")
-            self.database.close_private_message_run(run_id, final_state, reason)
+            try:
+                self._write(self.database.close_private_message_run, run_id, final_state, reason)
+            except Exception as error:
+                progress("任务状态写入失败：{}；重启后请检查该轮运行记录".format(
+                    str(error).splitlines()[0][:160]))
         if final_state == "completed" and not any(counts[key] for key in ("failed", "unknown", "needs_human")):
             progress("私信任务完成：{} 条消息均收到确认回执。".format(counts["sent"]))
         else:
             progress("私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}。{reason}".format(reason=reason, **counts))
         return dict(counts, state=final_state, reason=reason)
+
+    def _deliver(self, entry, snapshot, stop_event, progress, retry_times, retry_delay, label):
+        """认领一条并发送；未提交的失败按配置重试。返回 (outcome, account)，认领失败返回 (None, None)。"""
+        attempt_no = 0
+        while True:
+            attempt_no += 1
+            if not self._write(self.database.claim_private_message_attempt, entry["id"]):
+                return None, None
+            dispatched = False
+            account = None
+
+            def before_dispatch():
+                nonlocal dispatched
+                self.pause.checkpoint(stop_event)
+                if not self._write(self.database.dispatch_private_message_attempt, entry["id"]):
+                    raise RuntimeError("发送项状态已改变，停止提交")
+                dispatched = True
+
+            try:
+                validate_message(snapshot["message"])
+                account = self.database.get_account(snapshot["sender_account_id"])
+                if not account or account.session_status != SessionStatus.VALID.value:
+                    outcome = SendOutcome("needs_human", "发送账号已删除或会话待校验", halt=True)
+                else:
+                    try:
+                        storage = self.credentials.decrypt_json(account.encrypted_storage_state)
+                    except Exception:
+                        outcome = SendOutcome("needs_human", "账号会话解密失败，请重新登录", halt=True)
+                    else:
+                        outcome = self.transport.send(
+                            account, storage, snapshot, before_dispatch,
+                            stop_event, self.pause, progress,
+                        )
+                        if outcome.state == "sent" and (not dispatched or not outcome.message_id):
+                            outcome = SendOutcome("unknown", "缺少已提交记录或明确的消息回执", halt=True)
+            except MessageCancelled:
+                if not dispatched:
+                    self._write(self.database.release_private_message_attempt, entry["id"])
+                    raise
+                outcome = SendOutcome("unknown", "发送提交后停止，需人工核实送达状态", halt=True)
+            except Exception as error:
+                outcome = SendOutcome(
+                    "unknown" if dispatched else "failed",
+                    "浏览器操作异常：{}".format(str(error).splitlines()[0][:240]),
+                    halt=dispatched,
+                )
+            if outcome.state not in ("sent", "failed", "unknown", "needs_human"):
+                outcome = SendOutcome("unknown" if dispatched else "failed", "发送器返回了未识别状态", halt=True)
+            if outcome.state == "failed" and not dispatched and attempt_no <= retry_times:
+                # 退回待发送 → 等一会儿 → 重新走一遍同样的流程
+                self._write(self.database.release_private_message_attempt, entry["id"])
+                progress("{}：第 {} 次尝试失败（{}），{:.0f} 秒后自动重试".format(
+                    label, attempt_no, outcome.error or "未说明原因", retry_delay))
+                self.pause.wait(retry_delay, stop_event)
+                continue
+            return outcome, account

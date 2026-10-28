@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -96,6 +97,74 @@ class OutboxTests(unittest.TestCase):
         self.assertFalse(self.db.finish_private_message_attempt(attempt["id"], SendOutcome("sent", message_id="again")))
         with self.assertRaises(ValueError):
             self.db.create_private_message_run(plan, self.config)
+
+    def test_failed_attempt_is_retried_before_dispatch(self):
+        """确定没发出去的失败会按配置重试，重试成功后只算一条已发送。"""
+        config = dict(self.config, retry_times=2, retry_delay_seconds=7)
+        state = {"left": 2}
+
+        def handler(snapshot, commit, stop):
+            if state["left"] > 0:
+                state["left"] -= 1
+                return SendOutcome("failed", "临时失败")
+            commit()
+            return SendOutcome("sent", message_id="ok-" + snapshot["uid"])
+
+        transport = Transport(handler)
+        pause = FastPause()
+        run_id = self.db.create_private_message_run(self.plan(1), config)
+        result = PrivateMessageRunner(self.db, Credentials(), transport, pause).run(
+            run_id, self.stop, lambda text: None
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(pause.waits.count(7), 2)
+        self.assertEqual(self.db.list_private_message_targets()[0]["status"], "已发送")
+
+    def test_retry_budget_is_bounded_and_failure_is_recorded(self):
+        config = dict(self.config, retry_times=1, retry_delay_seconds=5)
+        transport = Transport(lambda snapshot, commit, stop: SendOutcome("failed", "始终失败"))
+        run_id = self.db.create_private_message_run(self.plan(1), config)
+        result = PrivateMessageRunner(self.db, Credentials(), transport, FastPause()).run(
+            run_id, self.stop, lambda text: None
+        )
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(len(transport.calls), 2)
+        row = self.db.list_private_message_targets()[0]
+        self.assertEqual(row["status"], "发送失败")
+        self.assertIn("始终失败", row["error_message"])
+
+    def test_consecutive_failures_pause_then_continue(self):
+        config = dict(self.config, breaker_failures=2, breaker_pause_seconds=300)
+        transport = Transport(lambda snapshot, commit, stop: SendOutcome("failed", "连续失败"))
+        pause = FastPause()
+        run_id = self.db.create_private_message_run(self.plan(3), config)
+        result = PrivateMessageRunner(self.db, Credentials(), transport, pause).run(
+            run_id, self.stop, lambda text: None
+        )
+        self.assertEqual(result["failed"], 3)
+        self.assertEqual(pause.waits.count(300), 1)
+        self.assertEqual(len(transport.calls), 3)
+
+    def test_transient_readonly_database_error_is_retried(self):
+        """数据库被瞬时锁成只读时重试写库，不把整轮任务打断。"""
+        calls = {"n": 0}
+        original = self.db.finish_private_message_attempt
+
+        def flaky(attempt_id, outcome):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("attempt to write a readonly database")
+            return original(attempt_id, outcome)
+
+        run_id = self.db.create_private_message_run(self.plan(1), self.config)
+        runner = PrivateMessageRunner(self.db, Credentials(), Transport(), FastPause())
+        with patch.object(PrivateMessageRunner, "DB_RETRY_DELAY", 0.01), \
+                patch.object(self.db, "finish_private_message_attempt", side_effect=flaky):
+            result = runner.run(run_id, self.stop, lambda text: None)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(self.db.get_private_message_run(run_id)["status"], "completed")
 
     def test_dispatch_committed_before_transport_side_effect(self):
         plan = self.plan()

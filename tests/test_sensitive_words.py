@@ -229,16 +229,15 @@ class SensitiveWordUiTests(unittest.TestCase):
         self.panel.process()
         self.assertEqual(self.panel._results, [])
 
-    def test_small_window_can_scroll_to_bottom_controls(self) -> None:
+    def test_small_window_keeps_bottom_controls_reachable(self) -> None:
+        # 敏感词处理独立成标签页：900x600 的小窗口也能直接看到底部按钮，不需要滚动
+        self.page.content_tabs.setCurrentIndex(1)
         self.page.resize(900, 600)
         self.page.show()
         self.app.processEvents()
         scroll = self.page.content_scroll
-        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
-        scroll.ensureWidgetVisible(self.panel.process_button)
-        self.app.processEvents()
+        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
         self.assertTrue(self.panel.process_button.isVisibleTo(scroll))
-        self.assertGreater(scroll.verticalScrollBar().value(), 0)
 
 
 if __name__ == "__main__":

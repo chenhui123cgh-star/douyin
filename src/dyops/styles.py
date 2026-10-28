@@ -6,6 +6,12 @@ Palette:
 - Semantic: success #16a34a, warning #d97706, danger #dc2626, info #2563eb.
 """
 
+from pathlib import Path
+
+# 样式表里引用的小图标（勾号等）。QSS 只认真实文件路径或 qrc 资源，
+# 本项目没有 qrc，所以这里把占位符替换成 assets 目录的绝对路径。
+_ASSET_DIR = (Path(__file__).resolve().parent / "assets").as_posix()
+
 APP_STYLESHEET = r"""
 QWidget {
     background: #f1f5f9;
@@ -247,6 +253,32 @@ QFrame#collectionControls {
     font-weight: 700;
 }
 
+/* ============ Task parameter summary grid ============ */
+
+#summaryCell {
+    background: transparent;
+}
+
+#summaryKey {
+    background: transparent;
+    color: #94a3b8;
+    font-size: 12px;
+}
+
+#summaryValue, #summaryAction {
+    background: transparent;
+    color: #0f172a;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* 弹窗里的分区线 */
+#dialogDivider {
+    background: #e2e8f0;
+    border: 0;
+    margin: 6px 0;
+}
+
 #compactSectionTitle {
     background: transparent;
     color: #0f172a;
@@ -470,6 +502,7 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background: #2563eb;
     border-color: #2563eb;
+    image: url("__ASSET_DIR__/check_white.svg");
 }
 
 /* ============ Tabs ============ */
@@ -540,6 +573,15 @@ QTableWidget#denseResultTable QHeaderView::section {
     padding: 7px 6px;
 }
 
+/* 表格里放按钮的容器：跟随行底色，不要露出全局 QWidget 的灰底 */
+QWidget#tableActionCell {
+    background: transparent;
+}
+
+QTableWidget#savedTemplateTable::item {
+    padding: 0 8px;
+}
+
 /* ============ Collection log ============ */
 
 QFrame#collectionLogPanel {
@@ -585,6 +627,7 @@ QFrame#collectionLogPanel {
 #collectionLogPanel QCheckBox::indicator:checked {
     background: #2563eb;
     border-color: #2563eb;
+    image: url("__ASSET_DIR__/check_white.svg");
 }
 
 QPushButton#collectionLogButton {
@@ -847,3 +890,6 @@ QToolTip {
     padding: 6px 9px;
 }
 """
+
+# 把占位符换成真实路径（QSS 不认 :/ 前缀，除非有 qrc 资源）。
+APP_STYLESHEET = APP_STYLESHEET.replace("__ASSET_DIR__", _ASSET_DIR)

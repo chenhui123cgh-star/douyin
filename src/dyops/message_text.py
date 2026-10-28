@@ -29,7 +29,9 @@ def process_template_text(text, settings, combo=False, batch=1, rng=None):
     count = max(1, min(10, int(batch or 1))) if combo else 1
     outputs = [[] for _ in range(count)]
     title = ""
-    for line in text.split("\n"):
+    # 统一换行符：CRLF 模板逐行处理后会留下 \r，发送校验会直接拒掉。
+    normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    for line in normalized.split("\n"):
         if not strip_zero_width(line).strip():
             for output in outputs:
                 output.append("")

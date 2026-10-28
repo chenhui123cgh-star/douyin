@@ -1220,6 +1220,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         # One recent post is picked per target: like and collect act on the same
         # post, so the second action reuses it instead of reloading the page.
         chosen = {}
+        delay_range = target.get("action_delay") or {}
+        try:
+            delay_low = max(0.0, float(delay_range.get("min") or 0))
+            delay_high = max(delay_low, float(delay_range.get("max") or delay_low))
+        except (TypeError, ValueError):
+            delay_low = delay_high = 0.0
         for action, probability in probabilities.items():
             if not probability or self.rng.random() * 100 >= probability:
                 outcome.actions[action] = "未抽中"
@@ -1229,6 +1235,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 continue
             try:
                 pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
+                if delay_high > 0:
+                    # 私信确认之后隔几秒再动手，连续快速点关注/点赞很像机器
+                    pause.wait(self.rng.uniform(delay_low, delay_high), stop)
                 if action == "follow":
                     self._run_follow(page, target, outcome, stop, pause, progress, account)
                     continue

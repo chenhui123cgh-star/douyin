@@ -79,6 +79,7 @@ def main():
                 app.processEvents()
                 window.grab().save(str(output / "private-message-verified.png"))
                 window._select_page(5)
+                window.private_message_content_page.content_tabs.setCurrentIndex(1)
                 panel = window.private_message_content_page.sensitive_panel
                 panel.input.setPlainText("你好，{昵称}\n欢迎交流，UID：{UID}")
                 panel.apply_preset("ultra")
