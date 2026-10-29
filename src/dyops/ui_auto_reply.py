@@ -31,7 +31,7 @@ from .auto_reply_store import (
     parse_keyword_lines,
 )
 from .models import AccountRecord, SessionStatus
-from .ui_common import CollectionLogPanel, FlowLayout, show_floating_toast
+from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
 
 
 RECORD_COLUMNS = ("时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
@@ -270,19 +270,17 @@ class AutoReplyPage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
+        # 账号区：只显示已选账号的标签，未选的收进「选择账号」弹窗（省空间、可扩到几十个账号）
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(76)
+        self.account_area.setFixedHeight(74)
         self.account_area.setObjectName("embeddedPanel")
-        self.account_area.setToolTip(
-            "勾选要监控的账号（账号多时可上下滚动 / 滚轮）。自动回复用无头 Edge 跑；"
-            "遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
-        )
+        self.account_area.setToolTip("这里只显示已选账号；点「选择账号」勾选，标签上的 × 可取消。")
         self.account_host = QWidget()
         self.account_layout = FlowLayout(self.account_host, margin=6, spacing=6)
-        self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
         form.addWidget(self.account_area)
+        self._checked_ids: set = set()
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
@@ -390,6 +388,10 @@ class AutoReplyPage(QWidget):
         self._accounts = list(accounts)
         if self.database is not None:
             self._configs = self.database.list_auto_reply_configs()
+        self._checked_ids = {
+            account.id for account in self._accounts
+            if account.enabled and int((self._configs.get(account.id) or {}).get("checked") or 0)
+        }
         self._rebuild_account_rows()
         self.refresh_template_choices()
 
@@ -416,6 +418,10 @@ class AutoReplyPage(QWidget):
         return str(data or "")
 
     def checked_account_ids(self) -> List[str]:
+        order = {account.id: index for index, account in enumerate(self._accounts)}
+        return sorted((aid for aid in self._checked_ids if aid in order), key=lambda aid: order[aid])
+
+    def _unused_checked_account_ids(self) -> List[str]:
         return [account_id for account_id, box in self._row_boxes.items() if box.isChecked()]
 
     def start_payload(self) -> Dict[str, object]:
@@ -608,62 +614,91 @@ class AutoReplyPage(QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        self._row_boxes = {}
+
         usable = [account for account in self._accounts if account.enabled]
         if not usable:
             self.account_layout.addWidget(_muted("暂无可用账号，请先在「账号管理」登录并启用"))
             return
-        for account in usable:
-            config = self._configs.get(account.id) or {}
-            chip = QFrame()
-            chip.setObjectName("accountChip")
-            chip.setFixedWidth(184)
-            layout = QHBoxLayout(chip)
-            layout.setContentsMargins(6, 2, 4, 2)
-            layout.setSpacing(4)
-            display_name = account.nickname or account.display_name or account.id
-            box = _account_checkbox(display_name, 118)
-            box.setToolTip(display_name)
-            box.setChecked(bool(int(config.get("checked") or 0)))
-            box.stateChanged.connect(self._persist_checked)
-            layout.addWidget(box)
-            if account.session_status != SessionStatus.VALID.value:
-                badge = QLabel("待校验")
-                badge.setObjectName("mutedLabel")
-                layout.addWidget(badge)
-            layout.addStretch(1)
-            more_button = QPushButton("…")
-            more_button.setObjectName("chipButton")
-            more_button.setFixedSize(22, 22)
-            more_button.setToolTip("配置")
-            more_button.clicked.connect(
-                lambda _checked=False, a=account, b=more_button: self._chip_menu(a, b)
-            )
-            layout.addWidget(more_button, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.account_layout.addWidget(chip)
-            self._row_boxes[account.id] = box
+
+        self.picker_button = QPushButton("选择账号 ({}/{})".format(len(self._checked_ids), len(usable)))
+        self.picker_button.setObjectName("chipButton")
+        self.picker_button.setFixedHeight(28)
+        self.picker_button.setMinimumWidth(110)
+        self.picker_button.setToolTip("勾选要监控的账号")
+        self.picker_button.clicked.connect(self._open_account_picker)
+        self.account_layout.addWidget(self.picker_button)
+
+        by_id = {account.id: account for account in usable}
+        for account_id in self.checked_account_ids():
+            account = by_id.get(account_id)
+            if account is None:
+                continue
+            self.account_layout.addWidget(self._account_tag(account))
+
+    def _account_tag(self, account) -> QWidget:
+        name = account.nickname or account.display_name or account.id
+        tag = QFrame()
+        tag.setObjectName("accountChip")
+        layout = QHBoxLayout(tag)
+        layout.setContentsMargins(8, 2, 4, 2)
+        layout.setSpacing(4)
+        label = QLabel(name)
+        label.setToolTip(name)
+        layout.addWidget(label)
+        remove = QPushButton("×")
+        remove.setObjectName("chipButton")
+        remove.setFixedSize(18, 18)
+        remove.setToolTip("取消选择")
+        remove.clicked.connect(lambda _checked=False, a=account: self._toggle_account(a.id, False))
+        layout.addWidget(remove)
+        return tag
+
+    def _toggle_account(self, account_id: str, checked: bool) -> None:
+        if checked:
+            self._checked_ids.add(account_id)
+        else:
+            self._checked_ids.discard(account_id)
+        self._persist_checked()
+        self._rebuild_account_rows()
+
+    def _open_account_picker(self) -> None:
+        usable = [account for account in self._accounts if account.enabled]
+        dialog = AccountPickerDialog(
+            "选择要监控的账号",
+            usable,
+            self._checked_ids,
+            config_summary=lambda account: _summary_text(self._configs.get(account.id) or {}),
+            on_config=self._open_config,
+            parent=self,
+        )
+        dialog.exec()
+        self._checked_ids = set(dialog.checked_ids())
+        self._persist_checked()
+        self._rebuild_account_rows()
 
     def _set_all_checked(self, checked: bool) -> None:
-        for box in self._row_boxes.values():
-            box.setChecked(checked)
+        usable = [account.id for account in self._accounts if account.enabled]
+        self._checked_ids = set(usable) if checked else set()
         self._persist_checked()
+        self._rebuild_account_rows()
 
-    def _persist_checked(self, *_args) -> None:
+    def _persist_checked(self) -> None:
         if self.database is None:
             return
-        for account_id, box in self._row_boxes.items():
-            config = dict(self._configs.get(account_id) or {})
-            config["checked"] = 1 if box.isChecked() else 0
-            self._configs[account_id] = config
+        checked = list(self._checked_ids)
+        unchecked = [
+            account.id for account in self._accounts
+            if account.enabled and account.id not in self._checked_ids
+        ]
         try:
-            self.database.set_auto_reply_checked(
-                [account_id for account_id, box in self._row_boxes.items() if box.isChecked()], True,
-            )
-            self.database.set_auto_reply_checked(
-                [account_id for account_id, box in self._row_boxes.items() if not box.isChecked()], False,
-            )
+            self.database.set_auto_reply_checked(checked, True)
+            self.database.set_auto_reply_checked(unchecked, False)
         except Exception:
             pass
+        for account_id in list(self._checked_ids) + unchecked:
+            config = dict(self._configs.get(account_id) or {})
+            config["checked"] = 1 if account_id in self._checked_ids else 0
+            self._configs[account_id] = config
 
     def _open_config(self, account: AccountRecord) -> None:
         if self.database is None:
@@ -733,13 +768,6 @@ class AutoReplyPage(QWidget):
             removed = self.database.clear_auto_reply_conversations()
             self.append_collection_log("已清空会话用户（{} 个）".format(removed))
             self.refresh_records()
-
-    def _chip_menu(self, account, button) -> None:
-        menu = QMenu(self)
-        config_action = menu.addAction("配置…")
-        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
-        if chosen is config_action:
-            self._open_config(account)
 
     def _clear_records(self) -> None:
         if self.database is None:

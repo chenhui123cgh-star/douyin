@@ -10,7 +10,11 @@ from typing import Dict
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QPushButton, QStyle, QStyleOptionButton, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
+    QLineEdit, QPushButton, QScrollArea, QStyle, QStyleOptionButton, QTextBrowser,
+    QVBoxLayout, QWidget,
+)
 
 from .models import (
     SessionStatus,
@@ -247,6 +251,151 @@ class FlowLayout(QLayout):
             x = next_x
             line_height = max(line_height, hint.height())
         return y + line_height - rect.y() + margins.bottom()
+
+
+class AccountPickerDialog(QDialog):
+    """「选择账号」弹窗：搜索 + 全选/清空 + 勾选列表（行内可配置）。
+
+    勾选即时生效（关掉弹窗后主界面标签条立刻更新），不用点确定。
+    """
+
+    def __init__(
+        self,
+        title: str,
+        accounts,
+        checked_ids,
+        config_summary=None,
+        on_config=None,
+        on_single=None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(560, 460)
+        self._accounts = list(accounts)
+        self._checked = set(checked_ids or set())
+        self._boxes = {}
+        self._on_config = on_config
+        self._on_single = on_single
+        self._summary = config_summary or (lambda _account: "")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("搜索账号名")
+        self.search_input.textChanged.connect(self._apply_filter)
+        head.addWidget(self.search_input, 1)
+        select_all_button = QPushButton("全选")
+        select_all_button.setObjectName("chipButton")
+        select_all_button.setFixedHeight(26)
+        select_all_button.clicked.connect(lambda: self._set_all(True))
+        clear_button = QPushButton("清空")
+        clear_button.setObjectName("chipButton")
+        clear_button.setFixedHeight(26)
+        clear_button.clicked.connect(lambda: self._set_all(False))
+        head.addWidget(select_all_button)
+        head.addWidget(clear_button)
+        root.addLayout(head)
+
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setObjectName("embeddedPanel")
+        host = QWidget()
+        self.rows_layout = QVBoxLayout(host)
+        self.rows_layout.setContentsMargins(8, 8, 8, 8)
+        self.rows_layout.setSpacing(6)
+        area.setWidget(host)
+        root.addWidget(area, 1)
+
+        if not self._accounts:
+            self.rows_layout.addWidget(QLabel("暂无可用账号，请先在「账号管理」登录并启用"))
+        for account in self._accounts:
+            self.rows_layout.addWidget(self._build_row(account))
+        self.rows_layout.addStretch(1)
+
+        footer = QHBoxLayout()
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("mutedLabel")
+        footer.addWidget(self.count_label)
+        footer.addStretch(1)
+        close_button = QPushButton("完成")
+        close_button.setObjectName("primaryButton")
+        close_button.clicked.connect(self.accept)
+        footer.addWidget(close_button)
+        root.addLayout(footer)
+        self._refresh_count()
+
+    # ------------------------------------------------------------------ 行
+    def _build_row(self, account) -> QWidget:
+        name = account.nickname or getattr(account, "display_name", "") or account.id
+        row = QFrame()
+        row.setObjectName("accountChip")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(10, 5, 8, 5)
+        layout.setSpacing(8)
+        box = QCheckBox(name)
+        box.setChecked(account.id in self._checked)
+        box.stateChanged.connect(lambda _state, a=account, b=box: self._toggle(a, b))
+        layout.addWidget(box)
+        summary = self._summary(account)
+        if summary:
+            label = QLabel(summary)
+            label.setObjectName("mutedLabel")
+            layout.addWidget(label)
+        layout.addStretch(1)
+        if self._on_single is not None:
+            single = QPushButton("仅此号")
+            single.setObjectName("chipButton")
+            single.setFixedSize(56, 24)
+            single.setToolTip("只对这个账号启动")
+            single.clicked.connect(lambda _checked=False, a=account: self._on_single(a))
+            layout.addWidget(single)
+        if self._on_config is not None:
+            config = QPushButton("配置")
+            config.setObjectName("chipButton")
+            config.setFixedSize(46, 24)
+            config.clicked.connect(lambda _checked=False, a=account: self._on_config(a))
+            layout.addWidget(config)
+        self._boxes[account.id] = box
+        row.setProperty("accountName", name)
+        return row
+
+    def _toggle(self, account, box) -> None:
+        if box.isChecked():
+            self._checked.add(account.id)
+        else:
+            self._checked.discard(account.id)
+        self._refresh_count()
+
+    def _set_all(self, checked: bool) -> None:
+        for account_id, box in self._boxes.items():
+            box.blockSignals(True)
+            box.setChecked(checked)
+            box.blockSignals(False)
+            if checked:
+                self._checked.add(account_id)
+            else:
+                self._checked.discard(account_id)
+        self._refresh_count()
+
+    def _refresh_count(self) -> None:
+        self.count_label.setText("已选 {} / {} 个账号".format(len(self._checked), len(self._accounts)))
+
+    def _apply_filter(self, text: str) -> None:
+        keyword = (text or "").strip().lower()
+        for index in range(self.rows_layout.count()):
+            widget = self.rows_layout.itemAt(index).widget()
+            if widget is None or not widget.property("accountName"):
+                continue
+            name = str(widget.property("accountName")).lower()
+            widget.setVisible(not keyword or keyword in name)
+
+    def checked_ids(self):
+        return [account.id for account in self._accounts if account.id in self._checked]
 
 
 class PlaceholderPage(QWidget):

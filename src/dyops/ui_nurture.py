@@ -31,7 +31,7 @@ from .nurture_store import (
     normalize_nurture_config,
     parse_nurture_keywords,
 )
-from .ui_common import CollectionLogPanel, FlowLayout, show_floating_toast
+from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
 
 
 EVENT_COLUMNS = ("时间", "账号", "类型", "内容", "详情")
@@ -327,20 +327,17 @@ class NurturePage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
+        # 账号区：默认按钮 + 已选账号标签；未选的收进「选择账号」弹窗
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(76)
+        self.account_area.setFixedHeight(74)
         self.account_area.setObjectName("embeddedPanel")
-        self.account_area.setToolTip(
-            "勾选要养号的账号（账号多时可上下滚动 / 滚轮）。养号与「自动回复」共用登录态，"
-            "请勿对同一账号同时开启；遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
-        )
+        self.account_area.setToolTip("这里只显示已选账号；点「选择账号」勾选，标签上的 × 可取消。")
         self.account_host = QWidget()
         self.account_layout = FlowLayout(self.account_host, margin=6, spacing=6)
-        self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
         form.addWidget(self.account_area)
-
+        self._checked_ids: set = set()
 
         action_row = QHBoxLayout()
         action_row.addStretch(1)
@@ -409,10 +406,15 @@ class NurturePage(QWidget):
         self._accounts = list(accounts)
         if self.database is not None:
             self._configs = self.database.list_nurture_configs()
+        self._checked_ids = {
+            account.id for account in self._accounts
+            if account.enabled and int((self._configs.get(account.id) or {}).get("checked") or 0)
+        }
         self._rebuild_account_rows()
 
     def checked_account_ids(self) -> List[str]:
-        return [account_id for account_id, box in self._row_boxes.items() if box.isChecked()]
+        order = {account.id: index for index, account in enumerate(self._accounts)}
+        return sorted((aid for aid in self._checked_ids if aid in order), key=lambda aid: order[aid])
 
     def start_payload(self) -> Dict[str, object]:
         return {"account_ids": self.checked_account_ids()}
@@ -520,21 +522,6 @@ class NurturePage(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.event_table.setItem(index, column, item)
 
-    def _chip_menu(self, account, button) -> None:
-        menu = QMenu(self)
-        config_action = menu.addAction("配置…")
-        single_action = menu.addAction("仅此号养号")
-        run_action = menu.addAction("加入本次勾选")
-        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
-        if chosen is config_action:
-            self._open_config(account)
-        elif chosen is single_action:
-            self._start_single(account)
-        elif chosen is run_action:
-            box = self._row_boxes.get(account.id)
-            if box is not None:
-                box.setChecked(True)
-
     def _run_table_menu(self, position) -> None:
         if self.database is None:
             return
@@ -609,59 +596,91 @@ class NurturePage(QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        self._row_boxes = {}
+
         usable = [account for account in self._accounts if account.enabled]
         if not usable:
             self.account_layout.addWidget(_muted("暂无可用账号，请先在「账号管理」登录并启用"))
             return
-        for account in usable:
-            config = self._configs.get(account.id) or {}
-            chip = QFrame()
-            chip.setObjectName("accountChip")
-            chip.setFixedWidth(184)
-            layout = QHBoxLayout(chip)
-            layout.setContentsMargins(6, 2, 4, 2)
-            layout.setSpacing(4)
-            display_name = account.nickname or account.display_name or account.id
-            box = _account_checkbox(display_name, 120)
-            box.setToolTip(display_name)
-            box.setChecked(bool(int(config.get("checked") or 0)))
-            box.stateChanged.connect(self._persist_checked)
-            layout.addWidget(box)
-            if account.session_status != SessionStatus.VALID.value:
-                badge = QLabel("待校验")
-                badge.setObjectName("mutedLabel")
-                layout.addWidget(badge)
-            layout.addStretch(1)
-            more_button = QPushButton("…")
-            more_button.setObjectName("chipButton")
-            more_button.setFixedSize(22, 22)
-            more_button.setToolTip("配置 / 仅此号")
-            more_button.clicked.connect(
-                lambda _checked=False, a=account, b=more_button: self._chip_menu(a, b)
-            )
-            layout.addWidget(more_button, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.account_layout.addWidget(chip)
-            self._row_boxes[account.id] = box
+
+        self.picker_button = QPushButton("选择账号 ({}/{})".format(len(self._checked_ids), len(usable)))
+        self.picker_button.setObjectName("chipButton")
+        self.picker_button.setFixedHeight(28)
+        self.picker_button.setMinimumWidth(110)
+        self.picker_button.setToolTip("勾选要养号的账号")
+        self.picker_button.clicked.connect(self._open_account_picker)
+        self.account_layout.addWidget(self.picker_button)
+
+        by_id = {account.id: account for account in usable}
+        for account_id in self.checked_account_ids():
+            account = by_id.get(account_id)
+            if account is None:
+                continue
+            self.account_layout.addWidget(self._account_tag(account))
+
+    def _account_tag(self, account) -> QWidget:
+        name = account.nickname or account.display_name or account.id
+        tag = QFrame()
+        tag.setObjectName("accountChip")
+        layout = QHBoxLayout(tag)
+        layout.setContentsMargins(8, 2, 4, 2)
+        layout.setSpacing(4)
+        label = QLabel(name)
+        label.setToolTip(name)
+        layout.addWidget(label)
+        remove = QPushButton("×")
+        remove.setObjectName("chipButton")
+        remove.setFixedSize(18, 18)
+        remove.setToolTip("取消选择")
+        remove.clicked.connect(lambda _checked=False, a=account: self._toggle_account(a.id, False))
+        layout.addWidget(remove)
+        return tag
+
+    def _toggle_account(self, account_id: str, checked: bool) -> None:
+        if checked:
+            self._checked_ids.add(account_id)
+        else:
+            self._checked_ids.discard(account_id)
+        self._persist_checked()
+        self._rebuild_account_rows()
+
+    def _open_account_picker(self) -> None:
+        usable = [account for account in self._accounts if account.enabled]
+        dialog = AccountPickerDialog(
+            "选择要养号的账号",
+            usable,
+            self._checked_ids,
+            config_summary=lambda account: _summary_text(self._configs.get(account.id) or {}),
+            on_config=self._open_config,
+            on_single=self._start_single,
+            parent=self,
+        )
+        dialog.exec()
+        self._checked_ids = set(dialog.checked_ids())
+        self._persist_checked()
+        self._rebuild_account_rows()
 
     def _set_all_checked(self, checked: bool) -> None:
-        for box in self._row_boxes.values():
-            box.setChecked(checked)
+        usable = [account.id for account in self._accounts if account.enabled]
+        self._checked_ids = set(usable) if checked else set()
         self._persist_checked()
+        self._rebuild_account_rows()
 
-    def _persist_checked(self, *_args) -> None:
+    def _persist_checked(self) -> None:
         if self.database is None:
             return
-        checked = self.checked_account_ids()
-        unchecked = [account_id for account_id in self._row_boxes if account_id not in checked]
+        checked = list(self._checked_ids)
+        unchecked = [
+            account.id for account in self._accounts
+            if account.enabled and account.id not in self._checked_ids
+        ]
         try:
             self.database.set_nurture_checked(checked, True)
             self.database.set_nurture_checked(unchecked, False)
         except Exception:
             pass
-        for account_id, box in self._row_boxes.items():
+        for account_id in list(self._checked_ids) + unchecked:
             config = dict(self._configs.get(account_id) or {})
-            config["checked"] = 1 if box.isChecked() else 0
+            config["checked"] = 1 if account_id in self._checked_ids else 0
             self._configs[account_id] = config
 
     def _open_config(self, account: AccountRecord) -> None:
@@ -677,10 +696,9 @@ class NurturePage(QWidget):
         show_floating_toast(self, "已保存「{}」的养号配置".format(account.nickname or account.id))
 
     def _start_single(self, account: AccountRecord) -> None:
-        for account_id, box in self._row_boxes.items():
-            box.blockSignals(True)
-            box.setChecked(account_id == account.id)
-            box.blockSignals(False)
+        self._checked_ids = {account.id}
+        self._persist_checked()
+        self._rebuild_account_rows()
         self.start_requested.emit({"account_ids": [account.id]})
 
 
