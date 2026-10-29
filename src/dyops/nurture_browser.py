@@ -302,7 +302,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             # 接管可见窗口：验证与本会话指纹绑定，换上下文会被再次拦截
             self._adopt_session(account_id, adopted)
             self.saved_states[account_id] = {k: v for k, v in state.items() if k != "__adopted__"}
-            return not self._is_blocked(adopted["page"])
+            blocked = self._is_blocked(adopted["page"])
+            if not blocked and account_id:
+                # 验证过了：试着把会话搬回无头（能搬就关掉可见窗口，搬不动就继续用它）
+                self._try_return_headless(account_id, adopted, stop, pause, report)
+            return not blocked
         return False
 
     def _adopt_session(self, account_id: str, adopted: Dict[str, object]) -> None:
@@ -381,6 +385,44 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             return True
         if getattr(page, "url", "").find("verify") >= 0 and "captcha" in (page.url or ""):
             return True
+        return False
+
+    def _try_return_headless(self, account_id: str, adopted: Dict[str, object], stop, pause, progress) -> bool:
+        """验证通过后尝试切回无头：能正常加载内容就关掉可见窗口。
+
+        抖音通常把「已通过验证」绑在浏览器指纹上，所以搬回无头有可能立刻又被拦；
+        那就保持可见窗口继续跑（行为与之前一致），只是日志里说明白。
+        """
+        context = adopted.get("context")
+        if context is None:
+            return False
+        try:
+            state = context.storage_state()
+        except Exception:
+            return False
+        try:
+            page = self._rebuild_context(account_id, state)
+            page.goto(RECOMMEND_URL, wait_until="commit", timeout=20000)
+            if self._wait_playable(account_id, page, stop, pause, timeout=12.0):
+                try:
+                    context.close()
+                except Exception:
+                    pass
+                try:
+                    adopted.get("browser").close()
+                except Exception:
+                    pass
+                self._adopted.pop(account_id, None)
+                progress("验证完成，已切回无头浏览器继续（可见窗口已关闭）")
+                return True
+        except Exception:
+            pass
+        # 切不回去：把可见窗口重新接管回来，继续用它跑
+        try:
+            self._adopt_session(account_id, adopted)
+        except Exception:
+            pass
+        progress("验证完成，继续使用可见窗口（抖音把通过状态绑在这个窗口上，切无头会被再次拦截）")
         return False
 
     def _rebuild_context(self, account_id: str, state: Dict[str, object]) -> Page:
