@@ -2301,6 +2301,24 @@ class EdgeBrowserService:
                     browser.close()
 
     @staticmethod
+    def headless_safe_user_agent(browser) -> str:
+        """用浏览器真实版本号拼 UA，去掉 Chromium 无头自带的 "Headless" 字样。
+
+        实测：`headless=True` 时 navigator.userAgent 是
+        `...HeadlessChrome/156.0.0.0...`，这是被判自动化最直接的证据；
+        而写死一个版本号又会和 JS 里的浏览器版本自相矛盾。所以按真实版本派生。
+        """
+        version = "130.0.0.0"
+        try:
+            version = str(getattr(browser, "version", "") or version)
+        except Exception:
+            pass
+        return (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/{v} Safari/537.36 Edg/{v}".format(v=version)
+        )
+
+    @staticmethod
     def _new_context(
         browser: Browser,
         storage_state: Optional[Dict[str, Any]],
@@ -2315,8 +2333,9 @@ class EdgeBrowserService:
             "device_scale_factor": 1,
             "has_touch": False,
             "is_mobile": False,
-            # 不写死 UA：写死的版本一旦和本机浏览器实际版本不一致，UA 与 JS 版本/Client Hints
-            # 会自相矛盾，反而更容易被识别（参考迪迦：user_agent 留空，用浏览器真实 UA）。
+            # 关键：无头模式下 Chromium 的默认 UA 里带 "HeadlessChrome"，这是最致命的暴露点。
+            # 这里用「浏览器真实版本号」拼 UA（去掉 Headless 字样），既不自相矛盾也不暴露无头。
+            "user_agent": EdgeBrowserService.headless_safe_user_agent(browser),
             "extra_http_headers": {"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
         }
         if storage_state:

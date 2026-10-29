@@ -15,8 +15,10 @@
 1. **用完整 Chrome 二进制，不用 headless_shell**：
    取 `playwright.chromium.executable_path`（Playwright 自带的 Chrome for Testing 全量包），
    **去掉 `channel="msedge"`**（版本随用户升级而变，不可控）。
-2. **绝对不要覆盖 `user_agent`**（迪迦留空、挖客云传真实版本号对齐）。
-   我们现在 `_new_context` 里写死的 UA 已经删除，不要再加回来。
+2. **UA 必须由真实浏览器版本派生**（`EdgeBrowserService.headless_safe_user_agent()` 已实现）：
+   - 不设 UA → 无头下会暴露 `HeadlessChrome/156`（实测，最致命）；
+   - 写死版本号 → 与真实浏览器版本自相矛盾；
+   - 正确做法：`browser.version` 拼 UA，`Chrome/{v}` 与 `Edg/{v}` 都用真实版本。
 3. **每账号一个持久 `user_data_dir`**：`%LOCALAPPDATA%\抖鲸私信助手\profiles\<account_id>\user-data`，
    同一账号永远复用；首次创建时把数据库中 `storage_state["cookies"]` 灌一次，之后不再灌。
 4. **指纹注入做减法**：只保留 `navigator.webdriver`、`plugins/mimeTypes`、`WebGL vendor/renderer`、
