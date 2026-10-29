@@ -51,11 +51,11 @@ def handoff_verification(
     browser = None
     keep_open = False
     try:
-        browser = playwright.chromium.launch(
-            executable_path=str(edge),
-            headless=False,
-            args=getattr(browser_service, "launch_args", lambda: [])(),
-        )
+        options = {"executable_path": str(edge), "headless": False,
+                   "args": getattr(browser_service, "launch_args", lambda: [])()}
+        if hasattr(browser_service, "launch_options"):
+            options = dict(browser_service.launch_options(edge, False))
+        browser = playwright.chromium.launch(**options)
         options: Dict[str, object] = {"viewport": {"width": 1280, "height": 800}, "locale": "zh-CN"}
         if storage_state:
             options["storage_state"] = storage_state

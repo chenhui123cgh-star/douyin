@@ -1245,10 +1245,7 @@ class EdgeBrowserService:
         edge_path = self.require_edge()
         progress("正在启动 Microsoft Edge...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=str(edge_path),
-                headless=False,
-            )
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, False))
             try:
                 context = self._new_context(browser, existing_state)
                 profile_collector = ProfileCollector()
@@ -1281,10 +1278,7 @@ class EdgeBrowserService:
         edge_path = self.require_edge()
         progress("正在使用无头 Edge 校验会话...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=str(edge_path),
-                headless=True,
-            )
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
                 context = self._new_context(browser, storage_state)
                 stored_identity = profile_from_storage_state(storage_state or {})
@@ -1359,10 +1353,7 @@ class EdgeBrowserService:
         headless = True
         progress("正在启动无头 Edge...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=str(edge_path),
-                headless=headless,
-            )
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
                 context = self._new_context(
                     browser,
@@ -1717,7 +1708,7 @@ class EdgeBrowserService:
         limit = max(1, _safe_int(max_count))
         progress("正在启动无头 Edge 并打开视频评论页...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=str(edge_path), headless=True)
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
                 context = self._new_context(browser, storage_state)
                 context.route(
@@ -2136,10 +2127,7 @@ class EdgeBrowserService:
         processed = matched = updated = 0
         failures = 0
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=str(edge_path),
-                headless=True,
-            )
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
                 context = self._new_context(browser, storage_state)
 
@@ -2256,10 +2244,7 @@ class EdgeBrowserService:
         edge_path = self.require_edge()
         progress("正在打开可见 Edge...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path=str(edge_path),
-                headless=False,
-            )
+            browser = playwright.chromium.launch(**self.launch_options(edge_path, False))
             try:
                 context = self._new_context(browser, storage_state)
                 collector = SearchResponseCollector()

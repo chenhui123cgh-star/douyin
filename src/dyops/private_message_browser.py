@@ -239,7 +239,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         edge = self.service.require_edge()
         self._playwright = sync_playwright().start()
         try:
-            self._browser = self._playwright.chromium.launch(executable_path=str(edge), headless=self.headless)
+            self._browser = self._playwright.chromium.launch(
+                **self.service.launch_options(edge, self.headless)
+            )
         except Exception:
             self._playwright.stop()
             raise
