@@ -41,7 +41,6 @@ NURTURE_DEFAULTS: Dict[str, object] = {
     "like_chance": 30,           # 点赞概率
     "collect_chance": 15,        # 收藏概率
     "profile_chance": 20,        # 进主页概率
-    "follow_chance": 0,          # 关注作者概率（默认关，参考实现没有这个动作）
     "profile_scroll_min": 1,
     "profile_scroll_max": 4,
     "profile_stay_min": 2,       # 主页停留（秒）
@@ -62,7 +61,6 @@ NURTURE_INT_RANGES: Dict[str, tuple] = {
     "like_chance": (0, 100),
     "collect_chance": (0, 100),
     "profile_chance": (0, 100),
-    "follow_chance": (0, 100),
     "profile_scroll_min": (0, 20),
     "profile_scroll_max": (0, 20),
     "profile_stay_min": (1, 60),
@@ -160,7 +158,6 @@ class NurtureStoreMixin:
                 like_chance INTEGER NOT NULL DEFAULT 30,
                 collect_chance INTEGER NOT NULL DEFAULT 15,
                 profile_chance INTEGER NOT NULL DEFAULT 20,
-                follow_chance INTEGER NOT NULL DEFAULT 0,
                 profile_scroll_min INTEGER NOT NULL DEFAULT 1,
                 profile_scroll_max INTEGER NOT NULL DEFAULT 4,
                 profile_stay_min INTEGER NOT NULL DEFAULT 2,
@@ -212,7 +209,6 @@ class NurtureStoreMixin:
             for row in connection.execute("PRAGMA table_info(nurture_configs)").fetchall()
         }
         additions = {
-            "follow_chance": "ALTER TABLE nurture_configs ADD COLUMN follow_chance INTEGER NOT NULL DEFAULT 0",
             "checked": "ALTER TABLE nurture_configs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0",
         }
         for column, statement in additions.items():

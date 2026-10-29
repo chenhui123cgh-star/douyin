@@ -264,8 +264,6 @@ class NurtureRunner:
             planned.append("collect")
         if self.rng.random() * 100 < int(config.get("profile_chance") or 0):
             planned.append("profile")
-        if self.rng.random() * 100 < int(config.get("follow_chance") or 0):
-            planned.append("follow")
         if not planned:
             return
         self.rng.shuffle(planned)
@@ -300,14 +298,6 @@ class NurtureRunner:
                 else:
                     self._log(account_id, account_name, "skip", "收藏未生效（按钮状态没变化）")
                     progress("[{}] 收藏未生效：按钮状态没变化，已跳过".format(account_name))
-            elif action == "follow":
-                if hasattr(self.transport, "follow") and self.transport.follow(account_id):
-                    counters["follows"] = counters.get("follows", 0) + 1
-                    self._log(account_id, account_name, "follow", "关注作者")
-                    progress("[{}] 关注作者".format(account_name))
-                else:
-                    self._log(account_id, account_name, "skip", "关注未生效（按钮没变成已关注）")
-                    progress("[{}] 关注未生效，已跳过".format(account_name))
             elif action == "profile":
                 profile_scrolls = self.rng.randint(
                     int(config.get("profile_scroll_min") or 1),

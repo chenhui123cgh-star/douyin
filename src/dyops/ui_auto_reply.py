@@ -228,39 +228,35 @@ class AutoReplyPage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
-        account_row = QHBoxLayout()
-        account_row.setSpacing(10)
+        account_head = QHBoxLayout()
+        account_head.setSpacing(6)
         account_label = QLabel("监控账号")
         account_label.setObjectName("fieldLabel")
-        account_label.setMinimumWidth(64)
-        account_row.addWidget(account_label, 0, Qt.AlignmentFlag.AlignTop)
+        account_head.addWidget(account_label)
+        account_head.addStretch(1)
+        self.select_all_button = QPushButton("全选")
+        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
+        self.clear_button = QPushButton("清空")
+        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        for button in (self.select_all_button, self.clear_button, self.refresh_button):
+            button.setObjectName("chipButton")
+            button.setFixedHeight(24)
+            button.setMinimumWidth(48)
+            account_head.addWidget(button)
+        form.addLayout(account_head)
+
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(118)
+        self.account_area.setFixedHeight(112)
         self.account_area.setObjectName("embeddedPanel")
         self.account_host = QWidget()
-        # 流式布局：一行放多个账号，不再一个账号占一整行
+        # 流式布局：整行宽度，一行放 4 个账号卡片
         self.account_layout = FlowLayout(self.account_host, margin=8, spacing=8)
         self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
-        account_row.addWidget(self.account_area, 1)
-        side = QVBoxLayout()
-        side.setSpacing(6)
-        self.select_all_button = QPushButton("全选")
-        self.select_all_button.setObjectName("secondaryButton")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        self.clear_button = QPushButton("清空")
-        self.clear_button.setObjectName("secondaryButton")
-        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.setObjectName("secondaryButton")
-        self.refresh_button.clicked.connect(self.refresh_requested)
-        for button in (self.select_all_button, self.clear_button, self.refresh_button):
-            button.setFixedWidth(72)
-            side.addWidget(button)
-        side.addStretch(1)
-        account_row.addLayout(side)
-        form.addLayout(account_row)
+        form.addWidget(self.account_area)
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
@@ -275,7 +271,18 @@ class AutoReplyPage(QWidget):
         self.template_hint = QLabel("话术取自「私信内容」的模板，一行一条，逐条随机发送。")
         self.template_hint.setObjectName("mutedLabel")
         template_row.addWidget(self.template_hint, 1)
+        self.today_label = QLabel("今日已回复 0 条")
+        self.today_label.setObjectName("resultCountLabel")
+        template_row.addWidget(self.today_label)
         form.addLayout(template_row)
+
+        hint = QLabel(
+            "说明：自动回复用无头 Edge 跑，不会弹窗打扰；遇到验证码先尝试本地滑块（系统设置可关），"
+            "失败会弹一个可见窗口让你过一次，过完自动继续。"
+        )
+        hint.setObjectName("mutedLabel")
+        hint.setWordWrap(True)
+        form.addWidget(hint)
 
         action_row = QHBoxLayout()
         action_row.addStretch(1)
@@ -485,6 +492,10 @@ class AutoReplyPage(QWidget):
                 item.setToolTip(value)
                 self.record_table.setItem(index, column, item)
         self.record_count_label.setText("共 {} 条".format(len(rows)))
+        try:
+            self.today_label.setText("今日已回复 {} 条".format(self.database.auto_reply_today_count()))
+        except Exception:
+            pass
 
     def refresh_conversations(self) -> None:
         if self.database is None:
@@ -580,11 +591,13 @@ class AutoReplyPage(QWidget):
             config = self._configs.get(account.id) or {}
             chip = QFrame()
             chip.setObjectName("accountChip")
-            chip.setFixedWidth(324)
+            chip.setFixedWidth(246)
             layout = QHBoxLayout(chip)
-            layout.setContentsMargins(10, 6, 8, 6)
-            layout.setSpacing(6)
-            box = QCheckBox(account.nickname or account.display_name or account.id)
+            layout.setContentsMargins(8, 4, 6, 4)
+            layout.setSpacing(4)
+            display_name = account.nickname or account.display_name or account.id
+            box = QCheckBox(display_name)
+            box.setToolTip(display_name)   # 卡片窄，长名字会省略，悬停看全名
             box.setChecked(bool(int(config.get("checked") or 0)))
             box.stateChanged.connect(self._persist_checked)
             layout.addWidget(box)
@@ -594,9 +607,9 @@ class AutoReplyPage(QWidget):
                 layout.addWidget(badge)
             layout.addStretch(1)
             config_button = QPushButton("配置")
-            config_button.setObjectName("secondaryButton")
-            config_button.setFixedWidth(52)
-            config_button.setFixedHeight(26)
+            config_button.setObjectName("chipButton")
+            config_button.setFixedHeight(24)
+            config_button.setMinimumWidth(46)
             config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
             layout.addWidget(config_button)
             self.account_layout.addWidget(chip)

@@ -185,6 +185,24 @@ QPushButton#navButton:checked {
 
 /* ============ Page header ============ */
 
+QPushButton#chipButton {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    color: #1d4ed8;
+    font-size: 12px;
+    padding: 0px 6px;
+}
+
+QPushButton#chipButton:hover {
+    border-color: #3b82f6;
+    background: #eff6ff;
+}
+
+QPushButton#chipButton:pressed {
+    background: #dbeafe;
+}
+
 #accountChip {
     background: #f8fafc;
     border: 1px solid #e2e8f0;

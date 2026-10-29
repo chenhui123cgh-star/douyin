@@ -137,12 +137,6 @@ class NurtureConfigDialog(QDialog):
         chance_grid2.addWidget(profile_row)
         root.addLayout(chance_grid2)
 
-        follow_grid = QHBoxLayout()
-        follow_grid.setSpacing(10)
-        self.follow_chance, follow_row = _chance_row("关注作者", int(config.get("follow_chance") or 0))
-        follow_grid.addWidget(follow_row)
-        follow_grid.addStretch(1)
-        root.addLayout(follow_grid)
 
         scroll_row = QHBoxLayout()
         scroll_row.setSpacing(8)
@@ -206,7 +200,6 @@ class NurtureConfigDialog(QDialog):
         self.like_chance.setValue(int(config["like_chance"]))
         self.collect_chance.setValue(int(config["collect_chance"]))
         self.profile_chance.setValue(int(config["profile_chance"]))
-        self.follow_chance.setValue(int(config.get("follow_chance") or 0))
         self.comment_scroll_min.setValue(int(config["comment_scroll_min"]))
         self.comment_scroll_max.setValue(int(config["comment_scroll_max"]))
         self.profile_scroll_min.setValue(int(config["profile_scroll_min"]))
@@ -230,7 +223,6 @@ class NurtureConfigDialog(QDialog):
                 "like_chance": self.like_chance.value(),
                 "collect_chance": self.collect_chance.value(),
                 "profile_chance": self.profile_chance.value(),
-                "follow_chance": self.follow_chance.value(),
                 "comment_scroll_min": self.comment_scroll_min.value(),
                 "comment_scroll_max": self.comment_scroll_max.value(),
                 "profile_scroll_min": self.profile_scroll_min.value(),
@@ -280,6 +272,9 @@ class NurturePage(QWidget):
         self.counter_label = QLabel(self._counter_text)
         self.counter_label.setObjectName("mutedLabel")
         heading.addWidget(self.counter_label)
+        self.today_label = QLabel("今日：0 个账号 / 0 条视频")
+        self.today_label.setObjectName("mutedLabel")
+        heading.addWidget(self.today_label)
         heading.addStretch(1)
         self.start_button = QPushButton("开始养号")
         self.start_button.setObjectName("primaryButton")
@@ -292,42 +287,43 @@ class NurturePage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
-        account_row = QHBoxLayout()
-        account_row.setSpacing(10)
+        account_head = QHBoxLayout()
+        account_head.setSpacing(6)
         account_label = QLabel("养号账号")
         account_label.setObjectName("fieldLabel")
-        account_label.setMinimumWidth(64)
-        account_row.addWidget(account_label, 0, Qt.AlignmentFlag.AlignTop)
+        account_head.addWidget(account_label)
+        account_head.addStretch(1)
+        self.select_all_button = QPushButton("全选")
+        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
+        self.clear_button = QPushButton("清空")
+        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        for button in (self.select_all_button, self.clear_button, self.refresh_button):
+            button.setObjectName("chipButton")
+            button.setFixedHeight(24)
+            button.setMinimumWidth(48)
+            account_head.addWidget(button)
+        form.addLayout(account_head)
+
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(126)
+        self.account_area.setFixedHeight(112)
         self.account_area.setObjectName("embeddedPanel")
         self.account_host = QWidget()
-        # 流式布局：一行放多个账号卡片
+        # 流式布局：整行宽度，一行放 4 个账号卡片
         self.account_layout = FlowLayout(self.account_host, margin=8, spacing=8)
         self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
-        account_row.addWidget(self.account_area, 1)
-        side = QVBoxLayout()
-        side.setSpacing(6)
-        self.select_all_button = QPushButton("全选")
-        self.select_all_button.setObjectName("secondaryButton")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        self.clear_button = QPushButton("清空")
-        self.clear_button.setObjectName("secondaryButton")
-        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.setObjectName("secondaryButton")
-        self.refresh_button.clicked.connect(self.refresh_requested)
-        for button in (self.select_all_button, self.clear_button, self.refresh_button):
-            button.setFixedWidth(72)
-            side.addWidget(button)
-        side.addStretch(1)
-        account_row.addLayout(side)
-        form.addLayout(account_row)
+        form.addWidget(self.account_area)
 
-        note = QLabel("提示：养号与「自动回复」共用同一账号的登录态，请勿对同一账号同时开启两者。")
+        note = QLabel(
+            "提示：养号与「自动回复」共用同一账号的登录态，请勿对同一账号同时开启两者。"
+            "养号用可见 Edge 窗口（抖音的推荐/搜索页在无头环境下不加载内容）；"
+            "遇到验证码先自动滑块，失败会提示你在窗口里手动过一次。"
+        )
         note.setObjectName("mutedLabel")
+        note.setWordWrap(True)
         form.addWidget(note)
 
         action_row = QHBoxLayout()
@@ -468,6 +464,16 @@ class NurturePage(QWidget):
                 item.setToolTip(value)
                 self.run_table.setItem(index, column, item)
 
+        try:
+            totals = self.database.nurture_today_totals()
+            self.today_label.setText(
+                "今日：{} 个账号 / {} 条视频 / {} 次点赞".format(
+                    totals.get("accounts", 0), totals.get("videos", 0), totals.get("likes", 0),
+                )
+            )
+        except Exception:
+            pass
+
         events = self.database.list_nurture_events(limit=500)
         self.event_table.setRowCount(len(events))
         for index, row in enumerate(events):
@@ -528,11 +534,13 @@ class NurturePage(QWidget):
             config = self._configs.get(account.id) or {}
             chip = QFrame()
             chip.setObjectName("accountChip")
-            chip.setFixedWidth(340)
+            chip.setFixedWidth(246)
             layout = QHBoxLayout(chip)
-            layout.setContentsMargins(10, 6, 8, 6)
-            layout.setSpacing(6)
-            box = QCheckBox(account.nickname or account.display_name or account.id)
+            layout.setContentsMargins(8, 4, 6, 4)
+            layout.setSpacing(4)
+            display_name = account.nickname or account.display_name or account.id
+            box = QCheckBox(display_name)
+            box.setToolTip(display_name)   # 卡片窄，长名字会省略，悬停看全名
             box.setChecked(bool(int(config.get("checked") or 0)))
             box.stateChanged.connect(self._persist_checked)
             layout.addWidget(box)
@@ -542,14 +550,14 @@ class NurturePage(QWidget):
                 layout.addWidget(badge)
             layout.addStretch(1)
             config_button = QPushButton("配置")
-            config_button.setObjectName("secondaryButton")
-            config_button.setFixedWidth(48)
-            config_button.setFixedHeight(26)
+            config_button.setObjectName("chipButton")
+            config_button.setFixedHeight(24)
+            config_button.setMinimumWidth(46)
             config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
             run_button = QPushButton("仅此号")
-            run_button.setObjectName("secondaryButton")
-            run_button.setFixedWidth(56)
-            run_button.setFixedHeight(26)
+            run_button.setObjectName("chipButton")
+            run_button.setFixedHeight(24)
+            run_button.setMinimumWidth(58)
             run_button.setToolTip("只启动这一个账号的养号")
             run_button.clicked.connect(lambda _checked=False, a=account: self._start_single(a))
             layout.addWidget(config_button)
