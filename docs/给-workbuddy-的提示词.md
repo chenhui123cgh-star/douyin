@@ -39,7 +39,7 @@ def launch_options(self, edge_path, headless: bool):
 
 `launch_args()` 保留现有 4 项 + `--mute-audio`。
 
-### 2) 新增 `src/dyops/profile_manager.py`
+### 2) 新建文件 `src/dyops/profile_manager.py`（当前不存在，需要你创建）
 
 ```python
 class ProfileManager:
