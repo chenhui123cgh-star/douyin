@@ -143,22 +143,23 @@ class AutoReplyConfigDialog(QDialog):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(8)
-        self.send_card_box = QCheckBox("追加「标题 + 链接」两条文字（先发话术，再间隔发送）")
+        self.send_card_box = QCheckBox("回复后追加一条「引导文案」（比如留微信/电话）")
         self.send_card_box.setChecked(bool(int(config["send_card"] or 0)))
         self.send_card_box.setToolTip(
-            "注意：这是把「标题」和「链接」当两条普通文字依次发出去，不是抖音原生图文卡片；"
-            "链接在对方私信里是否能点，取决于抖音对 http 链接的折叠规则。"
+            "先发话术，等「追加延迟」后再发一条普通文字，用来引导对方加微信/留电话。\n"
+            "说明：抖音私信里的纯文本链接不可点，原生分享卡片只对企业号开放且受风控限制，\n"
+            "所以这里走「文字引导」路线，转化靠话术。"
         )
         card_layout.addWidget(self.send_card_box)
         self.card_title_input = QLineEdit(str(config["card_title"] or ""))
-        self.card_title_input.setPlaceholderText("标题，例如：资料在这里")
+        self.card_title_input.setPlaceholderText("引导文案，例如：V：abc123，备注来意哈")
         card_layout.addWidget(self.card_title_input)
         self.card_url_input = QLineEdit(str(config["card_url"] or ""))
-        self.card_url_input.setPlaceholderText("链接，例如：https://example.com/page")
+        self.card_url_input.setPlaceholderText("可留空的补充（比如门店地址 / 官网）")
         card_layout.addWidget(self.card_url_input)
         delay_row = QHBoxLayout()
         delay_row.setSpacing(8)
-        delay_label = QLabel("卡片延迟")
+        delay_label = QLabel("追加延迟")
         delay_label.setObjectName("fieldLabel")
         self.card_delay_spin = QDoubleSpinBox()
         self.card_delay_spin.setRange(0.2, 10.0)

@@ -337,18 +337,19 @@ class AutoReplyRunner:
         card_text = ""
         card_error = ""
         if int(config.get("send_card") or 0) and (config.get("card_title") or config.get("card_url")):
-            card_text = "{} {}".format(
-                str(config.get("card_title") or "").strip(),
-                str(config.get("card_url") or "").strip(),
-            ).strip()
+            # 引导文案：正文 + 可选补充（空行不需要多余空格）
+            title = str(config.get("card_title") or "").strip()
+            extra = str(config.get("card_url") or "").strip()
+            card_text = title if not extra else "{} {}".format(title, extra)
+            card_text = card_text.strip()
             if card_text:
                 # 参考实现是固定 1100ms 后再发一条「卡片链接文本」（不是原生卡片）
                 self.pause.wait(float(config.get("card_delay_seconds") or 1.1), stop_event)
                 card = self.transport.send_text(account_id, card_text, stop_event, self.pause, progress)
                 if card.state == "sent":
-                    progress("　└ 卡片已发送：{}".format(card_text[:60]))
+                    progress("　└ 引导文案已发送：{}".format(card_text[:60]))
                 else:
-                    card_error = "卡片发送失败：{}".format(card.error or "未说明原因")
+                    card_error = "引导文案发送失败：{}".format(card.error or "未说明原因")
                     progress("　└ " + card_error)
 
         self.database.record_auto_reply(
