@@ -268,6 +268,78 @@ def send_text_body(
     )
 
 
+def send_share_card_body(
+    conversation_id: str,
+    item_id: str,
+    title: str,
+    cover_url: str,
+    cover_uri: str = "",
+    cover_width: int = 720,
+    cover_height: int = 1280,
+    author_name: str = "",
+    client_message_id: str = "",
+    stime: Optional[str] = None,
+    conversation_short_id: Optional[int] = None,
+    conversation_ticket: str = "",
+    identity_token: str = "",
+    device_id: str = "",
+    conv_sign: str = "",
+    user_agent: str = DEFAULT_USER_AGENT,
+    seq: Optional[int] = None,
+) -> bytes:
+    """发「视频分享卡片」。
+
+    抓真实样本反出来的格式：正文 JSON 的 ``aweType`` 是 **800**（纯文本是 700），
+    里面带 ``itemId``（作品 id）、标题、封面地址与尺寸；对方客户端据此渲染成可点卡片。
+    """
+    client_id = client_message_id or str(uuid4())
+    stamp = stime or "{}.{}".format(int(time.time()), random.randint(1000, 9999))
+    cover = {"uri": cover_uri or "", "url_list": [cover_url] if cover_url else []}
+    body_json = json.dumps(
+        {
+            "aweType": 800,
+            "awemeType": 0,
+            "content_name": author_name,
+            "content_title": title,
+            "content_thumb": {"uri": "", "url_list": []},
+            "cover_url": cover,
+            "cover_width": int(cover_width),
+            "cover_height": int(cover_height),
+            "itemId": str(item_id),
+            "is_text": 0,
+            "create_id": "",
+            "type": 0,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    payload = bytearray()
+    payload += string_field(1, conversation_id)
+    payload += varint_field(2, 1)
+    if conversation_short_id:
+        payload += varint_field(3, int(conversation_short_id))
+    payload += string_field(4, body_json)
+    payload += bytes_field(5, string_field(1, "s:mentioned_users") + string_field(2, ""))
+    payload += bytes_field(5, string_field(1, "s:client_message_id") + string_field(2, client_id))
+    payload += bytes_field(5, string_field(1, "s:stime") + string_field(2, stamp))
+    payload += varint_field(6, 7)
+    if conversation_ticket:
+        payload += string_field(7, conversation_ticket)
+    payload += string_field(8, client_id)
+    inner = bytes_field(METHOD_SEND_MESSAGE, bytes(payload))
+    return request_shell(
+        inner,
+        kvs=_standard_kvs(
+            user_agent=user_agent,
+            referer="https://www.douyin.com/",
+            identity_token=identity_token,
+            device_id=device_id,
+            conv_sign=conv_sign,
+        ),
+        seq=seq if seq is not None else METHOD_SEND_MESSAGE,
+    )
+
+
 def conversation_list_body(
     user_agent: str = DEFAULT_USER_AGENT,
     seq: Optional[int] = None,
