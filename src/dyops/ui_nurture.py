@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Dict, List
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
@@ -35,6 +36,15 @@ from .ui_common import CollectionLogPanel, FlowLayout, show_floating_toast
 EVENT_COLUMNS = ("时间", "账号", "类型", "内容", "详情")
 RUN_COLUMNS = ("开始时间", "账号", "模式", "状态", "视频", "点赞", "收藏", "评论", "主页", "原因")
 
+
+
+def _account_checkbox(text: str, text_width: int):
+    """账号卡片里的勾选框：文字按可用宽度省略，避免长名字把按钮挤歪。"""
+    box = QCheckBox()
+    metrics = QFontMetrics(box.font())
+    elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
+    box.setText(elided)
+    return box
 
 class NurtureConfigDialog(QDialog):
     """单账号养号配置。默认值取参考实现「养号配置」弹窗。"""
@@ -531,13 +541,13 @@ class NurturePage(QWidget):
             config = self._configs.get(account.id) or {}
             chip = QFrame()
             chip.setObjectName("accountChip")
-            chip.setFixedWidth(246)
+            chip.setFixedWidth(250)
             layout = QHBoxLayout(chip)
-            layout.setContentsMargins(8, 4, 6, 4)
-            layout.setSpacing(4)
+            layout.setContentsMargins(8, 5, 6, 5)
+            layout.setSpacing(5)
             display_name = account.nickname or account.display_name or account.id
-            box = QCheckBox(display_name)
-            box.setToolTip(display_name)   # 卡片窄，长名字会省略，悬停看全名
+            box = _account_checkbox(display_name, 100)
+            box.setToolTip(display_name)
             box.setChecked(bool(int(config.get("checked") or 0)))
             box.stateChanged.connect(self._persist_checked)
             layout.addWidget(box)
@@ -548,13 +558,11 @@ class NurturePage(QWidget):
             layout.addStretch(1)
             config_button = QPushButton("配置")
             config_button.setObjectName("chipButton")
-            config_button.setFixedHeight(24)
-            config_button.setMinimumWidth(46)
+            config_button.setFixedSize(44, 24)
             config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
             run_button = QPushButton("仅此号")
             run_button.setObjectName("chipButton")
-            run_button.setFixedHeight(24)
-            run_button.setMinimumWidth(58)
+            run_button.setFixedSize(52, 24)
             run_button.setToolTip("只启动这一个账号的养号")
             run_button.clicked.connect(lambda _checked=False, a=account: self._start_single(a))
             layout.addWidget(config_button)

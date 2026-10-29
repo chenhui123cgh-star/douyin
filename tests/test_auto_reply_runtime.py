@@ -142,6 +142,22 @@ class AutoReplyRunnerTests(unittest.TestCase):
         records = self.database.list_auto_reply_records()
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["state"], "sent")
+
+    def test_does_not_reply_twice_to_own_reply(self):
+        """自己刚发出去的话把摘要改了，不能再当成新消息回一次（真机踩到过）。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")], last_peer="你好，多少钱？")
+        self._run(transport, self._job(lines=lines))                  # 基线
+        transport.conversations = [conversation("张三", "你好，多少钱？")]
+        stats = self._run(transport, self._job(lines=lines))          # 有未读 → 回复一次
+        self.assertEqual(stats["replied"], 1)
+        first = transport.sent[-1]
+        # 第二轮：未读角标归零，但摘要变成了刚发出去的话
+        transport.conversations = [conversation("张三", first, unread=0)]
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        self.assertEqual(len(transport.sent), 1)
+        records = self.database.list_auto_reply_records()
         self.assertEqual(records[0]["peer_name"], "张三")
 
     def test_zero_unread_without_change_is_skipped(self):

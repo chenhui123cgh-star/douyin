@@ -179,6 +179,9 @@ class AutoReplyRunner:
                 account_name, len(items), sum(1 for item in items if int(item.get("unread") or 0) > 0)))
 
         keywords = parse_keyword_lines(config.get("keywords"))
+        # 本轮内「刚回复过」的记录：防止把自己发出去的话当成新消息再回一次
+        replied_snippets: Dict[str, str] = {}
+        replied_texts: Dict[str, str] = {}
         max_replies = int(config.get("max_replies_per_conversation") or 30)
         skip_self = bool(int(config.get("skip_self_snippet") or 0))
         only_checked = bool(int(config.get("only_checked") or 0))
@@ -218,7 +221,13 @@ class AutoReplyRunner:
             elif not has_new:
                 skip_reason = "没有未读"
             elif unread <= 0 and changed:
-                progress("「{}」{}：未读角标未识别，按摘要变化判定为有新消息".format(account_name, name))
+                # 兜底分支最容易把「自己刚发出去的话」当成新消息，先按去重挡一层
+                if snippet and snippet == replied_snippets.get(name):
+                    skip_reason = "刚回复过（摘要未变）"
+                elif snippet and snippet_looks_like_own_text(snippet, lines + [replied_texts.get(name, "")]):
+                    skip_reason = "摘要是自己刚发的（防循环）"
+                else:
+                    progress("「{}」{}：未读角标未识别，按摘要变化判定为有新消息".format(account_name, name))
             elif only_checked and seen and not int(state.get("checked", 1) or 0):
                 skip_reason = "未勾选该会话"
             elif skip_self and snippet_looks_like_own_text(snippet, lines):
@@ -256,6 +265,8 @@ class AutoReplyRunner:
             )
             if outcome == REPLY_STATE_SENT:
                 stats["replied"] += 1
+                replied_snippets[name] = snippet
+                replied_texts[name] = str(reply_text or "")
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
                     conversation_id=str(item.get("conversation_id") or ""),

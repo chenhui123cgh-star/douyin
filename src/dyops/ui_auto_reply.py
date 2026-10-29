@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Dict, List
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
@@ -35,6 +36,15 @@ from .ui_common import CollectionLogPanel, FlowLayout, show_floating_toast
 RECORD_COLUMNS = ("时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
 CONVERSATION_COLUMNS = ("勾选", "账号", "会话用户", "最后摘要", "未读", "本轮已回", "最后回复")
 
+
+
+def _account_checkbox(text: str, text_width: int):
+    """账号卡片里的勾选框：文字按可用宽度省略，避免长名字把按钮挤歪。"""
+    box = QCheckBox()
+    metrics = QFontMetrics(box.font())
+    elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
+    box.setText(elided)
+    return box
 
 class AutoReplyConfigDialog(QDialog):
     """单账号配置：轮询节奏、回复条件、发送卡片。默认值与参考实现一致。"""
@@ -580,13 +590,13 @@ class AutoReplyPage(QWidget):
             config = self._configs.get(account.id) or {}
             chip = QFrame()
             chip.setObjectName("accountChip")
-            chip.setFixedWidth(246)
+            chip.setFixedWidth(250)
             layout = QHBoxLayout(chip)
-            layout.setContentsMargins(8, 4, 6, 4)
-            layout.setSpacing(4)
+            layout.setContentsMargins(8, 5, 6, 5)
+            layout.setSpacing(5)
             display_name = account.nickname or account.display_name or account.id
-            box = QCheckBox(display_name)
-            box.setToolTip(display_name)   # 卡片窄，长名字会省略，悬停看全名
+            box = _account_checkbox(display_name, 166)
+            box.setToolTip(display_name)
             box.setChecked(bool(int(config.get("checked") or 0)))
             box.stateChanged.connect(self._persist_checked)
             layout.addWidget(box)
@@ -597,8 +607,7 @@ class AutoReplyPage(QWidget):
             layout.addStretch(1)
             config_button = QPushButton("配置")
             config_button.setObjectName("chipButton")
-            config_button.setFixedHeight(24)
-            config_button.setMinimumWidth(46)
+            config_button.setFixedSize(44, 24)
             config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
             layout.addWidget(config_button)
             self.account_layout.addWidget(chip)
