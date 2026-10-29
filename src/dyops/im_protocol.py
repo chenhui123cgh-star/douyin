@@ -286,6 +286,7 @@ def send_share_card_body(
     conv_sign: str = "",
     user_agent: str = DEFAULT_USER_AGENT,
     seq: Optional[int] = None,
+    body_json: str = "",
 ) -> bytes:
     """发「视频分享卡片」。
 
@@ -295,7 +296,8 @@ def send_share_card_body(
     client_id = client_message_id or str(uuid4())
     stamp = stime or "{}.{}".format(int(time.time()), random.randint(1000, 9999))
     cover = {"uri": cover_uri or "", "url_list": [cover_url] if cover_url else []}
-    body_json = json.dumps(
+    if not body_json:
+        body_json = json.dumps(
         {
             "aweType": 800,
             "awemeType": 0,
@@ -307,12 +309,12 @@ def send_share_card_body(
             "cover_height": int(cover_height),
             "itemId": str(item_id),
             "is_text": 0,
-            "create_id": "",
-            "type": 0,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+                "create_id": "",
+                "type": 0,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     payload = bytearray()
     payload += string_field(1, conversation_id)
     payload += varint_field(2, 1)
