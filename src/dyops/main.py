@@ -70,8 +70,17 @@ def main() -> int:
 
             # 启动心跳保活
             def _on_heartbeat_fail(reason):
-                QMessageBox.critical(None, "连接已断开", "心跳检测失败：{}，程序即将退出。".format(reason))
-                app.quit()
+                # 心跳回调在 kauth 的子线程里，必须把弹窗/退出切回主线程
+                from PySide6.QtCore import QTimer
+
+                def _show():
+                    QMessageBox.critical(
+                        None, "连接已断开",
+                        "心跳检测失败：{}，程序即将退出。".format(reason),
+                    )
+                    app.quit()
+
+                QTimer.singleShot(0, _show)
             kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
     # ---------------------------------------------------
 

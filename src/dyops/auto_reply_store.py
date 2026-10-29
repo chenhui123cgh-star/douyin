@@ -329,6 +329,25 @@ class AutoReplyStoreMixin:
                 )
         return cursor.rowcount or 0
 
+    def delete_auto_reply_conversations_for(self, pairs) -> int:
+        """按 (account_id, conversation_key) 精确删除会话状态（右键删除用）。"""
+        cleaned = []
+        for item in pairs or []:
+            if isinstance(item, (tuple, list)) and len(item) == 2 and item[0] and item[1]:
+                cleaned.append((str(item[0]), str(item[1])))
+        if not cleaned:
+            return 0
+        removed = 0
+        with self._auto_commit() as connection:
+            for account_id, key in cleaned:
+                cursor = connection.execute(
+                    "DELETE FROM auto_reply_conversations "
+                    "WHERE account_id = ? AND conversation_key = ?",
+                    (account_id, key),
+                )
+                removed += cursor.rowcount or 0
+        return removed
+
     def delete_auto_reply_conversations(self, names) -> int:
         targets = [str(name) for name in (names or [])]
         if not targets:
@@ -434,12 +453,8 @@ class AutoReplyStoreMixin:
                 (keep,),
             )
             removed["records"] = cursor.rowcount or 0
-            cursor = connection.execute(
-                "DELETE FROM auto_reply_conversations WHERE rowid NOT IN "
-                "(SELECT rowid FROM auto_reply_conversations ORDER BY updated_at DESC LIMIT ?)",
-                (keep,),
-            )
-            removed["conversations"] = cursor.rowcount or 0
+            # 注意：会话状态表（基线/指纹/计数）不能按日志条数裁剪，
+            # 否则老会话被当新会话重新基线，计数限制也会失效。
         return removed
 
     # --------------------------------------------------------------- 设置项

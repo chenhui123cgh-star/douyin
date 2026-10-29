@@ -468,6 +468,10 @@ def parse_send(response: bytes) -> Dict[str, object]:
     message_id = _as_text((inner.get(1) or [""])[0])
     detail = _as_text((inner.get(6) or [""])[0]) or _as_text((inner.get(4) or [""])[0])
     status_text = _as_text((parse_fields(response).get(4) or [""])[0])
+    if code == 0 and not message_id and not status_text:
+        # 报文解析不出来（风控 HTML、加密/改版报文）时不能当成功，否则「假发送」
+        code = -1
+        detail = detail or "回执不可解析（没有 message_id 也没有状态串）"
     return {
         "code": code,
         "message_id": message_id,

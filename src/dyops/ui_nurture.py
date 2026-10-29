@@ -39,13 +39,6 @@ RUN_COLUMNS = ("开始时间", "账号", "模式", "状态", "视频", "点赞",
 
 
 
-def _account_checkbox(text: str, text_width: int):
-    """账号卡片里的勾选框：文字按可用宽度省略，避免长名字把按钮挤歪。"""
-    box = QCheckBox()
-    metrics = QFontMetrics(box.font())
-    elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
-    box.setText(elided)
-    return box
 
 
 def _install_context_menu(table, handler) -> None:

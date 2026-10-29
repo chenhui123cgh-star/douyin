@@ -167,6 +167,13 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             if account.id in self._verified:
                 return (context, page), None
         else:
+            if existing is not None:
+                # page 已经被关掉：先把旧 context 关干净，避免 Playwright 上下文泄漏
+                try:
+                    existing[0].close()
+                except Exception:
+                    pass
+                self._contexts.pop(account.id, None)
             context = self.service._new_context(
                 self._browser, self.saved_states.get(account.id, storage)
             )
@@ -376,7 +383,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 return {"ok": False, "error": "私信会话列表未在限定时间内加载出来（页面显示「暂无会话」）"}
             self._check_gate(page)
             if self._has_challenge(page):
-                if not self._resolve_challenge(page, "自动回复", stop, pause, progress, account_id=account_id):
+                if not self._resolve_challenge(page, "自动回复", stop, pause, progress, account_id=account.id):
                     raise VerificationRequired(
                         "页面要求验证（自动验证未通过），已暂停自动回复"
                     )

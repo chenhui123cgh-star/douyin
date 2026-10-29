@@ -68,14 +68,14 @@ class AutoReplyRunner:
         halted: List[str] = []
         try:
             with self.transport:
-                # 单会话回复上限按「本轮」计：开跑先把上一轮的计数清零。
-                try:
-                    self.database.reset_auto_reply_conversation_counters()
-                except Exception:
-                    pass
                 # 参考实现点「开始」后有 800ms 启动延迟，给页面首帧留时间。
                 self.pause.wait(0.8, stop_event)
                 while not stop_event.is_set():
+                    # 单会话「本轮最多 N 次」：每一轮监控开头清零，否则会变成整次运行的上限
+                    try:
+                        self.database.reset_auto_reply_conversation_counters()
+                    except Exception:
+                        pass
                     rounds_done = 0
                     for index, job in enumerate(jobs):
                         if stop_event.is_set():
@@ -215,19 +215,19 @@ class AutoReplyRunner:
             # 角标识别不到时，用「摘要有变化」兜底一次，并在日志里说明，
             # 否则站点改版后整个监控会静默不回复。
             changed = seen and fingerprint != last_fingerprint
+            fallback_new = unread <= 0 and changed
             has_new = unread > 0 or (not seen) or changed
             if any(marker in name for marker in SYSTEM_NAME_MARKERS):
                 skip_reason = "系统会话"
             elif not has_new:
                 skip_reason = "没有未读"
-            elif unread <= 0 and changed:
+            elif fallback_new and snippet and snippet == replied_snippets.get(name):
                 # 兜底分支最容易把「自己刚发出去的话」当成新消息，先按去重挡一层
-                if snippet and snippet == replied_snippets.get(name):
-                    skip_reason = "刚回复过（摘要未变）"
-                elif snippet and snippet_looks_like_own_text(snippet, lines + [replied_texts.get(name, "")]):
-                    skip_reason = "摘要是自己刚发的（防循环）"
-                else:
-                    progress("「{}」{}：未读角标未识别，按摘要变化判定为有新消息".format(account_name, name))
+                skip_reason = "刚回复过（摘要未变）"
+            elif fallback_new and snippet and snippet_looks_like_own_text(
+                snippet, lines + [replied_texts.get(name, "")]
+            ):
+                skip_reason = "摘要是自己刚发的（防循环）"
             elif only_checked and seen and not int(state.get("checked", 1) or 0):
                 skip_reason = "未勾选该会话"
             elif skip_self and snippet_looks_like_own_text(snippet, lines):
@@ -236,6 +236,8 @@ class AutoReplyRunner:
                 skip_reason = "未命中关键词"
             elif reply_count >= max_replies:
                 skip_reason = "本轮已回 {}/{} 次，达单会话上限".format(reply_count, max_replies)
+            elif fallback_new:
+                progress("「{}」{}：未读角标未识别，按摘要变化判定为有新消息".format(account_name, name))
 
             if skip_reason:
                 # 只有「本来有未读、却被规则挡掉」的才逐条写日志，
@@ -311,6 +313,7 @@ class AutoReplyRunner:
             last_peer = str(messages.get("last_peer") or "")
             ordered = list(messages.get("messages") or [])
             if ordered and ordered[-1].get("isSelf") and not last_peer:
+                # 最后一条确实是自己发的、且对方此前没说过话 → 不用回
                 progress("「{}」{}：最后一条是自己发的，不用回复".format(account_name, name))
                 return REPLY_STATE_SKIPPED, ""
 

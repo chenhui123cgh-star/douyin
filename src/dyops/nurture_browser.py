@@ -158,6 +158,13 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         session = self._contexts.get(account.id)
         if session and not session[1].is_closed():
             return session[1]
+        if session is not None:
+            # page 已关闭：先关掉旧 context，避免 Playwright 上下文泄漏
+            try:
+                session[0].close()
+            except Exception:
+                pass
+            self._contexts.pop(account.id, None)
         context = self.service._new_context(self._browser, self.saved_states.get(account.id, storage))
         context.set_default_timeout(min(self.timeout_ms, 8000))
         hide_trust_login(context)
@@ -252,10 +259,10 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return False
 
     def _resolve_challenge(self, page: Page, label: str, stop, pause, progress=None, account_id: str = "") -> bool:
+        """验证处置顺序：本地滑块求解 → 人工接管可见窗口 → 都不行才算失败。"""
         # 页面内容正常（视频在播）就说明没被拦，直接继续，别弹窗口
         if account_id and self.has_playable_video(account_id):
             return True
-        """验证处置顺序：本地滑块求解 → 人工接管可见窗口 → 都不行才算失败。"""
         if not self._is_blocked(page):
             return True
         report = progress or (lambda *_args, **_kwargs: None)

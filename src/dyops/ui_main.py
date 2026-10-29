@@ -701,14 +701,6 @@ class MainWindow(QMainWindow):
             self.nurture_page.operation_status.setText("请先勾选养号账号")
             self.nurture_page.operation_status.setVisible(True)
             return
-        # 同一账号同时开「自动回复」和「养号」会抢同一个私信/浏览会话，启动前挡一次。
-        reply_accounts = set(self.auto_reply_page.checked_account_ids())
-        conflict = [account_id for account_id in account_ids if account_id in reply_accounts]
-        if conflict and self.worker is not None and self.worker.isRunning():
-            message = "自动回复正在运行，请先停止后再对同一账号养号"
-            self.nurture_page.append_collection_log(message)
-            show_floating_toast(self.nurture_page, message, "error")
-            return
         jobs = build_nurture_jobs(self.database, account_ids)
         if not jobs:
             self.nurture_page.operation_status.setText("勾选的账号在库里已不存在，请刷新账号列表")

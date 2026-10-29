@@ -39,13 +39,6 @@ CONVERSATION_COLUMNS = ("勾选", "账号", "会话用户", "最后摘要", "未
 
 
 
-def _account_checkbox(text: str, text_width: int):
-    """账号卡片里的勾选框：文字按可用宽度省略，避免长名字把按钮挤歪。"""
-    box = QCheckBox()
-    metrics = QFontMetrics(box.font())
-    elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
-    box.setText(elided)
-    return box
 
 
 def _install_context_menu(table, handler) -> None:
@@ -430,7 +423,7 @@ class AutoReplyPage(QWidget):
         order = {account.id: index for index, account in enumerate(self._accounts)}
         return sorted((aid for aid in self._checked_ids if aid in order), key=lambda aid: order[aid])
 
-    def _unused_checked_account_ids(self) -> List[str]:
+    def _unused_ids_placeholder(self) -> List[str]:
         return [account_id for account_id, box in self._row_boxes.items() if box.isChecked()]
 
     def start_payload(self) -> Dict[str, object]:
@@ -767,8 +760,10 @@ class AutoReplyPage(QWidget):
         delete_action.setEnabled(bool(self.conversation_table.selectionModel().selectedRows()))
         chosen = menu.exec(self.conversation_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            names = [value for value in _selected_keys(self.conversation_table, 1) if value]
-            removed = self.database.delete_auto_reply_conversations(names)
+            # 第 0 列 UserRole 存的是 (account_id, conversation_key)，避免同名会话误删
+            keys = [value for value in _selected_keys(self.conversation_table, 0)
+                    if isinstance(value, (tuple, list))]
+            removed = self.database.delete_auto_reply_conversations_for(keys)
             self.append_collection_log("已删除 {} 个会话".format(removed))
             self.refresh_records()
         elif chosen is clear_action:

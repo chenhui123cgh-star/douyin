@@ -247,14 +247,12 @@ class NurtureStoreMixin:
     def set_nurture_checked(self, account_ids: Sequence[str], checked: bool) -> None:
         with self._nurture_commit() as connection:
             for account_id in account_ids:
-                config = self.get_nurture_config(account_id)
                 connection.execute(
                     "INSERT INTO nurture_configs (account_id, checked, updated_at) "
                     "VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET "
                     "checked = excluded.checked, updated_at = excluded.updated_at",
                     (str(account_id), 1 if checked else 0, utc_now()),
                 )
-                _ = config
 
     def delete_nurture_config(self, account_id: str) -> bool:
         with self._nurture_commit() as connection:
