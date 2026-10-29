@@ -1112,12 +1112,37 @@ class EdgeBrowserService:
         """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""
         self.mute_browser_audio = bool(enabled)
 
-    # 新版无头模式下需要隐藏自动化特征，否则抖音只给空壳页面
+    # 反自动化特征：抖音会检查 navigator.webdriver / 插件 / 语言 / WebGL 等，
+    # 缺一项就容易被打成「自动化」进而出验证码。
     STEALTH_SCRIPT = """
     Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-    Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh']});
-    Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
-    window.chrome = window.chrome || {runtime: {}};
+    Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh', 'en']});
+    Object.defineProperty(navigator, 'language', {get: () => 'zh-CN'});
+    Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
+    Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+    Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
+    Object.defineProperty(navigator, 'plugins', {
+      get: () => [
+        {name: 'PDF Viewer', filename: 'internal-pdf-viewer'},
+        {name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer'},
+        {name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer'},
+      ],
+    });
+    Object.defineProperty(navigator, 'mimeTypes', {get: () => [{type: 'application/pdf'}]});
+    window.chrome = window.chrome || {runtime: {}, loadTimes: function () {}, csi: function () {}};
+    const originalQuery = navigator.permissions && navigator.permissions.query;
+    if (originalQuery) {
+      navigator.permissions.query = (parameters) =>
+        parameters.name === 'notifications'
+          ? Promise.resolve({state: Notification.permission})
+          : originalQuery(parameters);
+    }
+    const getParameter = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function (parameter) {
+      if (parameter === 37445) return 'Intel Inc.';
+      if (parameter === 37446) return 'Intel Iris OpenGL Engine';
+      return getParameter.apply(this, [parameter]);
+    };
     """
 
     def launch_options(self, edge_path, headless: bool):
@@ -1134,8 +1159,13 @@ class EdgeBrowserService:
         }
 
     def launch_args(self):
-        """启动 Chromium 的通用参数（目前只有静音开关）。"""
-        args = []
+        """启动 Chromium 的通用参数（静音 + 反自动化开关）。"""
+        args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-features=Translate,MediaRouter",
+        ]
         if getattr(self, "mute_browser_audio", True):
             args.append("--mute-audio")
         return args
@@ -2292,8 +2322,19 @@ class EdgeBrowserService:
         viewport: Optional[Dict[str, int]] = None,
     ) -> BrowserContext:
         options: Dict[str, Any] = {
-            "viewport": viewport or {"width": 1280, "height": 800},
+            "viewport": viewport or {"width": 1440, "height": 900},
+            "screen": {"width": 1920, "height": 1080},
             "locale": "zh-CN",
+            "timezone_id": "Asia/Shanghai",
+            "color_scheme": "light",
+            "device_scale_factor": 1,
+            "has_touch": False,
+            "is_mobile": False,
+            "user_agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+            ),
+            "extra_http_headers": {"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
         }
         if storage_state:
             options["storage_state"] = storage_state

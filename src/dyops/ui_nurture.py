@@ -651,7 +651,6 @@ class NurturePage(QWidget):
             self._checked_ids,
             config_summary=lambda account: _summary_text(self._configs.get(account.id) or {}),
             on_config=self._open_config,
-            on_single=self._start_single,
             parent=self,
         )
         dialog.exec()
