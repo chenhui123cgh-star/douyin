@@ -2315,10 +2315,8 @@ class EdgeBrowserService:
             "device_scale_factor": 1,
             "has_touch": False,
             "is_mobile": False,
-            "user_agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
-            ),
+            # 不写死 UA：写死的版本一旦和本机浏览器实际版本不一致，UA 与 JS 版本/Client Hints
+            # 会自相矛盾，反而更容易被识别（参考迪迦：user_agent 留空，用浏览器真实 UA）。
             "extra_http_headers": {"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
         }
         if storage_state:

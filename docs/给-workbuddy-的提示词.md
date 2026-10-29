@@ -1,107 +1,86 @@
-# 给 workbuddy 的提示词（浏览器环境改造：真实 Chrome + CDP + 隐藏窗口）
+# 给 workbuddy 的提示词（浏览器环境改造最终版）
 
-> 整段复制给 workbuddy。前提：项目在 `E:\抖鲸私信助手`，`python run_app.py` 能跑，本机装有 Chrome。
+> 整段复制给 workbuddy。项目在 `E:\抖鲸私信助手`，`python run_app.py` 能跑。
+> 方案依据：`docs/浏览器指纹环境方案.md`（已按挖客云 + 迪迦两款软件取证重写，唯一方案）。
 
 ---
 
 ## 任务
 
-把项目里所有浏览器动作从「Playwright 自己启动 Edge（无头/有头）」改为
-**「启动本机真实 Chrome（每账号独立 user-data-dir）→ 用 Playwright `connect_over_cdp` 接管 → 注入指纹脚本 → 用 CDP 把窗口挪出屏幕」**。
+把项目里的浏览器层从「Playwright 启动 Edge + 每次新建临时 context」
+改为「**完整 Chrome 二进制 + 新无头 + 每账号持久 profile + 最小指纹注入 + 账号级频率配额**」。
 
-这是原产品（挖客云）的真实做法，证据与完整设计见 `docs/浏览器指纹环境方案.md`（唯一方案，不要自行设计别的）。
+## 四条必须遵守的原则（来自两款参考软件的实证）
 
-## 硬性约束
-
-1. **用本机 Chrome，不要用 Playwright 自带的 Chromium，也不要 headless**。
-   `headless=True` 会被抖音识别；原产品是「有头 + 窗口挪出屏幕」。
-2. **每账号一个固定 profile 目录**：
-   `%LOCALAPPDATA%\抖鲸私信助手\chrome-profiles\<account_id>\`
-   同一账号永远复用同一个目录，**不要**每次删/重建（会换指纹）。
-3. **指纹必须按账号固定种子生成**（写进 `fingerprint.json`），两次运行结果必须完全一致。
-4. 关闭时：关 context + **结束该 profile 对应的 chrome 进程**（不能只关页面）。
-5. `interactive_login`（扫码）和 `visible_handoff`（验证码接管）必须让窗口**可见**（不要挪出屏幕）。
-6. 不改 `accounts` 表结构、不动 `kauth*.py`、不改养号动作逻辑与回复判定链。
-7. 每次改动后跑 `python -m unittest discover -s tests`，保持全绿（当前 286 条）。
-8. 中文 commit，一次一个主题，推 `origin main`。
+1. **用完整 Chrome 二进制，不用 headless_shell**：
+   取 `playwright.chromium.executable_path`（Playwright 自带的 Chrome for Testing 全量包），
+   **去掉 `channel="msedge"`**（版本随用户升级而变，不可控）。
+2. **绝对不要覆盖 `user_agent`**（迪迦留空、挖客云传真实版本号对齐）。
+   我们现在 `_new_context` 里写死的 UA 已经删除，不要再加回来。
+3. **每账号一个持久 `user_data_dir`**：`%LOCALAPPDATA%\抖鲸私信助手\profiles\<account_id>\user-data`，
+   同一账号永远复用；首次创建时把数据库中 `storage_state["cookies"]` 灌一次，之后不再灌。
+4. **指纹注入做减法**：只保留 `navigator.webdriver`、`plugins/mimeTypes`、`WebGL vendor/renderer`、
+   `permissions.query` 四项。不要加 Canvas/Audio 噪声，不要做 `getClientRects` 微扰（容易算错反而暴露）。
 
 ## 具体改法
 
-### 1) 新增 `src/dyops/chrome_cdp.py`
+### 1) `browser.py` 的启动参数
 
 ```python
-class ChromeCdpLauncher:
-    def find_chrome(self) -> Path               # 注册表/常见安装路径/`where chrome`
-    def profile_path(self, account_id) -> Path
-    def fingerprint(self, account_id) -> dict   # 读/建 fingerprint.json
-    def fingerprint_script(self, fp) -> str
-    def launch(self, account_id, visible: bool) -> tuple   # (playwright, browser, context, page)
-    def close(self, account_id) -> None
-    def reset(self, account_id) -> None         # 删目录（重置环境）
+def launch_options(self, edge_path, headless: bool):
+    return {
+        "executable_path": self.chrome_executable(),   # playwright.chromium.executable_path
+        "headless": headless,                          # True = 新版无头（完整 Chrome 下与有头几乎一致）
+        "args": self.launch_args(),
+    }
 ```
 
-`launch()` 流程：
+`launch_args()` 保留现有 4 项 + `--mute-audio`。
 
-1. `find_chrome()`，找不到 → 抛「请先安装 Chrome（https://www.google.cn/chrome/）」；
-2. `subprocess.Popen([chrome, f"--user-data-dir={profile}", "--remote-debugging-port=0",
-   "--no-first-run", "--no-default-browser-check", "--disable-backgrounding-occluded-windows",
-   "--window-size=1440,900", "--window-position=-2400,-2400", "--mute-audio"], creationflags=CREATE_NO_WINDOW)`；
-3. 轮询 `<profile>/DevToolsActivePort`（最多 20 秒）拿端口；
-4. `sync_playwright().start()` → `chromium.connect_over_cdp(f"http://127.0.0.1:{port}")`；
-5. `context = browser.contexts[0]`，`page = context.pages[0] or context.new_page()`；
-6. `context.add_init_script(self.fingerprint_script(fp))`；
-7. `visible=False` 时用 CDP 把窗口挪出屏幕：
-   `cdp = context.new_cdp_session(page); w = cdp.send("Browser.getWindowForTarget"); cdp.send("Browser.setWindowBounds", {...})`。
+### 2) 新增 `src/dyops/profile_manager.py`
 
-### 2) 指纹脚本必须覆盖这些属性（对齐原产品 `dmhub-fingerprint-inject.js`）
+```python
+class ProfileManager:
+    def profile_dir(self, account_id) -> Path        # profiles\<id>\user-data
+    def fingerprint(self, account_id) -> dict        # 读/建 fingerprint.json（固定种子）
+    def ensure_seeded(self, context, storage_state)  # 首次灌 Cookie
+    def reset(self, account_id) -> None              # 删目录（设置页按钮调用）
+```
 
-`navigator.webdriver`、`platform`、`platformVersion`、`hardwareConcurrency`、`deviceMemory`、
-`permissions.query`、`plugins`/`mimeTypes`/`enabledPlugin`、
-`Intl.DateTimeFormat().resolvedOptions().timeZone`（Asia/Shanghai）、
-`screen`（width/height/availWidth/colorDepth，要和窗口参数自洽）、
-`WebGLRenderingContext.getParameter`（Intel vendor/renderer）、
-`AudioBuffer.getChannelData`（按种子微扰）、
-`queryLocalFonts`（固定字体列表或禁用）、
-**`Element.getClientRects`（按种子 ±0.01 微扰 —— 原产品做了，是高级特征）**、
-`window.chrome`。
+各传输层把 `browser.new_context(...)` 换成
+`playwright.chromium.launch_persistent_context(user_data_dir=..., **launch_options)`。
+注意：持久化后是**一段式**，没有独立 `browser` 对象；关闭用 `context.close()`。
 
-**全部按 `fingerprint.json` 的种子生成，同账号每次运行必须完全一致。**
+### 3) 账号级频率配额（我们目前完全没有）
 
-### 3) 替换 8 个启动点
+复用现有 `account_usage_events` 表，在任务调度层加：
 
-| 文件 | 函数 | visible |
-|---|---|---|
-| `browser.py` | `interactive_login` | True |
-| `browser.py` | 会话校验 | False |
-| `browser.py` | 视频采集 | False |
-| `browser.py` | 评论采集 | False |
-| `browser.py` | 资料/头像批量 | False |
-| `browser.py` | 人工验证 | True |
-| `auto_reply_browser.py` | `_session()` | False |
-| `nurture_browser.py` | `_session()` / `_page()` | False |
-| `private_message_browser.py` | `__enter__` | False |
-| `visible_handoff.py` | 验证码接管 | True（在当前窗口里做） |
+| 项 | 建议默认 |
+|---|---|
+| 单账号私信条数 | 10 条 / 小时 |
+| 单账号养号轮次 | 连续不超过 2 轮，之后强制休息 ≥ 30 分钟 |
+| 同账号并发 | 1（绝不并行） |
+| 全局并发 | ≤ 3 |
 
-现在的实现是 `chromium.launch(...)` + `_new_context(...)` 两段式；
-改成 launcher 后没有独立 browser 可 close，关闭逻辑要改成「关 context + 杀该 profile 的 chrome 进程」。
+超配额时**排队**，不要硬发（迪迦就是靠这个几乎不弹验证）。
 
 ### 4) 设置页
 
-`ui_settings.py` 增加：Chrome 路径（可留空自动查找）、「隐藏窗口运行」（默认开）、
-「重置该账号浏览器环境」按钮（删 profile 目录）。
+- 显示当前使用的 Chrome 版本（`chrome.exe --version`）
+- 「重置该账号浏览器环境」按钮
+- 账号频率配额（上面那张表）
 
-## 验收（逐条实测并贴结果）
+## 验收（逐条实测贴结果）
 
-1. 同一账号连跑 3 轮自动养号：全程无验证码，且**看不到 Chrome 窗口**
-2. 同一环境两次运行：`plugins.length`、WebGL vendor、`canvas.toDataURL()` 哈希、`getClientRects` 微扰完全一致
-3. 关掉程序重开：不用重新扫码
-4. 视频采集 50 条：无空壳页、无验证码
-5. 自动回复跑 10 分钟：扫描正常
-6. 删除账号：对应 chrome-profile 目录被清理
-7. 5 个账号并发：内存 ≤ 3GB（每个 Chrome 约 400–600MB）
+1. 同一账号连跑 3 轮养号 + 采集 50 条 + 自动回复 10 分钟：**全程无验证码**
+2. `navigator.userAgent` 与 `chrome.exe --version` 完全一致（说明没人为改过）
+3. `navigator.webdriver` 为 `undefined`
+4. 同一账号两次运行：`plugins.length`、WebGL vendor、UA 版本完全一致
+5. 关掉程序重开：不用重新扫码
+6. 单账号超配额时任务排队而不是硬发
 
 ## 交付
 
-- 代码 + 中文提交
-- `docs/浏览器环境改造记录.md`：改了哪些文件、profile 结构、实测数据（含验收 1/2 的证据）
-- 如果实测发现原产品文档里的属性清单有遗漏，补进去
+- 代码 + 中文提交（一次一个主题）
+- `docs/浏览器环境改造记录.md`：改了哪些文件、profile 结构、配额默认值、验收 1/2/4 的对比数据
+- 不要动 `kauth*.py`、不要改养号动作逻辑与回复判定链
