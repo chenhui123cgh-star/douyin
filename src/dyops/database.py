@@ -9,6 +9,8 @@ import sqlite3
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
+from .auto_reply_store import AutoReplyStoreMixin
+from .nurture_store import NurtureStoreMixin
 from .private_message_store import PrivateMessageStoreMixin
 from .private_message_outbox import PrivateMessageOutboxMixin
 from .private_targets import utc_now
@@ -25,7 +27,7 @@ from .models import (
 _PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
 
-class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
+class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplyStoreMixin, NurtureStoreMixin):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
@@ -238,6 +240,8 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin):
             self._ensure_private_message_outbox(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
+            self.ensure_auto_reply_schema(connection)
+            self.ensure_nurture_schema(connection)
             connection.execute(
                 "UPDATE comments SET phone_status = 'matched' "
                 "WHERE phone_contact <> '' AND COALESCE(phone_status, '') IN ('', 'pending')"

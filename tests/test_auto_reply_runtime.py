@@ -1,0 +1,223 @@
+"""自动回复调度器的行为测试（不联网、不开浏览器）。
+
+用假的浏览器传输层喂「会话列表 / 最后一条消息」，验证参考实现那套判定规则：
+基线不回、没有未读不回、关键词过滤、跳过自己话术、单会话上限、卡片作为第二条文本。
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from dyops.auto_reply_runtime import AutoReplyRunner, template_lines
+from dyops.database import Database
+from dyops.models import AccountProfile
+
+
+class NoWaitPause:
+    """把等待变成空操作，测试里不要真的 sleep。"""
+
+    def __init__(self) -> None:
+        self.paused = threading.Event()
+
+    def checkpoint(self, stop_event, pump=None):
+        if stop_event.is_set():
+            raise AssertionError("任务被意外停止")
+
+    def wait(self, seconds, stop_event):
+        return None
+
+
+class FakeCredentials:
+    def encrypt_json(self, payload):
+        return b""
+
+    def decrypt_json(self, payload):
+        return {"cookies": [], "origins": []}
+
+
+class FakeTransport:
+    def __init__(self, conversations, last_peer="在吗？", last_is_self=False) -> None:
+        self.conversations = conversations
+        self.last_peer = last_peer
+        self.last_is_self = last_is_self
+        self.sent = []
+        self.opened = []
+        self.scans = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def scan_conversations(self, account, storage, limit, stop, pause, progress):
+        self.scans += 1
+        return {"ok": True, "items": [dict(item) for item in self.conversations]}
+
+    def open_conversation(self, account_id, name, stop, pause):
+        self.opened.append(name)
+        return {"ok": True, "conversation_id": "conv-" + name}
+
+    def read_last_messages(self, account_id, stop, pause):
+        messages = [{"text": self.last_peer, "isSelf": self.last_is_self}]
+        return {"ok": True, "messages": messages, "last_peer": "" if self.last_is_self else self.last_peer}
+
+    def send_text(self, account_id, text, stop, pause, progress):
+        from dyops.private_message_runtime import SendOutcome
+
+        self.sent.append(text)
+        return SendOutcome("sent", message_id="m1")
+
+
+def conversation(name, snippet, unread=1):
+    from dyops.auto_reply_browser import conversation_fingerprint
+
+    return {
+        "name": name,
+        "snippet": snippet,
+        "unread": unread,
+        "conversation_id": "conv-" + name,
+        "fingerprint": conversation_fingerprint(name, snippet),
+    }
+
+
+class AutoReplyRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.database = Database(Path(self._temp.name) / "auto_reply.db")
+        self.database.initialize()
+        self.account_id = self.database.create_account(
+            "测试账号", b"state", AccountProfile(nickname="测试账号"),
+        )
+        self.stop = threading.Event()
+        self.logs = []
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def _job(self, config=None, lines=None):
+        base = self.database.get_auto_reply_config(self.account_id)
+        base.update(config or {})
+        return {
+            "account_id": self.account_id,
+            "account_name": "测试账号",
+            "config": base,
+            "template_lines": lines if lines is not None else ["你好，在的", "价格 199"],
+        }
+
+    def _run(self, transport, job):
+        runner = AutoReplyRunner(
+            self.database, FakeCredentials(), transport, pause=NoWaitPause(), rng=random.Random(7),
+        )
+        return runner._run_account(job, self.stop, self.logs.append)
+
+    def test_first_scan_builds_baseline_without_replying(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        stats = self._run(transport, self._job())
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["skipped"], 1)
+        states = self.database.list_auto_reply_conversations(self.account_id)
+        self.assertIn("张三", states)
+        self.assertEqual(states["张三"]["baseline_done"], 1)
+        self.assertTrue(any("首次扫描" in line for line in self.logs))
+
+    def test_replies_when_unread_after_baseline(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())          # 基线
+        transport.conversations = [conversation("张三", "在吗，想了解一下")]
+        stats = self._run(transport, self._job())  # 有新未读 → 回复
+        self.assertEqual(stats["replied"], 1)
+        self.assertEqual(len(transport.sent), 1)
+        self.assertIn(transport.sent[0], ["你好，在的", "价格 199"])
+        records = self.database.list_auto_reply_records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["state"], "sent")
+        self.assertEqual(records[0]["peer_name"], "张三")
+
+    def test_zero_unread_without_change_is_skipped(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "你好，多少钱？", unread=0)]
+        stats = self._run(transport, self._job())
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["replied"], 0)
+
+    def test_keyword_mismatch_skips(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "今天天气不错")]
+        stats = self._run(transport, self._job({"keywords": "价格\n代理"}))
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["replied"], 0)
+
+    def test_keyword_hit_replies(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "价格怎么算")]
+        stats = self._run(transport, self._job({"keywords": "价格"}))
+        self.assertEqual(stats["replied"], 1)
+
+    def test_own_template_snippet_is_skipped(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "你好，在的")]
+        stats = self._run(transport, self._job())
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["replied"], 0)
+        self.assertTrue(any("防循环" in line or "自己话术" in line for line in self.logs))
+
+    def test_conversation_cap_limits_replies(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job({"max_replies_per_conversation": 1}))
+        transport.conversations = [conversation("张三", "想了解一下")]
+        self.assertEqual(self._run(transport, self._job({"max_replies_per_conversation": 1}))["replied"], 1)
+        transport.conversations = [conversation("张三", "再说说细节")]
+        stats = self._run(transport, self._job({"max_replies_per_conversation": 1}))
+        self.assertEqual(stats["replied"], 0)
+        self.assertEqual(len(transport.sent), 1)
+
+    def test_system_conversation_is_ignored(self):
+        transport = FakeTransport([conversation("系统通知", "你的账号有风险")])
+        stats = self._run(transport, self._job())
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["skipped"], 1)
+
+    def test_card_sends_second_text_message(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "想了解一下")]
+        stats = self._run(transport, self._job({
+            "send_card": 1, "card_title": "挖客云资料", "card_url": "https://example.com/x",
+            "card_delay_seconds": 0.2,
+        }))
+        self.assertEqual(stats["replied"], 1)
+        self.assertEqual(len(transport.sent), 2)
+        self.assertEqual(transport.sent[1], "挖客云资料 https://example.com/x")
+        records = self.database.list_auto_reply_records()
+        self.assertEqual(records[0]["card_text"], "挖客云资料 https://example.com/x")
+
+    def test_skips_when_last_message_is_ours(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job())
+        transport.conversations = [conversation("张三", "在的，我发过")]
+        transport.last_is_self = True
+        stats = self._run(transport, self._job())
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(stats["skipped"], 1)
+
+    def test_template_lines_ignore_blank_rows(self):
+        self.assertEqual(template_lines("你好\n\n在的\n   "), ["你好", "在的"])
+
+
+if __name__ == "__main__":
+    unittest.main()

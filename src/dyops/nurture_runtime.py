@@ -1,0 +1,355 @@
+"""自动养号调度器。
+
+一个账号一个循环：按配置决定「重新点推荐/重新搜索」的节奏，看完一条再下滑，
+中途按概率点赞、收藏、看评论、进主页，累积到一定条数休息一段时间，直到达到
+刷视频数量上限或被用户停止。
+
+行为来源（挖客云「自动养号引流」）在 :mod:`dyops.nurture_browser` 的模块注释里
+列出了页面链路；参数默认值来自「养号配置」弹窗，见 :mod:`dyops.nurture_store`。
+
+与参考实现的差异（有意为之，会在分析报告里写明）：
+- 参考实现的矩阵模式给每个账号开独立私信专窗并行养号；这里用无头 Edge 的独立
+  context，**串行**跑多个账号，避免同时开多个浏览器进程把机器拖死。
+  「同一账号勿与自动回复同时开」的互斥提示保留。
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Dict, List
+
+from .models import SessionStatus
+from .nurture_store import parse_nurture_keywords
+from .private_message_runtime import MessageCancelled, PauseControl
+
+
+class NurtureRunner:
+    def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
+        self.database = database
+        self.credentials = credentials
+        self.transport = transport
+        self.pause = pause or PauseControl()
+        self.rng = rng or random.Random()
+
+    # ------------------------------------------------------------------ 主循环
+
+    def run(self, jobs: List[Dict[str, object]], stop_event, progress) -> Dict[str, object]:
+        summary = {"accounts": 0, "videos": 0, "likes": 0, "state": "completed"}
+        try:
+            with self.transport:
+                for job in jobs:
+                    if stop_event.is_set():
+                        break
+                    self.pause.checkpoint(stop_event)
+                    stats = self._run_account(job, stop_event, progress)
+                    summary["accounts"] += 1
+                    summary["videos"] += stats.get("videos", 0)
+                    summary["likes"] += stats.get("likes", 0)
+                    if stats.get("state") == "failed":
+                        summary["state"] = "partial"
+        except MessageCancelled as error:
+            progress("养号已停止：{}".format(error))
+            summary["state"] = "stopped"
+            return summary
+        return summary
+
+    # ------------------------------------------------------------------ 单账号
+
+    def _run_account(self, job: Dict[str, object], stop_event, progress) -> Dict[str, object]:
+        account_id = str(job.get("account_id") or "")
+        account_name = str(job.get("account_name") or account_id)
+        config = dict(job.get("config") or {})
+        mode = str(config.get("mode") or "recommend")
+        keywords = parse_nurture_keywords(config.get("keywords"))
+        counters = {
+            "videos": 0, "likes": 0, "collects": 0, "comments": 0,
+            "profiles": 0, "live_skipped": 0,
+        }
+
+        account = self.database.get_account(account_id)
+        if not account:
+            progress("[{}] 账号已删除，跳过".format(account_name))
+            return dict(counters, state="failed")
+        if account.session_status != SessionStatus.VALID.value:
+            progress("[{}] 会话状态不是有效，请先在账号管理校验后再养号".format(account_name))
+            return dict(counters, state="failed")
+        try:
+            storage = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            progress("[{}] 账号会话解密失败，跳过".format(account_name))
+            return dict(counters, state="failed")
+
+        session = self.transport.ensure_session(account, storage, stop_event, self.pause, progress)
+        if not session.get("ok"):
+            progress("[{}] {}".format(account_name, session.get("error") or "登录态不可用"))
+            self._log(account_id, account_name, "error", str(session.get("error") or ""))
+            return dict(counters, state="failed")
+
+        if mode == "keyword" and not keywords:
+            progress("[{}] 关键词养号但关键词为空，按推荐页养号继续".format(account_name))
+            mode = "recommend"
+
+        run_id = self.database.start_nurture_run(
+            account_id, account_name, mode, "\n".join(keywords),
+        )
+        self._log(account_id, account_name, "start", _mode_label(mode))
+        progress("[{}] 开始养号（{}）".format(account_name, _mode_label(mode)))
+
+        video_limit = int(config.get("video_limit") or 0)
+        reseed_every = max(1, int(config.get("reseed_every") or 20))
+        rest_every = int(config.get("rest_every") or 0)
+        watch_min = int(config.get("watch_seconds_min") or 5)
+        watch_max = max(watch_min, int(config.get("watch_seconds_max") or 20))
+        keyword_cursor = 0
+        reason = "正常结束"
+        state = "completed"
+
+        try:
+            while not stop_event.is_set():
+                self.pause.checkpoint(stop_event)
+                # 循环头 600ms 喘息（参考实现的节奏），避免连续动作过于机械。
+                self.pause.wait(0.6, stop_event)
+                if video_limit and counters["videos"] >= video_limit:
+                    reason = "达到刷视频数量上限 {}".format(video_limit)
+                    break
+
+                # 每一轮先看页面是不是被验证码拦住了（之前只在启动时查，运行中弹了不知道）
+                if hasattr(self.transport, "challenge_present") and self.transport.challenge_present(account_id):
+                    progress("[{}] 检测到验证码，正在处理（自动滑块 → 必要时转人工接管）…".format(account_name))
+                    self._log(account_id, account_name, "error", "检测到验证码，正在处理")
+                    if not self.transport.resolve_challenge_now(account_id, stop_event, self.pause, progress):
+                        reason, state = "验证码未通过，本轮结束", "failed"
+                        self._log(account_id, account_name, "error", reason)
+                        progress("[{}] 验证未通过，养号结束".format(account_name))
+                        break
+                    progress("[{}] 验证处理完成，继续养号".format(account_name))
+
+                # 每刷 reseed_every 条重新取一次内容源
+                if counters["videos"] % reseed_every == 0:
+                    opened = self._open_source(
+                        account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                    )
+                    if not opened.get("ok"):
+                        error = str(opened.get("error") or "打开内容源失败")
+                        progress("[{}] {}，养号结束".format(account_name, error))
+                        self._log(account_id, account_name, "error", error)
+                        reason, state = error, "failed"
+                        break
+                    if mode == "keyword" and keywords:
+                        keyword_cursor = (keyword_cursor + 1) % len(keywords)
+
+                if self.transport.live_current(account_id):
+                    counters["live_skipped"] += 1
+                    self._log(account_id, account_name, "skip", "跳过直播")
+                    progress("[{}] 当前是直播，跳过（不计入刷视频条数）".format(account_name))
+                    self.transport.skip_live(account_id, stop_event, self.pause)
+                    continue
+
+                # 先确认画面上真的有在播的视频；没有就别谎报「看了一条」
+                if hasattr(self.transport, "has_playable_video") and not self.transport.has_playable_video(account_id):
+                    counters["page_empty"] = counters.get("page_empty", 0) + 1
+                    self._log(account_id, account_name, "skip", "页面没有在播放的视频，重新取内容源")
+                    progress("[{}] 当前页面没有在播放的视频（不是作品播放页），重新取内容源".format(account_name))
+                    if counters["page_empty"] >= 3:
+                        reason, state = "连续 3 次都拿不到可播放的作品页", "failed"
+                        self._log(account_id, account_name, "error", reason)
+                        break
+                    opened = self._open_source(
+                        account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                    )
+                    if not opened.get("ok"):
+                        reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
+                        break
+                    continue
+                counters["page_empty"] = 0
+                counters["videos"] += 1
+                watch_seconds = self.rng.uniform(watch_min, watch_max)
+                video_id = str(getattr(self.transport, "video_signature", lambda _a: "") (account_id) or "")
+                desc = self.transport.current_video_desc(account_id)
+                progress("[{}] 观看第 {} 条 {:.0f} 秒{}".format(
+                    account_name, counters["videos"], watch_seconds,
+                    "（{}）".format(desc[:24]) if desc else "",
+                ))
+                self.transport.watch(account_id, watch_seconds, stop_event, self.pause)
+                self._log(account_id, account_name, "video", "观看 {:.0f}s".format(watch_seconds),
+                          detail="{}|{}".format(video_id, desc))
+
+                # 看完再确认一次：停留期间滑到直播就跳过，不再做互动动作。
+                if self.transport.live_current(account_id):
+                    counters["live_skipped"] += 1
+                    self._log(account_id, account_name, "skip", "观看后确认是直播，跳过互动")
+                    self.transport.skip_live(account_id, stop_event, self.pause)
+                    continue
+
+                self._maybe_actions(account_id, account_name, config, counters, stop_event, progress)
+
+                # 切下一条：切不动就重新取内容源，别把同一条重复算成两条
+                if not self.transport.next_video(account_id, stop_event, self.pause):
+                    counters["switch_fail"] = counters.get("switch_fail", 0) + 1
+                    self._log(account_id, account_name, "skip", "没能切到下一条，重新取内容源")
+                    progress("[{}] 没能切到下一条（还是同一条视频），重新取内容源".format(account_name))
+                    if counters["switch_fail"] >= 3:
+                        reason, state = "连续 3 次切不到下一条", "failed"
+                        self._log(account_id, account_name, "error", reason)
+                        break
+                    opened = self._open_source(
+                        account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                    )
+                    if not opened.get("ok"):
+                        reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
+                        break
+                    continue
+                counters["switch_fail"] = 0
+
+                if rest_every and counters["videos"] and counters["videos"] % rest_every == 0:
+                    minutes = self.rng.uniform(
+                        int(config.get("rest_minutes_min") or 10),
+                        max(int(config.get("rest_minutes_min") or 10), int(config.get("rest_minutes_max") or 20)),
+                    )
+                    progress("[{}] 已刷 {} 条，休息 {:.0f} 分钟".format(
+                        account_name, counters["videos"], minutes))
+                    self._log(account_id, account_name, "rest", "休息 {:.0f} 分钟".format(minutes))
+                    self.pause.wait(minutes * 60, stop_event)
+                else:
+                    # 每条之间 0.8~1.8 秒随机停顿（参考实现同款抖动）
+                    self.pause.wait(self.rng.uniform(0.8, 1.8), stop_event)
+        except MessageCancelled as error:
+            state, reason = "stopped", str(error)
+            progress("[{}] 养号停止：{}".format(account_name, error))
+        except Exception as error:  # noqa: BLE001 - 单账号异常不影响其它账号
+            detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__
+            state, reason = "failed", detail
+            progress("[{}] 养号异常：{}".format(account_name, detail))
+            self._log(account_id, account_name, "error", detail)
+        finally:
+            try:
+                self.database.finish_nurture_run(run_id, state, reason, counters)
+            except Exception:
+                pass
+            self._log(account_id, account_name, "stop", reason)
+            progress("[{}] 养号结束：{} 条视频，点赞 {}，收藏 {}，评论 {}，主页 {}（{}）".format(
+                account_name, counters["videos"], counters["likes"], counters["collects"],
+                counters["comments"], counters["profiles"], reason,
+            ))
+        return dict(counters, state=state)
+
+    # ------------------------------------------------------------------ 细节
+
+    def _open_source(self, account_id, account_name, mode, keywords, cursor, stop_event, progress):
+        if mode == "keyword" and keywords:
+            keyword = keywords[cursor % len(keywords)]
+            result = self.transport.search_and_open_first(account_id, keyword, stop_event, self.pause, progress)
+            if result.get("ok"):
+                progress("[{}] 关键词「{}」已打开作品".format(account_name, keyword))
+            return result
+        result = self.transport.open_recommend(account_id, stop_event, self.pause, progress)
+        if result.get("ok"):
+            progress("[{}] 已回到推荐页".format(account_name))
+        return result
+
+    def _maybe_actions(self, account_id, account_name, config, counters, stop_event, progress) -> None:
+        """按概率抽签出本条的互动动作，然后打乱顺序执行（参考实现同款）。"""
+        self.pause.checkpoint(stop_event)
+        if hasattr(self.transport, "challenge_present") and self.transport.challenge_present(account_id):
+            progress("[{}] 互动前检测到验证码，先处理验证".format(account_name))
+            self._log(account_id, account_name, "error", "互动前检测到验证码")
+            if not self.transport.resolve_challenge_now(account_id, stop_event, self.pause, progress):
+                raise MessageCancelled("验证码未通过，暂停养号")
+        planned: List[str] = []
+        if self.rng.random() * 100 < int(config.get("comment_chance") or 0):
+            planned.append("comment")
+        if self.rng.random() * 100 < int(config.get("like_chance") or 0):
+            planned.append("like")
+        if self.rng.random() * 100 < int(config.get("collect_chance") or 0):
+            planned.append("collect")
+        if self.rng.random() * 100 < int(config.get("profile_chance") or 0):
+            planned.append("profile")
+        if self.rng.random() * 100 < int(config.get("follow_chance") or 0):
+            planned.append("follow")
+        if not planned:
+            return
+        self.rng.shuffle(planned)
+        for action in planned:
+            self.pause.checkpoint(stop_event)
+            if action == "comment":
+                scrolls = self.rng.randint(
+                    int(config.get("comment_scroll_min") or 1),
+                    max(int(config.get("comment_scroll_min") or 1), int(config.get("comment_scroll_max") or 4)),
+                )
+                done = self.transport.open_comments(account_id, scrolls, stop_event, self.pause)
+                if done:
+                    counters["comments"] += 1
+                    self._log(account_id, account_name, "comment", "看评论 {} 屏".format(done))
+                    progress("[{}] 看评论区 {} 屏".format(account_name, done))
+                else:
+                    self._log(account_id, account_name, "skip", "评论区没打开")
+                    progress("[{}] 评论区没打开（没找到评论容器），已跳过".format(account_name))
+            elif action == "like":
+                if self.transport.like(account_id):
+                    counters["likes"] += 1
+                    self._log(account_id, account_name, "like", "点赞")
+                    progress("[{}] 点赞".format(account_name))
+                else:
+                    self._log(account_id, account_name, "skip", "点赞未生效（按钮状态没变化）")
+                    progress("[{}] 点赞未生效：按钮状态没变化，已跳过".format(account_name))
+            elif action == "collect":
+                if self.transport.collect(account_id):
+                    counters["collects"] += 1
+                    self._log(account_id, account_name, "collect", "收藏")
+                    progress("[{}] 收藏".format(account_name))
+                else:
+                    self._log(account_id, account_name, "skip", "收藏未生效（按钮状态没变化）")
+                    progress("[{}] 收藏未生效：按钮状态没变化，已跳过".format(account_name))
+            elif action == "follow":
+                if hasattr(self.transport, "follow") and self.transport.follow(account_id):
+                    counters["follows"] = counters.get("follows", 0) + 1
+                    self._log(account_id, account_name, "follow", "关注作者")
+                    progress("[{}] 关注作者".format(account_name))
+                else:
+                    self._log(account_id, account_name, "skip", "关注未生效（按钮没变成已关注）")
+                    progress("[{}] 关注未生效，已跳过".format(account_name))
+            elif action == "profile":
+                profile_scrolls = self.rng.randint(
+                    int(config.get("profile_scroll_min") or 1),
+                    max(int(config.get("profile_scroll_min") or 1), int(config.get("profile_scroll_max") or 4)),
+                )
+                stay = self.rng.uniform(
+                    int(config.get("profile_stay_min") or 2),
+                    max(int(config.get("profile_stay_min") or 2), int(config.get("profile_stay_max") or 6)),
+                )
+                if self.transport.visit_profile(account_id, profile_scrolls, stay, stop_event, self.pause):
+                    counters["profiles"] += 1
+                    self._log(account_id, account_name, "profile", "进主页 {:.0f}s".format(stay))
+                    progress("[{}] 进主页停留 {:.0f} 秒".format(account_name, stay))
+                else:
+                    self._log(account_id, account_name, "skip", "没能进入作者主页")
+                    progress("[{}] 没能进入作者主页，已跳过".format(account_name))
+
+    def _log(self, account_id: str, account_name: str, kind: str, message: str, detail: str = "") -> None:
+        try:
+            self.database.append_nurture_event(account_id, account_name, kind, message, detail)
+            limit = int(self.database.get_setting("log_retain_limit", "2000") or 2000)
+            if self.database.count_nurture_events() >= limit:
+                self.database.trim_nurture_history(limit)
+        except Exception:
+            pass
+
+
+def _mode_label(mode: str) -> str:
+    return "关键词养号" if mode == "keyword" else "推荐页养号"
+
+
+def build_jobs(database, account_ids) -> List[Dict[str, object]]:
+    jobs: List[Dict[str, object]] = []
+    for account_id in account_ids:
+        account = database.get_account(account_id)
+        if not account:
+            continue
+        jobs.append(
+            {
+                "account_id": account.id,
+                "account_name": account.nickname or account.id,
+                "config": database.get_nurture_config(account.id),
+            }
+        )
+    return jobs

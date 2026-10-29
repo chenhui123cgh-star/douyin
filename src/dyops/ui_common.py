@@ -7,10 +7,10 @@ import time
 from html import escape
 from typing import Dict
 
-from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionButton, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QPushButton, QStyle, QStyleOptionButton, QTextBrowser, QVBoxLayout, QWidget
 
 from .models import (
     SessionStatus,
@@ -41,6 +41,8 @@ NAVIGATION_ICONS = {
     "用户筛选": '<path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/>',
     "私信任务": '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
     "私信内容": '<path d="M4 4h16v12H5.5L4 17.5Z"/><path d="M8 8h8M8 12h5"/>',
+    "自动回复": '<path d="M3 5h18v10H8l-5 4Z"/><path d="M8 9h8"/><path d="M8 12h5"/><path d="m17 17 2 4 2-4"/>',
+    "自动养号": '<path d="M12 22V12"/><path d="M12 12C12 7 8 4 4 4c0 4 3 8 8 8Z"/><path d="M12 12c0-4 3-7 8-7 0 4-3 7-8 7Z"/><path d="M7 22h10"/>',
     "任务中心": '<path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="m3 17 2 2 4-4"/><path d="M13 18h8"/><path d="M13 12h8"/>',
     "数据结果": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
     "系统设置": '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
@@ -169,6 +171,84 @@ def show_floating_toast(
     toast._dismiss_timer = timer
 
 
+class FlowLayout(QLayout):
+    """自动换行的流式布局：一行放不下就换行（账号卡片用，避免一个账号占一整行）。
+
+    实现参考 Qt 官方 Flow Layout 示例，按控件 sizeHint 依次摆放，
+    父容器宽度变化时自动重排。
+    """
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 8) -> None:
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(margin, margin, margin, margin)
+        self.setSpacing(spacing)
+
+    def addItem(self, item) -> None:  # noqa: N802 - Qt 接口
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+
+    def _do_layout(self, rect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        spacing = self.spacing()
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None:
+                hint = item.sizeHint()
+            else:
+                hint = item.sizeHint()
+            next_x = x + hint.width() + spacing
+            if next_x - spacing > effective.right() and line_height > 0:
+                x = effective.x()
+                y = y + line_height + spacing
+                next_x = x + hint.width() + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
 class PlaceholderPage(QWidget):
     def __init__(self, title: str, description: str, parent=None) -> None:
         super().__init__(parent)
@@ -265,7 +345,8 @@ class CollectionLogPanel(QFrame):
         self.output.setReadOnly(True)
         self.output.setOpenExternalLinks(False)
         self.output.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
-        self.output.document().setMaximumBlockCount(3000)
+        self._max_lines = 3000
+        self.output.document().setMaximumBlockCount(self._max_lines)
         self.output.installEventFilter(self)
         layout.addWidget(self.output, 1)
         self.output.viewport().installEventFilter(self)
@@ -286,6 +367,17 @@ class CollectionLogPanel(QFrame):
         self.close_button.hide()
         self.close_button.clicked.connect(self.hide)
         self.hide()
+
+    def set_max_lines(self, lines: int) -> None:
+        """日志面板最多保留多少行（系统设置里的「日志保留条数」）。"""
+        try:
+            value = int(lines)
+        except (TypeError, ValueError):
+            return
+        if value <= 0:
+            return
+        self._max_lines = value
+        self.output.document().setMaximumBlockCount(value)
 
     def append(self, message: str) -> None:
         message = self._sanitize_message(str(message or ""))

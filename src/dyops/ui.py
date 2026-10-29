@@ -25,17 +25,23 @@ from .ui_common import (
     show_floating_toast,
 )
 from .ui_accounts import AccountsPage
+from .ui_auto_reply import AutoReplyPage, AutoReplyConfigDialog
 from .ui_comment import CommentCollectionPage
 from .ui_main import MainWindow
+from .ui_nurture import NurturePage, NurtureConfigDialog
 from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
 from .ui_video import VideoCollectionPage
 
 __all__ = [
     "AccountsPage",
+    "AutoReplyConfigDialog",
+    "AutoReplyPage",
     "CollectionLogPanel",
     "CommentCollectionPage",
     "MainWindow",
+    "NurtureConfigDialog",
+    "NurturePage",
     "OverviewPage",
     "PlaceholderPage",
     "PrivateMessageContentPage",

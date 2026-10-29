@@ -1105,7 +1105,19 @@ def expand_visible_comment_replies(page: Page, limit: int, stop_event=None) -> i
 class EdgeBrowserService:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self.mute_browser_audio = True
         self.auto_solve_captcha = False
+
+    def set_mute_audio(self, enabled: bool) -> None:
+        """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""
+        self.mute_browser_audio = bool(enabled)
+
+    def launch_args(self):
+        """启动 Chromium 的通用参数（目前只有静音开关）。"""
+        args = []
+        if getattr(self, "mute_browser_audio", True):
+            args.append("--mute-audio")
+        return args
 
     def set_auto_solve(self, enabled: bool) -> None:
         """运行时开关：是否在检测到验证码时先尝试自动滑块验证。"""

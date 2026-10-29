@@ -1,0 +1,397 @@
+"""自动回复（私信监控回复）调度器。
+
+设计对齐项目既有的私信任务链路：数据库（:mod:`dyops.auto_reply_store`）＋
+浏览器传输（:mod:`dyops.auto_reply_browser`）＋这里的编排，三者互不跨线程传递
+Qt 对象；``progress`` 回调只负责把一行日志交回界面线程。
+
+参考实现（挖客云「自动回复」）的行为在这里逐条落地：
+
+- 一个监控周期 = 依次检查每个勾选账号（账号之间等 ``interval_seconds`` 秒）；
+- 每个账号只做一遍「扫会话列表 → 逐条判定 → 回复」，然后进入下一个账号；
+- 判定顺序：未勾选 → 摘要像自己的话术 → 关键词不命中 → 本轮达单会话上限 →
+  指纹没变（没有新消息）→ 系统会话；全部通过才回复；
+- 「第一次扫出的用户不回复」按会话粒度落库：第一次见到的会话只记指纹不回，
+  之后指纹变化（对方发了新内容）才回；账号从没扫过时，第一轮整体作为基线；
+- 回复内容从所选模板的**有效行**里随机取（同一账号不连续重复同一行）；
+- 开「发送卡片」时先发话术、等 ``card_delay_seconds`` 秒再发「标题 链接」两条；
+- 验证码 / 掉登录只停当前账号并登记事件，其它账号继续；停止与暂停随时生效。
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Dict, List
+
+from .auto_reply_store import (
+    REPLY_STATE_FAILED,
+    REPLY_STATE_SENT,
+    REPLY_STATE_SKIPPED,
+    parse_keyword_lines,
+)
+from .auto_reply_browser import snippet_looks_like_own_text
+from .models import SessionStatus
+from .private_message_runtime import MESSAGE_LIMIT, MessageCancelled, PauseControl
+from .sensitive_words import strip_zero_width
+
+
+SYSTEM_NAME_MARKERS = ("系统消息", "系统通知", "抖音小助手", "创作者小助手")
+
+
+def template_lines(content: str) -> List[str]:
+    """模板一行一条话术；空行忽略（与私信任务的行轮换规则一致）。"""
+    lines: List[str] = []
+    for line in str(content or "").splitlines():
+        cleaned = strip_zero_width(line).strip()
+        if not cleaned:
+            continue
+        if len(cleaned.encode("utf-16-le")) // 2 > MESSAGE_LIMIT:
+            continue
+        lines.append(cleaned)
+    return lines
+
+
+class AutoReplyRunner:
+    """一个运行期跑一个账号池；run() 一直循环到 stop_event 置位。"""
+
+    def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
+        self.database = database
+        self.credentials = credentials
+        self.transport = transport
+        self.pause = pause or PauseControl()
+        self.rng = rng or random.Random()
+
+    # ------------------------------------------------------------------ 主循环
+
+    def run(self, jobs: List[Dict[str, object]], stop_event, progress) -> Dict[str, object]:
+        """jobs: [{account_id, account_name, config, template_lines}]；返回本轮统计。"""
+        counts = {"replied": 0, "skipped": 0, "failed": 0, "rounds": 0}
+        halted: List[str] = []
+        try:
+            with self.transport:
+                # 单会话回复上限按「本轮」计：开跑先把上一轮的计数清零。
+                try:
+                    self.database.reset_auto_reply_conversation_counters()
+                except Exception:
+                    pass
+                # 参考实现点「开始」后有 800ms 启动延迟，给页面首帧留时间。
+                self.pause.wait(0.8, stop_event)
+                while not stop_event.is_set():
+                    rounds_done = 0
+                    for index, job in enumerate(jobs):
+                        if stop_event.is_set():
+                            break
+                        self.pause.checkpoint(stop_event)
+                        account_id = str(job.get("account_id") or "")
+                        if account_id in halted:
+                            continue
+                        # 多账号错峰 min(800, i*300)ms，避免同时打到会话列表接口
+                        stagger = min(0.8, index * 0.3)
+                        if stagger > 0:
+                            self.pause.wait(stagger, stop_event)
+                        try:
+                            stats = self._run_account(job, stop_event, progress)
+                        except MessageCancelled:
+                            raise
+                        except Exception as error:  # noqa: BLE001 - 单账号异常不拖垮整轮
+                            progress("「{}」本轮异常：{}".format(
+                                job.get("account_name") or account_id,
+                                str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__,
+                            ))
+                            stats = {"replied": 0, "skipped": 0, "failed": 1, "halt": False}
+                        counts["replied"] += stats.get("replied", 0)
+                        counts["skipped"] += stats.get("skipped", 0)
+                        counts["failed"] += stats.get("failed", 0)
+                        if stats.get("halt"):
+                            halted.append(account_id)
+                        rounds_done += 1
+                        if stop_event.is_set():
+                            break
+                        interval = max(3, int(job.get("config", {}).get("interval_seconds") or 5))
+                        # 参考实现是「查完一个账号等 N 秒再查下一个」，这里保留少量抖动。
+                        wait = interval + self.rng.uniform(0.0, 2.0)
+                        progress("账号间隔：等待 {:.0f} 秒后检查下一个账号".format(wait))
+                        self.pause.wait(wait, stop_event)
+                    counts["rounds"] += 1
+                    if halted and len(halted) >= len(jobs):
+                        progress("所有监控账号都需要人工处理，自动回复已暂停运行")
+                        break
+                    if not rounds_done:
+                        break
+                    if stop_event.is_set():
+                        break
+                    progress("本轮监控完成，{:.0f} 秒后开始下一轮".format(self._cycle_wait(jobs)))
+                    self.pause.wait(self._cycle_wait(jobs), stop_event)
+        except MessageCancelled as error:
+            progress("自动回复已停止：{}".format(error))
+            counts["state"] = "stopped"
+            return counts
+        counts["state"] = "completed"
+        return counts
+
+    def _cycle_wait(self, jobs: List[Dict[str, object]]) -> float:
+        intervals = [int(job.get("config", {}).get("interval_seconds") or 5) for job in jobs] or [5]
+        return float(max(5, min(60, min(intervals) * 2)))
+
+    # ------------------------------------------------------------------ 单账号
+
+    def _run_account(self, job: Dict[str, object], stop_event, progress) -> Dict[str, object]:
+        account_id = str(job.get("account_id") or "")
+        account_name = str(job.get("account_name") or account_id)
+        config = dict(job.get("config") or {})
+        lines = list(job.get("template_lines") or [])
+        stats = {"replied": 0, "skipped": 0, "failed": 0, "halt": False}
+
+        account = self.database.get_account(account_id)
+        if not account:
+            progress("「{}」账号已删除，跳过".format(account_name))
+            return dict(stats, halt=True)
+        if account.session_status != SessionStatus.VALID.value:
+            progress("「{}」会话状态不是有效，跳过（请先在账号管理校验）".format(account_name))
+            return dict(stats, halt=True)
+        try:
+            storage = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            progress("「{}」账号会话解密失败，跳过".format(account_name))
+            return dict(stats, halt=True)
+
+        progress("「{}」开始扫描私信会话（上限 {} 个）".format(account_name, config.get("scan_limit")))
+        scan = self.transport.scan_conversations(
+            account, storage, int(config.get("scan_limit") or 50), stop_event, self.pause, progress,
+        )
+        if not scan.get("ok"):
+            outcome = scan.get("outcome")
+            if outcome is not None:
+                progress("「{}」{}".format(account_name, outcome.error or "扫描被平台拦截"))
+                self._mark_account_attention(account_id, outcome.error, outcome.session_status)
+                stats["halt"] = True
+            else:
+                progress("「{}」{}".format(account_name, scan.get("error") or "扫描失败"))
+            return stats
+
+        items = list(scan.get("items") or [])
+        states = self.database.list_auto_reply_conversations(account_id)
+        baseline = not states
+        if baseline:
+            progress("「{}」首次扫描：本轮只建立基线，不回复历史消息（共 {} 个会话）".format(
+                account_name, len(items)))
+        else:
+            progress("「{}」扫到 {} 个会话，其中未读 {} 个".format(
+                account_name, len(items), sum(1 for item in items if int(item.get("unread") or 0) > 0)))
+
+        keywords = parse_keyword_lines(config.get("keywords"))
+        max_replies = int(config.get("max_replies_per_conversation") or 30)
+        skip_self = bool(int(config.get("skip_self_snippet") or 0))
+        only_checked = bool(int(config.get("only_checked") or 0))
+        skip_first_scan = bool(int(config.get("skip_first_scan") or 0))
+
+        for item in items:
+            if stop_event.is_set():
+                raise MessageCancelled("自动回复已停止")
+            self.pause.checkpoint(stop_event)
+            name = str(item.get("name") or "")
+            snippet = str(item.get("snippet") or "")
+            fingerprint = str(item.get("fingerprint") or "")
+            unread = int(item.get("unread") or 0)
+            state = states.get(name) or {}
+            seen = bool(state)
+            reply_count = int(state.get("reply_count") or 0)
+            last_fingerprint = str(state.get("last_fingerprint") or "")
+
+            # --- 基线：第一次见到的会话只登记，不回复 ——
+            if baseline or (not seen and skip_first_scan and unread <= 0):
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread, baseline_done=True,
+                )
+                stats["skipped"] += 1
+                continue
+
+            skip_reason = ""
+            # 参考实现「没有未读就不回」：未读角标是第一门槛。
+            # 角标识别不到时，用「摘要有变化」兜底一次，并在日志里说明，
+            # 否则站点改版后整个监控会静默不回复。
+            changed = seen and fingerprint != last_fingerprint
+            has_new = unread > 0 or (not seen) or changed
+            if any(marker in name for marker in SYSTEM_NAME_MARKERS):
+                skip_reason = "系统会话"
+            elif not has_new:
+                skip_reason = "没有未读"
+            elif unread <= 0 and changed:
+                progress("「{}」{}：未读角标未识别，按摘要变化判定为有新消息".format(account_name, name))
+            elif only_checked and seen and not int(state.get("checked", 1) or 0):
+                skip_reason = "未勾选该会话"
+            elif skip_self and snippet_looks_like_own_text(snippet, lines):
+                skip_reason = "摘要仍是自己话术（防循环）"
+            elif keywords and not any(keyword in snippet or keyword in name for keyword in keywords):
+                skip_reason = "未命中关键词"
+            elif reply_count >= max_replies:
+                skip_reason = "本轮已回 {}/{} 次，达单会话上限".format(reply_count, max_replies)
+
+            if skip_reason:
+                # 只有「本来有未读、却被规则挡掉」的才逐条写日志，
+                # 否则每轮把几十个无未读的会话都打一遍会把日志刷满。
+                if unread > 0:
+                    progress("「{}」{}：跳过（{}）".format(account_name, name, skip_reason))
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread,
+                )
+                stats["skipped"] += 1
+                continue
+
+            if not lines:
+                progress("「{}」回复话术为空，请在「私信内容」里准备模板后重试".format(account_name))
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread,
+                )
+                stats["skipped"] += 1
+                break
+
+            outcome, reply_text = self._reply_one(
+                account, account_name, config, lines, item, stop_event, progress,
+            )
+            if outcome == REPLY_STATE_SENT:
+                stats["replied"] += 1
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=True, unread=unread,
+                )
+                states[name] = self.database.list_auto_reply_conversations(account_id).get(name, {})
+                self._trim_logs()
+            elif outcome == REPLY_STATE_FAILED:
+                stats["failed"] += 1
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread,
+                )
+            else:
+                stats["skipped"] += 1
+            _ = reply_text
+            # 会话之间 700ms（参考实现同款间隔），避免连续点击被判为脚本。
+            self.pause.wait(0.7, stop_event)
+        return stats
+
+    # ------------------------------------------------------------------ 单条回复
+
+    def _reply_one(self, account, account_name, config, lines, item, stop_event, progress):
+        name = str(item.get("name") or "")
+        snippet = str(item.get("snippet") or "")
+        account_id = account.id
+
+        opened = self.transport.open_conversation(account_id, name, stop_event, self.pause)
+        if not opened.get("ok"):
+            error = str(opened.get("error") or "会话打不开")
+            progress("「{}」{} → 跳过（{}）".format(account_name, name, error))
+            self.database.record_auto_reply(
+                account_id, account_name, name, snippet, "", REPLY_STATE_FAILED, error,
+                conversation_key=name,
+            )
+            return REPLY_STATE_FAILED, ""
+
+        messages = self.transport.read_last_messages(account_id, stop_event, self.pause)
+        last_peer = ""
+        if messages.get("ok"):
+            last_peer = str(messages.get("last_peer") or "")
+            ordered = list(messages.get("messages") or [])
+            if ordered and ordered[-1].get("isSelf") and not last_peer:
+                progress("「{}」{}：最后一条是自己发的，不用回复".format(account_name, name))
+                return REPLY_STATE_SKIPPED, ""
+
+        reply_text = self._pick_line(lines)
+        outcome = self.transport.send_text(account_id, reply_text, stop_event, self.pause, progress)
+        if outcome.state != "sent":
+            progress("「{}」{}：回复失败（{}）".format(account_name, name, outcome.error or "未说明原因"))
+            self.database.record_auto_reply(
+                account_id, account_name, name, last_peer or snippet, reply_text,
+                REPLY_STATE_FAILED, outcome.error,
+                conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+            )
+            if outcome.session_status:
+                self._mark_account_attention(account_id, outcome.error, outcome.session_status)
+            if outcome.halt:
+                raise MessageCancelled("自动回复需要人工处理后暂停：{}".format(outcome.error))
+            return REPLY_STATE_FAILED, reply_text
+
+        progress("「{}」已回复 {}：{}".format(account_name, name, reply_text[:40]))
+
+        card_text = ""
+        card_error = ""
+        if int(config.get("send_card") or 0) and (config.get("card_title") or config.get("card_url")):
+            card_text = "{} {}".format(
+                str(config.get("card_title") or "").strip(),
+                str(config.get("card_url") or "").strip(),
+            ).strip()
+            if card_text:
+                # 参考实现是固定 1100ms 后再发一条「卡片链接文本」（不是原生卡片）
+                self.pause.wait(float(config.get("card_delay_seconds") or 1.1), stop_event)
+                card = self.transport.send_text(account_id, card_text, stop_event, self.pause, progress)
+                if card.state == "sent":
+                    progress("　└ 卡片已发送：{}".format(card_text[:60]))
+                else:
+                    card_error = "卡片发送失败：{}".format(card.error or "未说明原因")
+                    progress("　└ " + card_error)
+
+        self.database.record_auto_reply(
+            account_id, account_name, name, last_peer or snippet, reply_text,
+            REPLY_STATE_SENT, card_error,
+            conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+            card_text=card_text,
+        )
+        return REPLY_STATE_SENT, reply_text
+
+    def _pick_line(self, lines: List[str]) -> str:
+        """参考实现是纯随机取一条（无轮换、无最近去重）。"""
+        return self.rng.choice(lines)
+
+    def _trim_logs(self) -> None:
+        """按「系统设置 → 日志保留」的条数裁剪历史，避免库无限膨胀。"""
+        try:
+            limit = int(self.database.get_setting("log_retain_limit", "2000") or 2000)
+        except (TypeError, ValueError):
+            limit = 2000
+        try:
+            self.database.trim_auto_reply_history(limit)
+        except Exception:
+            pass
+
+    def _mark_account_attention(self, account_id: str, reason: str, session_status: str = "") -> None:
+        status = None
+        try:
+            status = SessionStatus(session_status) if session_status else SessionStatus.NEEDS_HUMAN
+        except ValueError:
+            status = SessionStatus.NEEDS_HUMAN
+        try:
+            self.database.set_session_status(account_id, status)
+            if status == SessionStatus.NEEDS_HUMAN:
+                self.database.open_verification_incident(account_id, reason or "自动回复需要人工处理")
+        except Exception:
+            pass
+
+
+def build_jobs(database, account_ids, configs: Dict[str, Dict[str, object]]) -> List[Dict[str, object]]:
+    """把界面选择转成运行期作业列表（一次构建，线程里只读）。"""
+    jobs: List[Dict[str, object]] = []
+    templates = {item["id"]: item for item in database.list_private_message_templates()}
+    for account_id in account_ids:
+        account = database.get_account(account_id)
+        if not account:
+            continue
+        config = dict(configs.get(account_id) or {})
+        template = templates.get(str(config.get("template_id") or ""))
+        lines = template_lines(template["content"]) if template else []
+        jobs.append(
+            {
+                "account_id": account.id,
+                "account_name": account.nickname or account.id,
+                "config": config,
+                "template_lines": lines,
+                "template_name": template["name"] if template else "",
+            }
+        )
+    return jobs

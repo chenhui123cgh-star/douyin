@@ -525,15 +525,20 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 9)
+            self.assertEqual(window.stack.count(), 11)
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
             self.assertEqual(window.stack.widget(4), window.private_message_page)
             self.assertEqual(window.stack.widget(5), window.private_message_content_page)
+            # 新增的两个互动运营页：自动回复 / 自动养号
+            self.assertEqual(window.stack.widget(6), window.auto_reply_page)
+            self.assertEqual(window.stack.widget(7), window.nurture_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
             self.assertIn("私信内容", [button.text() for button in window.nav_buttons])
+            self.assertIn("自动回复", [button.text() for button in window.nav_buttons])
+            self.assertIn("自动养号", [button.text() for button in window.nav_buttons])
             template_id = database.save_private_message_template(
                 "首次联系", "你好，{昵称}\n欢迎关注"
             )

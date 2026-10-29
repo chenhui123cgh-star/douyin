@@ -30,6 +30,8 @@ class SettingsPage(QWidget):
 
     proxy_list_changed = Signal(list)
     auto_solve_changed = Signal(bool)
+    mute_audio_changed = Signal(bool)
+    log_retention_changed = Signal(int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -188,12 +190,79 @@ class SettingsPage(QWidget):
         auto_save_row.addWidget(self.save_auto_btn)
         auto_lay.addLayout(auto_save_row)
         t3.addWidget(auto_card)
+
+        mute_card = QFrame()
+        mute_card.setObjectName("collectionControls")
+        mute_lay = QVBoxLayout(mute_card)
+        mute_lay.setContentsMargins(16, 14, 16, 14)
+        mute_lay.setSpacing(10)
+        mtitle = QLabel("浏览器声音")
+        mtitle.setObjectName("panelTitle")
+        mute_lay.addWidget(mtitle)
+        mform = QFormLayout()
+        mform.setSpacing(10)
+        mform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.mute_audio_check = QCheckBox("运行抖音时静音浏览器（默认开启）")
+        self.mute_audio_check.setToolTip(
+            "养号/私信等功能自动打开的 Edge 窗口会被静音，刷视频不会突然出声。"
+        )
+        self.mute_audio_check.setChecked(True)
+        mform.addRow("静音", self.mute_audio_check)
+        mute_lay.addLayout(mform)
+        mtip = QLabel("只影响程序自己打开的浏览器窗口，不影响你平时使用的 Edge。保存后对新启动的窗口生效。")
+        mtip.setObjectName("mutedLabel")
+        mtip.setWordWrap(True)
+        mute_lay.addWidget(mtip)
+        mute_save_row = QHBoxLayout()
+        mute_save_row.addStretch(1)
+        self.save_mute_btn = QPushButton("保存声音设置")
+        self.save_mute_btn.setObjectName("primaryButton")
+        mute_save_row.addWidget(self.save_mute_btn)
+        mute_lay.addLayout(mute_save_row)
+        t3.addWidget(mute_card)
+
+        retention_card = QFrame()
+        retention_card.setObjectName("collectionControls")
+        r_lay = QVBoxLayout(retention_card)
+        r_lay.setContentsMargins(16, 14, 16, 14)
+        r_lay.setSpacing(10)
+        rtitle = QLabel("日志保留")
+        rtitle.setObjectName("panelTitle")
+        r_lay.addWidget(rtitle)
+        rform = QFormLayout()
+        rform.setSpacing(10)
+        rform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.log_keep_spin = QSpinBox()
+        self.log_keep_spin.setRange(100, 20000)
+        self.log_keep_spin.setSingleStep(100)
+        self.log_keep_spin.setValue(2000)
+        self.log_keep_spin.setSuffix(" 条")
+        rform.addRow("每个列表保留", self.log_keep_spin)
+        r_lay.addLayout(rform)
+        rtip = QLabel(
+            "自动回复的「回复记录 / 会话用户」、自动养号的「养号记录 / 逐条事件」，"
+            "以及各页面底部运行日志，都只保留最新这么多条，超出的自动删除。"
+            "采集到的视频、评论、私信目标和模板不受影响。"
+        )
+        rtip.setObjectName("mutedLabel")
+        rtip.setWordWrap(True)
+        r_lay.addWidget(rtip)
+        r_save_row = QHBoxLayout()
+        r_save_row.addStretch(1)
+        self.save_retention_btn = QPushButton("保存并立即清理")
+        self.save_retention_btn.setObjectName("primaryButton")
+        r_save_row.addWidget(self.save_retention_btn)
+        r_lay.addLayout(r_save_row)
+        t3.addWidget(retention_card)
+
         t3.addStretch(1)
         self.tabs.addTab(tab3, "自动验证")
 
         # 信号
         self.save_global_btn.clicked.connect(self._on_save_global)
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
+        self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
+        self.save_retention_btn.clicked.connect(self._on_save_log_retention)
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
         self.verify_all_btn.clicked.connect(self._on_verify)
@@ -208,6 +277,13 @@ class SettingsPage(QWidget):
             return
         enabled = self._database.get_setting("auto_solve_captcha", "1") == "1"
         self.auto_solve_check.setChecked(enabled)
+        muted = self._database.get_setting("mute_browser_audio", "1") == "1"
+        self.mute_audio_check.setChecked(muted)
+        try:
+            keep = int(self._database.get_setting("log_retain_limit", "2000") or 2000)
+        except (TypeError, ValueError):
+            keep = 2000
+        self.log_keep_spin.setValue(max(100, min(20000, keep)))
 
     def _sync_global_combo(self) -> None:
         current = self.global_proxy_combo.currentData()
@@ -257,6 +333,42 @@ class SettingsPage(QWidget):
             buttons=[("确定", "accept")],
         ).exec()
 
+    def _on_save_mute_audio(self) -> None:
+        if self._database is None:
+            return
+        enabled = self.mute_audio_check.isChecked()
+        self._database.set_setting("mute_browser_audio", "1" if enabled else "0")
+        self.mute_audio_changed.emit(enabled)
+        # 保存后给出明确反馈，避免"点了没反应、不知道有没有存"
+        show_floating_toast(
+            self,
+            "已保存：以后打开的浏览器{}".format("静音" if enabled else "会播放声音"),
+        )
+
+    def _on_save_log_retention(self) -> None:
+        if self._database is None:
+            return
+        keep = int(self.log_keep_spin.value())
+        self._database.set_setting("log_retain_limit", str(keep))
+        removed = {"records": 0, "conversations": 0, "runs": 0, "events": 0}
+        try:
+            removed.update(self._database.trim_auto_reply_history(keep))
+        except Exception:
+            pass
+        try:
+            removed.update(self._database.trim_nurture_history(keep))
+        except Exception:
+            pass
+        self.log_retention_changed.emit(keep)
+        show_floating_toast(
+            self,
+            "已保存：各列表保留最新 {} 条；本次清理 {}".format(
+                keep,
+                removed.get("records", 0) + removed.get("conversations", 0)
+                + removed.get("runs", 0) + removed.get("events", 0),
+            ),
+        )
+
     def _on_save_auto_solve(self) -> None:
         if self._database is None:
             show_floating_toast(self, "数据库未就绪，无法保存。", "error")
@@ -264,6 +376,7 @@ class SettingsPage(QWidget):
         enabled = self.auto_solve_check.isChecked()
         self._database.set_setting("auto_solve_captcha", "1" if enabled else "0")
         self.auto_solve_changed.emit(enabled)
+        show_floating_toast(self, "已保存：自动滑块验证{}".format("已开启" if enabled else "已关闭"))
         show_floating_toast(
             self,
             "自动滑块验证已{}。".format("开启" if enabled else "关闭"),

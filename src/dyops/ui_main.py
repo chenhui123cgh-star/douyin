@@ -11,6 +11,10 @@ from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .browser import BrowserTaskCancelled, EdgeBrowserService
+from .auto_reply_browser import AutoReplyBrowserTransport
+from .auto_reply_runtime import AutoReplyRunner, build_jobs as build_auto_reply_jobs
+from .nurture_browser import NurtureBrowserTransport
+from .nurture_runtime import NurtureRunner, build_jobs as build_nurture_jobs
 from .database import (
     Database,
 )
@@ -39,7 +43,9 @@ from .ui_common import (
     NAVIGATION_ICONS,
 )
 from .ui_accounts import AccountsPage
+from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
+from .ui_nurture import NurturePage
 from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
 from .ui_settings import SettingsPage
@@ -70,6 +76,8 @@ class MainWindow(QMainWindow):
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
         self._private_pause = None
+        self._auto_reply_pause = None
+        self._nurture_pause = None
         self._private_verification_dialog = None
         # 任务结束提醒用的托盘图标，首次需要时再建，保持引用避免被回收
         self._tray_icon: Optional[QSystemTrayIcon] = None
@@ -231,6 +239,15 @@ class MainWindow(QMainWindow):
         self.browser_service.set_auto_solve(
             database.get_setting("auto_solve_captcha", "1") == "1"
         )
+        self.browser_service.set_mute_audio(
+            database.get_setting("mute_browser_audio", "1") == "1"
+        )
+        self.settings_page.mute_audio_changed.connect(self.browser_service.set_mute_audio)
+        self.settings_page.log_retention_changed.connect(self._apply_log_retention)
+        self.auto_reply_page = AutoReplyPage()
+        self.auto_reply_page.set_database(database)
+        self.nurture_page = NurturePage()
+        self.nurture_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
@@ -238,15 +255,24 @@ class MainWindow(QMainWindow):
             ("评论采集", self.comment_page),
             ("私信任务", self.private_message_page),
             ("私信内容", self.private_message_content_page),
+            ("自动回复", self.auto_reply_page),
+            ("自动养号", self.nurture_page),
             ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
             ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
             ("系统设置", self.settings_page),
         ]
+        # 分组标题按页面名挂靠：这样以后插入/删除页面不用再改索引常量。
+        section_before = {
+            "概览": "工作台",
+            "视频采集": "采集流程",
+            "自动回复": "互动运营",
+            "任务中心": "系统",
+        }
 
         self.nav_buttons: List[QPushButton] = []
         for index, (label, page) in enumerate(pages):
-            if index in (0, 2, 6):
-                section_text = {0: "工作台", 2: "采集流程", 6: "系统"}[index]
+            section_text = section_before.get(label)
+            if section_text:
                 section = QLabel(section_text)
                 section.setObjectName("navSection")
                 sidebar_layout.addWidget(section)
@@ -260,6 +286,11 @@ class MainWindow(QMainWindow):
             sidebar_layout.addWidget(button)
             self.nav_buttons.append(button)
             self.stack.addWidget(page)
+
+        # 页面都建好后再把「日志保留条数」套到各页面日志面板
+        self._apply_log_retention(
+            int(database.get_setting("log_retain_limit", "2000") or 2000), trim=False
+        )
 
         sidebar_layout.addStretch(1)
 
@@ -368,6 +399,13 @@ class MainWindow(QMainWindow):
         self.private_message_page.start_requested.connect(self.start_private_message_task)
         self.private_message_page.pause_requested.connect(self.pause_private_message_task)
         self.private_message_page.stop_requested.connect(self.stop_current_task)
+        self.auto_reply_page.start_requested.connect(self.start_auto_reply_task)
+        self.auto_reply_page.pause_requested.connect(self.pause_auto_reply_task)
+        self.auto_reply_page.stop_requested.connect(self.stop_current_task)
+        self.auto_reply_page.refresh_requested.connect(self.refresh_auto_reply_page)
+        self.nurture_page.start_requested.connect(self.start_nurture_task)
+        self.nurture_page.stop_requested.connect(self.stop_current_task)
+        self.nurture_page.refresh_requested.connect(self.refresh_nurture_page)
         self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
@@ -391,6 +429,12 @@ class MainWindow(QMainWindow):
             self._comment_refresh_dirty = False
         elif self.stack.widget(index) is self.private_message_page:
             self.private_message_page.load_targets()
+        elif self.stack.widget(index) is self.auto_reply_page:
+            self.auto_reply_page.refresh_records()
+            self.auto_reply_page.refresh_conversations()
+            self.auto_reply_page.refresh_template_choices()
+        elif self.stack.widget(index) is self.nurture_page:
+            self.nurture_page.refresh_records()
 
     def _video_tab_changed(self, index: int) -> None:
         if index != 1:
@@ -401,6 +445,8 @@ class MainWindow(QMainWindow):
         accounts = self.database.list_accounts()
         self.accounts_page.set_accounts(accounts)
         self.video_page.set_accounts(accounts)
+        self.auto_reply_page.set_accounts(accounts)
+        self.nurture_page.set_accounts(accounts)
         self.overview_page.update_counts(accounts)
         valid = sum(1 for item in accounts if item.session_status == SessionStatus.VALID.value)
         waiting = sum(
@@ -498,6 +544,33 @@ class MainWindow(QMainWindow):
             surface=self.private_message_page,
         )
 
+    def _apply_log_retention(self, limit: int, trim: bool = True) -> None:
+        """把「日志保留条数」应用到各页面日志面板；trim=True 时顺手裁剪数据库历史。"""
+        try:
+            keep = max(100, int(limit))
+        except (TypeError, ValueError):
+            keep = 2000
+        for page in (
+            self.video_page, self.comment_page, self.private_message_page,
+            self.auto_reply_page, self.nurture_page,
+        ):
+            panel = getattr(page, "log_panel", None) or getattr(page, "task_log_panel", None)
+            if panel is not None and hasattr(panel, "set_max_lines"):
+                try:
+                    panel.set_max_lines(keep)
+                except Exception:
+                    pass
+        if not trim or self.database is None:
+            return
+        try:
+            self.database.trim_auto_reply_history(keep)
+        except Exception:
+            pass
+        try:
+            self.database.trim_nurture_history(keep)
+        except Exception:
+            pass
+
     def _open_private_verification_dialog(self, session: VerificationViewSession) -> None:
         if session.finished.is_set():
             session.ready.set()
@@ -527,10 +600,151 @@ class MainWindow(QMainWindow):
             self.private_message_page.pause_task_button.setText("继续")
             self.private_message_page._set_status("私信任务已暂停；当前发送项会完成回执核验")
 
+    # ------------------------------------------------------------ 自动回复
+
+    def refresh_auto_reply_page(self) -> None:
+        self.refresh_accounts()
+        self.auto_reply_page.refresh_template_choices()
+        self.auto_reply_page.refresh_records()
+        self.auto_reply_page.refresh_conversations()
+
+    def start_auto_reply_task(self, payload: object) -> None:
+        """启动私信自动回复监控：账号池 + 每账号配置 → 浏览器扫描与回复循环。"""
+        if not isinstance(payload, dict):
+            return
+        if self.worker and self.worker.isRunning():
+            self.auto_reply_page.operation_status.setText("已有浏览器任务运行中，请先停止或等待完成")
+            self.auto_reply_page.operation_status.setVisible(True)
+            return
+        account_ids = [str(value) for value in (payload.get("account_ids") or [])]
+        configs = payload.get("configs") or {}
+        if not account_ids:
+            self.auto_reply_page.operation_status.setText("请先勾选监控账号")
+            self.auto_reply_page.operation_status.setVisible(True)
+            return
+        jobs = build_auto_reply_jobs(self.database, account_ids, configs)
+        if not jobs:
+            self.auto_reply_page.operation_status.setText("勾选的账号在库里已不存在，请刷新账号列表")
+            self.auto_reply_page.operation_status.setVisible(True)
+            return
+        empty = [job["account_name"] for job in jobs if not job.get("template_lines")]
+        if empty:
+            message = "以下账号没有可用话术（模板为空或未选择）：" + "、".join(empty[:4])
+            self.auto_reply_page.append_collection_log(message)
+            show_floating_toast(self.auto_reply_page, message, "error")
+            return
+        self._auto_reply_pause = PauseControl()
+
+        def task(stop_event, progress):
+            transport = AutoReplyBrowserTransport(
+                self.browser_service, headless=True,
+            )
+            runner = AutoReplyRunner(
+                self.database, self.credentials, transport, pause=self._auto_reply_pause,
+            )
+            return runner.run(jobs, stop_event, progress)
+
+        first = jobs[0]["config"]
+        startup_summary = (
+            "自动回复已启动：{} 个监控账号；账号间隔 {} 秒，每账号最多扫 {} 个会话，"
+            "单会话上限 {} 次；首轮只建立基线，不回复历史消息。".format(
+                len(jobs), first.get("interval_seconds"), first.get("scan_limit"),
+                first.get("max_replies_per_conversation"),
+            )
+        )
+        self._start_worker(
+            task,
+            self.auto_reply_page.apply_run_result,
+            "正在启动无头 Edge 扫描私信会话...",
+            surface=self.auto_reply_page,
+        )
+        # set_busy 会清空日志面板，启动说明放在 start_worker 之后写，才不会被冲掉。
+        self.auto_reply_page.append_collection_log(startup_summary)
+
+    def pause_auto_reply_task(self) -> None:
+        if not self.worker or not self.worker.isRunning() or not self._auto_reply_pause:
+            self.auto_reply_page.operation_status.setText("当前没有运行中的自动回复")
+            self.auto_reply_page.operation_status.setVisible(True)
+            return
+        paused = self._auto_reply_pause.paused
+        if paused.is_set():
+            paused.clear()
+            self.auto_reply_page.pause_toggle_label(False)
+            self.auto_reply_page.append_collection_log("自动回复已继续")
+        else:
+            paused.set()
+            self.auto_reply_page.pause_toggle_label(True)
+            self.auto_reply_page.append_collection_log("自动回复已暂停；当前这条回复会先做完")
+
+    # ------------------------------------------------------------ 自动养号
+
+    def refresh_nurture_page(self) -> None:
+        self.refresh_accounts()
+        self.nurture_page.refresh_records()
+
+    def start_nurture_task(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        if self.worker and self.worker.isRunning():
+            self.nurture_page.operation_status.setText("已有浏览器任务运行中，请先停止或等待完成")
+            self.nurture_page.operation_status.setVisible(True)
+            return
+        account_ids = [str(value) for value in (payload.get("account_ids") or [])]
+        if not account_ids:
+            self.nurture_page.operation_status.setText("请先勾选养号账号")
+            self.nurture_page.operation_status.setVisible(True)
+            return
+        # 同一账号同时开「自动回复」和「养号」会抢同一个私信/浏览会话，启动前挡一次。
+        reply_accounts = set(self.auto_reply_page.checked_account_ids())
+        conflict = [account_id for account_id in account_ids if account_id in reply_accounts]
+        if conflict and self.worker is not None and self.worker.isRunning():
+            message = "自动回复正在运行，请先停止后再对同一账号养号"
+            self.nurture_page.append_collection_log(message)
+            show_floating_toast(self.nurture_page, message, "error")
+            return
+        jobs = build_nurture_jobs(self.database, account_ids)
+        if not jobs:
+            self.nurture_page.operation_status.setText("勾选的账号在库里已不存在，请刷新账号列表")
+            self.nurture_page.operation_status.setVisible(True)
+            return
+        keyword_jobs = [
+            job for job in jobs
+            if str(job["config"].get("mode")) == "keyword"
+            and not str(job["config"].get("keywords") or "").strip()
+        ]
+        if keyword_jobs:
+            message = "以下账号选了关键词养号但关键词为空：" + "、".join(
+                job["account_name"] for job in keyword_jobs[:4]
+            )
+            self.nurture_page.append_collection_log(message)
+            show_floating_toast(self.nurture_page, message, "error")
+            return
+        self._nurture_pause = PauseControl()
+
+        def task(stop_event, progress):
+            # 无头模式下抖音的搜索页/精选页只出框架不出内容，养号必须用真实窗口
+            transport = NurtureBrowserTransport(self.browser_service, headless=False)
+            runner = NurtureRunner(
+                self.database, self.credentials, transport, pause=self._nurture_pause,
+            )
+            return runner.run(jobs, stop_event, progress)
+
+        startup_summary = (
+            "养号已启动：{} 个账号，串行执行"
+            "（参考实现为每账号并行专窗，本项目按序刷以降低机器压力）。".format(len(jobs))
+        )
+        self._start_worker(
+            task,
+            self.nurture_page.apply_run_result,
+            "正在启动无头 Edge 养号...",
+            surface=self.nurture_page,
+        )
+        # set_busy 会清空日志面板，启动说明放在 start_worker 之后写。
+        self.nurture_page.append_collection_log(startup_summary)
+
     def _video_record_saved(self, task_id: str) -> None:
         """采集过程中合并刷新，避免每条记录都重建整张表。"""
         self._schedule_video_refresh()
-
     def _comment_batch_saved(self, aweme_id: str) -> None:
         self._schedule_comment_refresh()
 
@@ -1565,6 +1779,9 @@ class MainWindow(QMainWindow):
                 self.private_message_page.start_task_button.setEnabled(False)
                 self.private_message_page.pause_task_button.setEnabled(False)
                 self.private_message_page._set_status("正在停止私信任务；已提交项仍需确认回执，未提交项保留")
+            elif self._active_surface in (self.auto_reply_page, self.nurture_page):
+                self._active_surface.mark_stopping()
+                self._active_surface.append_collection_log("正在停止当前任务，请稍候...")
             self.statusBar().showMessage("正在停止当前浏览器操作...")
 
     def _start_worker(
@@ -1599,6 +1816,8 @@ class MainWindow(QMainWindow):
                 self._active_surface.append_collection_log(message)
             elif self._active_surface is self.private_message_page:
                 self.private_message_page.reload_progress(message)
+            elif self._active_surface in (self.auto_reply_page, self.nurture_page):
+                self._active_surface.append_collection_log(message)
             else:
                 self._active_surface.operation_status.setText(message)
                 self._active_surface.operation_status.setVisible(True)
@@ -1622,6 +1841,9 @@ class MainWindow(QMainWindow):
             elif self._active_surface is self.private_message_page:
                 self.private_message_page.reload_progress("操作失败：" + message)
                 self._task_finished_notice("私信任务中断", message[:150])
+            elif self._active_surface in (self.auto_reply_page, self.nurture_page):
+                self._active_surface.append_collection_log("操作失败：" + message)
+                self._active_surface.set_busy(False)
             else:
                 self._active_surface.operation_status.setText("操作失败")
                 self._active_surface.operation_status.setVisible(True)
@@ -1630,6 +1852,9 @@ class MainWindow(QMainWindow):
     def _on_cancelled(self, message: str) -> None:
         if self._active_surface in (self.video_page, self.comment_page):
             self._active_surface.append_collection_log(message or "操作已停止")
+        elif self._active_surface in (self.auto_reply_page, self.nurture_page):
+            self._active_surface.append_collection_log(message or "操作已停止")
+            self._active_surface.set_busy(False)
         elif self._active_surface is self.private_message_page:
             # append_task_log 已经是唯一出口，别再调一次会重复写一条。
             self.private_message_page.append_task_log(message or "私信任务已停止")

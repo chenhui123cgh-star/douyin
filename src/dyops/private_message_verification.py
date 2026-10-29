@@ -56,6 +56,28 @@ class MessageVerificationMixin:
         except PlaywrightTimeoutError:
             return ""
 
+    @staticmethod
+    def _visible(locator):
+        """当前可见的定位器列表（上限 100）。
+
+        挑「可见元素」是各传输层共用的动作，放在 mixin 里，
+        自动回复 / 养号的传输层只要继承本 mixin 就不会再缺这个方法
+        （曾因为只在私信传输层里实现，导致 _has_challenge 抛 AttributeError）。
+        """
+        try:
+            count = min(locator.count(), 100)
+        except Exception:
+            return []
+        items = []
+        for index in range(count):
+            node = locator.nth(index)
+            try:
+                if node.is_visible():
+                    items.append(node)
+            except Exception:
+                continue
+        return items
+
     def _has_challenge(self, page):
         # Provider SDK/storage/preload frames can have "verifycenter" in their
         # URL without presenting a CAPTCHA. Inspect rendered challenge UI, not
