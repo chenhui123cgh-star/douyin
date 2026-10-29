@@ -395,22 +395,44 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return False
 
     def _try_return_headless(self, account_id: str, adopted: Dict[str, object], stop, pause, progress) -> bool:
-        """验证通过后尝试切回无头：能正常加载内容就关掉可见窗口。
+        """验证通过后尝试切回无头：能正常加载内容就关掉可见窗口，否则继续用可见窗口。
 
-        抖音通常把「已通过验证」绑在浏览器指纹上，所以搬回无头有可能立刻又被拦；
-        那就保持可见窗口继续跑（行为与之前一致），只是日志里说明白。
+        关键点：**不能动已接管的可见 context**。之前用 `_rebuild_context` 会把它关掉，
+        导致后面所有页面操作报 `Target page, context or browser has been closed`。
         """
         context = adopted.get("context")
-        if context is None:
+        page = adopted.get("page")
+        if context is None or page is None:
             return False
         try:
             state = context.storage_state()
         except Exception:
             return False
+
+        probe_context = None
         try:
-            page = self._rebuild_context(account_id, state)
-            page.goto(RECOMMEND_URL, wait_until="commit", timeout=20000)
-            if self._wait_playable(account_id, page, stop, pause, timeout=12.0):
+            probe_context = self.service._new_context(self._browser, state)
+            probe_context.set_default_timeout(min(self.timeout_ms, 8000))
+            hide_trust_login(probe_context)
+            probe_page = probe_context.new_page()
+            probe_page.goto(RECOMMEND_URL, wait_until="commit", timeout=20000)
+            probe_page.wait_for_timeout(3000)
+            playable = probe_page.evaluate(
+                """() => {
+                for (const v of document.querySelectorAll('video')) {
+                  const r = v.getBoundingClientRect();
+                  if (r.width < 200 || r.height < 150) continue;
+                  if (v.paused && (v.currentTime || 0) === 0) continue;
+                  return true;
+                }
+                return false; }"""
+            )
+            if playable:
+                # 无头可用：登记新会话，然后关掉可见窗口
+                self._contexts[account_id] = (probe_context, probe_page)
+                self._verified.add(account_id)
+                self.saved_states[account_id] = state
+                self._adopted.pop(account_id, None)
                 try:
                     context.close()
                 except Exception:
@@ -419,16 +441,20 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                     adopted.get("browser").close()
                 except Exception:
                     pass
-                self._adopted.pop(account_id, None)
                 progress("验证完成，已切回无头浏览器继续（可见窗口已关闭）")
                 return True
         except Exception:
             pass
-        # 切不回去：把可见窗口重新接管回来，继续用它跑
-        try:
-            self._adopt_session(account_id, adopted)
-        except Exception:
-            pass
+
+        # 切不回去：丢掉探测上下文，保持可见窗口继续跑
+        if probe_context is not None:
+            try:
+                probe_context.close()
+            except Exception:
+                pass
+        self._contexts[account_id] = (context, page)
+        self._adopted[account_id] = adopted
+        self._verified.add(account_id)
         progress("验证完成，继续使用可见窗口（抖音把通过状态绑在这个窗口上，切无头会被再次拦截）")
         return False
 
@@ -1309,6 +1335,23 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             except (PlaywrightError, PlaywrightTimeoutError):
                 pass
         return "/user/" in (page.url or "")
+
+    def _detail_page(self, page: Page) -> str:
+        """把当前弹窗播放器换成作品详情页 /video/<id>（弹窗里没有作者入口时用）。
+
+        返回详情页 URL；取不到 modal_id 就返回空串。
+        """
+        match = re.search(r"modal_id=(\d{6,})", page.url or "")
+        if not match:
+            return ""
+        target = "https://www.douyin.com/video/" + match.group(1)
+        try:
+            page.goto(target, wait_until="commit", timeout=self.timeout_ms)
+            page.wait_for_timeout(1800)
+            self._dismiss_dialogs(page)
+        except (PlaywrightError, PlaywrightTimeoutError):
+            return ""
+        return page.url or ""
 
     def visit_profile(self, account_id: str, scrolls: int, stay_seconds: float, stop=None, pause=None) -> bool:
         """进作者主页：在播放器里点当前可见的作者昵称，校验真的到了 /user/ 页面，再返回。"""
