@@ -113,11 +113,8 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         edge = self.service.require_edge()
         self._playwright = sync_playwright().start()
         try:
-            self._browser = self._playwright.chromium.launch(
-                executable_path=str(edge),
-                headless=self.headless,
-                args=getattr(self.service, "launch_args", lambda: [])(),
-            )
+            options = self.service.launch_options(edge, self.headless)
+            self._browser = self._playwright.chromium.launch(**options)
         except Exception:
             self._playwright.stop()
             raise
@@ -1165,6 +1162,68 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         except (PlaywrightError, PlaywrightTimeoutError):
             return False
 
+    def _open_author_profile(self, page: Page, account_id: str) -> bool:
+        """打开当前作品作者的主页。
+
+        实测：作者昵称/头像被播放器遮罩盖住，Playwright 点击会超时；
+        但页面上有 `<a href="/user/MS4wLjABAAAA...">` 锚点，直接取 href 跳转最稳。
+        """
+        if "/user/" in (page.url or ""):
+            return True
+        try:
+            href = page.evaluate(
+                """() => {
+                const nav = document.querySelector("[data-e2e='douyin-navigation']");
+                const h = window.innerHeight, w = window.innerWidth;
+                const anchors = [];
+                for (const a of document.querySelectorAll("a[href*='/user/']")) {
+                  if (nav && nav.contains(a)) continue;
+                  const href = a.getAttribute('href') || '';
+                  if (href.indexOf('/user/MS4wLjABAAAA') < 0) continue;
+                  const r = a.getBoundingClientRect();
+                  if (r.width < 12 || r.height < 12) continue;
+                  const inView = r.top >= -20 && r.top <= h - 10 && r.left >= 0 && r.left <= w;
+                  anchors.push({href, top: Math.round(r.top), area: Math.round(r.width * r.height), inView});
+                }
+                anchors.sort((a, b) => (b.inView - a.inView) || (a.top - b.top) || (b.area - a.area));
+                return anchors.length ? anchors[0].href : ''; }"""
+            )
+        except (PlaywrightError, PlaywrightTimeoutError):
+            href = ""
+        if href:
+            target = href if href.startswith("http") else "https:" + href
+            try:
+                page.goto(target, wait_until="commit", timeout=self.timeout_ms)
+                page.wait_for_timeout(2000)
+                if "/user/" in (page.url or ""):
+                    return True
+            except (PlaywrightError, PlaywrightTimeoutError):
+                pass
+        try:
+            point = page.evaluate(
+                """() => {
+                const h = window.innerHeight;
+                const nav = document.querySelector("[data-e2e='douyin-navigation']");
+                const scope = document.querySelector("[data-e2e='modal-video-container']") || document.body;
+                for (const el of scope.querySelectorAll("[data-e2e='feed-video-nickname'], .account-name")) {
+                  if (nav && nav.contains(el)) continue;
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 20 || r.height < 12) continue;
+                  if (r.top < 0 || r.top > h - 10) continue;
+                  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+                }
+                return null; }"""
+            )
+        except (PlaywrightError, PlaywrightTimeoutError):
+            point = None
+        if point:
+            try:
+                page.mouse.click(point["x"], point["y"])
+                page.wait_for_timeout(2200)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                pass
+        return "/user/" in (page.url or "")
+
     def visit_profile(self, account_id: str, scrolls: int, stay_seconds: float, stop=None, pause=None) -> bool:
         """进作者主页：在播放器里点当前可见的作者昵称，校验真的到了 /user/ 页面，再返回。"""
         session = self._contexts.get(account_id)
@@ -1206,596 +1265,6 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 page.go_back(wait_until="commit", timeout=8000)
                 page.wait_for_timeout(800)
                 self._dismiss_dialogs(page)
-        except (PlaywrightError, PlaywrightTimeoutError):
-            try:
-                page.goto(before_url, wait_until="commit", timeout=8000)
-            except (PlaywrightError, PlaywrightTimeoutError):
-                return False
-        return True
-
-    def _wait_playable(self, account_id: str, page: Page, stop, pause, timeout: float = 12.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if stop is not None and stop.is_set():
-                raise MessageCancelled("养号已停止")
-            page = self._page_of(account_id) or page
-            if self.has_playable_video(account_id):
-                return True
-            if self._dismiss_dialogs(page):
-                continue
-            page.wait_for_timeout(700)
-        return False
-
-    def _recover_after_crash(self, account_id: str) -> bool:
-        """页面崩了（Page crashed）就重建 context，用已保存的会话状态继续。"""
-        state = self.saved_states.get(account_id)
-        if not state:
-            return False
-        try:
-            self._rebuild_context(account_id, state)
-            return True
-        except Exception:
-            return False
-
-    def _open_first_card(self, account_id: str) -> bool:
-        """在网格页点第一个作品卡片，进到能播放的播放器/详情页。"""
-        session = self._contexts.get(account_id)
-        if not session:
-            return False
-        page = session[1]
-        for selector in SEARCH_RESULT_SELECTORS:
-            locator = page.locator(selector)
-            try:
-                count = min(locator.count(), 6)
-            except PlaywrightError:
-                continue
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    if not node.is_visible():
-                        continue
-                    node.scroll_into_view_if_needed(timeout=3000)
-                    node.click(timeout=6000)
-                    page.wait_for_timeout(1800)
-                    self._dismiss_dialogs(page)
-                    if self.has_playable_video(account_id):
-                        return True
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    continue
-        return False
-
-    def _click_recommend_nav(self, page: Page, stop, pause) -> bool:
-        """左侧导航里的「推荐」，约 18 次轮询（每次 400ms）——参考实现的节奏。"""
-        for _ in range(18):
-            if stop is not None and stop.is_set():
-                raise MessageCancelled("养号已停止")
-            if pause:
-                pause.checkpoint(stop, lambda: page.wait_for_timeout(60))
-            try:
-                locator = page.get_by_text("推荐", exact=True)
-                count = min(locator.count(), 6)
-            except PlaywrightError:
-                count = 0
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    box = node.bounding_box()
-                    if not node.is_visible() or not box:
-                        continue
-                    if box.get("x", 9999) > 300:
-                        continue
-                    node.click(timeout=3000)
-                    page.wait_for_timeout(800)
-                    return True
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    continue
-            page.wait_for_timeout(400)
-        return False
-
-    # -------------------------------------------------- 关键词搜索并打开第一个
-
-    def search_and_open_first(self, account_id: str, keyword: str, stop, pause, progress) -> Dict[str, object]:
-        """预热搜索页 → 页面内 XHR 取第一个作品 → 打开 /recommend?modal_id=<id>。"""
-        page = self._contexts[account_id][1]
-        keyword = (keyword or "").strip()
-        if not keyword:
-            return {"ok": False, "error": "关键词为空"}
-        try:
-            if progress:
-                progress("　└ 搜索关键词：{}".format(keyword))
-            page.goto(search_page_url(keyword), wait_until="commit", timeout=self.timeout_ms)
-            if self._is_blocked(page):
-                # 搜索页被风控（常见是「验证码中间页」）：先自动求解，再转人工接管
-                if not self._resolve_challenge(page, "养号", stop, pause, progress, account_id=account_id):
-                    return {
-                        "ok": False,
-                        "error": "搜索页被风控拦截（验证未通过），请在可见窗口里处理后再试",
-                        "need_human": True,
-                    }
-                page = self._page_of(account_id) or page
-                try:
-                    page.goto(search_page_url(keyword), wait_until="commit", timeout=self.timeout_ms)
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    pass
-            if not self._wait_search_page(page, keyword, stop, pause):
-                page = self._page_of(account_id) or page
-                try:
-                    page.goto(search_page_url(keyword), wait_until="commit", timeout=self.timeout_ms)
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    pass
-                if self._is_blocked(page):
-                    return {"ok": False, "error": "搜索页仍被风控拦截（验证没过）", "need_human": True}
-                if not self._wait_search_page(page, keyword, stop, pause):
-                    return {
-                        "ok": False,
-                        "error": "搜索页未就绪（not-on-search-page），页面里没有结果容器",
-                    }
-            if self._is_blocked(page):
-                raise VerificationRequired("搜索页要求验证，已暂停养号")
-
-            result = page.evaluate(_SEARCH_FIRST_SCRIPT, search_api_url(keyword))
-            aweme_id = ""
-            is_note = False
-            via = "search-api"
-            if isinstance(result, dict) and result.get("awemeId"):
-                aweme_id = str(result["awemeId"])
-                is_note = bool(result.get("isNote"))
-            if not aweme_id:
-                # 兜底：点搜索结果里的第一个作品卡片（真实点击）
-                clicked = self._click_first_result(page, stop, pause)
-                if not clicked and not self.has_playable_video(account_id):
-                    return {"ok": False, "error": "搜索接口与页面都没拿到可打开的作品"}
-                aweme_id, via = clicked, "dom"
-                # 点完后可能还在加载、或有「我知道了」弹窗：给它最多 10 秒变成可播放
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    if stop.is_set():
-                        raise MessageCancelled("养号已停止")
-                    if self.has_playable_video(account_id):
-                        break
-                    page = self._page_of(account_id) or page
-                    if self._dismiss_dialogs(page):
-                        continue
-                    page.wait_for_timeout(600)
-            target = (
-                "{}/note/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe=""))
-                if is_note else video_page_url(aweme_id)
-            )
-            page.goto(target, wait_until="commit", timeout=self.timeout_ms)
-            try:
-                page.wait_for_timeout(1200)
-                self._dismiss_dialogs(page)
-            except (PlaywrightError, PlaywrightTimeoutError):
-                pass
-            self._wait_feed_ready(page, stop, pause, timeout=15.0)
-            return {"ok": True, "aweme_id": aweme_id, "is_note": is_note, "via": via}
-        except VerificationRequired as error:
-            return {"ok": False, "error": str(error), "need_human": True}
-        except MessageCancelled:
-            raise
-        except (PlaywrightError, PlaywrightTimeoutError) as error:
-            detail = str(error).splitlines()[0][:200]
-            if "crash" in detail.lower() and self._recover_after_crash(account_id):
-                return {"ok": False, "error": "浏览器页面崩溃，已重建会话，请重试本轮"}
-            return {"ok": False, "error": "搜索失败：{}".format(detail)}
-
-    def _wait_search_page(self, page: Page, keyword: str, stop, pause) -> bool:
-        """等搜索页就绪：地址里带关键词且已有结果容器（最长 15 秒）。"""
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if stop is not None and stop.is_set():
-                raise MessageCancelled("养号已停止")
-            if pause:
-                pause.checkpoint(stop, lambda: page.wait_for_timeout(80))
-            if self._is_blocked(page):
-                return False
-            url = page.url or ""
-            if "/search/" in url and quote(keyword, safe="") in url.replace("+", "%20"):
-                try:
-                    ready = page.evaluate(_SEARCH_READY_SCRIPT)
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    ready = False
-                if ready:
-                    return True
-            page.wait_for_timeout(200)
-        return False
-
-    def _click_first_result(self, page: Page, stop, pause) -> str:
-        """点搜索结果里的第一个作品卡片（真鼠标点击，JS click 不被信任）。"""
-        for selector in SEARCH_RESULT_SELECTORS:
-            locator = page.locator(selector)
-            try:
-                count = min(locator.count(), 6)
-            except PlaywrightError:
-                continue
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    if not node.is_visible():
-                        continue
-                    text = (node.inner_text() or "").strip()
-                    if "相关搜索" in text:
-                        continue
-                    href = node.get_attribute("href") or ""
-                    match = re.search(r"/video/(\d{15,22})", href)
-                    node.scroll_into_view_if_needed(timeout=3000)
-                    node.click(timeout=6000)
-                    page.wait_for_timeout(1500)
-                    self._dismiss_dialogs(page)
-                    return match.group(1) if match else ""
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    continue
-        return ""
-
-    # ---------------------------------------------------------------- 当前作品
-
-    def current_video_id(self, account_id: str) -> str:
-        session = self._contexts.get(account_id)
-        if not session:
-            return ""
-        try:
-            info = session[1].evaluate(_CURRENT_VIDEO_SCRIPT) or {}
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return ""
-        return str(info.get("id") or "")
-
-    def _video_signature(self, account_id: str) -> str:
-        """当前作品的稳定标识：优先 aweme id，其次视频源地址尾部。
-
-        推荐流里 URL 不带 modal_id，只能靠 video 元素的 currentSrc 变化判断「换了一条」。
-        """
-        session = self._contexts.get(account_id)
-        if not session:
-            return ""
-        try:
-            info = session[1].evaluate(_CURRENT_VIDEO_SCRIPT) or {}
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return ""
-        if info.get("id"):
-            return "id:" + str(info["id"])
-        src = str(info.get("src") or "")
-        if src:
-            return "src:" + src.rsplit("/", 1)[-1].split("?")[0][:40]
-        return ""
-
-    def current_video_desc(self, account_id: str) -> str:
-        session = self._contexts.get(account_id)
-        if not session:
-            return ""
-        try:
-            return str(session[1].evaluate(_VIDEO_DESC_SCRIPT) or "")[:120]
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return ""
-
-    def live_current(self, account_id: str) -> bool:
-        """只在「URL 是直播页」或「画面上有直播组件」时才算直播。
-
-        早期版本扫整页文本里的「直播中」，侧栏导航一直有「直播」字样，
-        结果整轮养号都在「跳过直播」，一条视频都没看 —— 这里必须收紧。
-        """
-        session = self._contexts.get(account_id)
-        if not session:
-            return False
-        page = session[1]
-        try:
-            url = page.url or ""
-            if "/live" in url or "room_id=" in url:
-                return True
-            return bool(
-                page.evaluate(
-                    """() => {
-                    const markers = ["[data-e2e*='living']", "[data-e2e*='live-badge']",
-                                     "[class*='livingBadge']", "[class*='liveBadge']"];
-                    for (const sel of markers) {
-                      for (const el of document.querySelectorAll(sel)) {
-                        const r = el.getBoundingClientRect();
-                        if (r.width > 30 && r.height > 14) return true;
-                      }
-                    }
-                    return false; }"""
-                )
-            )
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return False
-
-    def has_playable_video(self, account_id: str) -> bool:
-        """画面上是否真的有一个在播的视频（宽高够大且已开始播放）。"""
-        session = self._contexts.get(account_id)
-        if not session:
-            return False
-        try:
-            return bool(
-                session[1].evaluate(
-                    """() => {
-                    for (const v of document.querySelectorAll('video')) {
-                      const r = v.getBoundingClientRect();
-                      if (r.width < 200 || r.height < 150) continue;
-                      if (v.paused && (v.currentTime || 0) === 0) continue;
-                      return true;
-                    }
-                    return false; }"""
-                )
-            )
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return False
-
-    def video_signature(self, account_id: str) -> str:
-        """公开的作品标识：aweme id 优先，否则用视频源地址尾部。"""
-        return self._video_signature(account_id)
-
-    # ------------------------------------------------------------------ 动作
-
-    def watch(self, account_id: str, seconds: float, stop, pause, progress=None) -> None:
-        session = self._contexts.get(account_id)
-        if not session:
-            return
-        page = session[1]
-        try:
-            self._dismiss_dialogs(page)
-        except (PlaywrightError, PlaywrightTimeoutError):
-            pass
-        remaining = max(0.0, float(seconds))
-        tick = 0.0
-        while remaining > 0:
-            if stop.is_set():
-                raise MessageCancelled("养号已停止")
-            chunk = min(0.25, remaining)
-            if pause:
-                pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
-            page.wait_for_timeout(int(chunk * 1000))
-            remaining -= chunk
-            tick += chunk
-            # 观看过程中抖音仍可能弹「我知道了」，每 2 秒清一次
-            if tick >= 2.0:
-                tick = 0.0
-                try:
-                    self._dismiss_dialogs(page)
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    pass
-
-    # ------------------------------------------------- 动作（带效果校验）
-
-    # 点赞/收藏按钮的候选选择器（网页版各形态都用 data-e2e 标出来）
-    LIKE_SELECTORS = (
-        "[data-e2e='video-player-like']", "[data-e2e='browse-like']",
-        "[data-e2e='detail-like']", "[data-e2e='feed-like-icon']",
-        "[data-e2e*='like']", "[data-e2e*='digg']",
-    )
-    COLLECT_SELECTORS = (
-        "[data-e2e='video-player-collect']", "[data-e2e='browse-collect']",
-        "[data-e2e='detail-collect']", "[data-e2e='feed-collect-icon']",
-        "[data-e2e*='collect']", "[data-e2e*='favorite']",
-    )
-    COMMENT_BUTTON_SELECTORS = (
-        "[data-e2e='video-player-comment']", "[data-e2e='browse-comment']",
-        "[data-e2e='feed-comment-icon']", "[data-e2e*='comment']",
-    )
-    COMMENT_PANEL_SELECTORS = (
-        "[data-e2e='comment-list']", "[class*='comment-list']", "[class*='CommentList']",
-        "[class*='comment-main']", "[class*='commentContainer']",
-    )
-
-    def _state_of(self, page: Page, selectors) -> str:
-        """把按钮的「已激活」状态压成一个字符串，用于前后对比。"""
-        parts = []
-        for selector in selectors:
-            locator = page.locator(selector)
-            try:
-                count = min(locator.count(), 3)
-            except PlaywrightError:
-                continue
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    if not node.is_visible():
-                        continue
-                    cls = ""
-                    try:
-                        cls = node.get_attribute("class") or ""
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        cls = ""
-                    pressed = ""
-                    try:
-                        pressed = node.get_attribute("aria-pressed") or ""
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        pressed = ""
-                    # 抖音用 data-e2e-state 标点赞/收藏状态（no-digged / is-digged），最可靠
-                    try:
-                        pressed += "|" + (node.get_attribute("data-e2e-state") or "")
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        pass
-                    text = ""
-                    try:
-                        text = (node.inner_text() or "").strip()[:12]
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        text = ""
-                    parts.append("{}|{}|{}|{}".format(selector, cls[:60], pressed, text))
-                except PlaywrightError:
-                    continue
-        return "||".join(parts)
-
-    def _toggle_with_verify(self, account_id: str, key: str, selectors, stop=None, pause=None) -> bool:
-        """先按快捷键，没变化就直接点按钮；两者都验证「状态确实变了」才算成功。"""
-        session = self._contexts.get(account_id)
-        if not session:
-            return False
-        page = session[1]
-        before = self._state_of(page, selectors)
-        if not before:
-            return False
-        for attempt in range(2):
-            try:
-                if attempt == 0:
-                    page.keyboard.press(key)
-                else:
-                    clicked = self._click_first(page, selectors)
-                    if not clicked:
-                        return False
-                page.wait_for_timeout(1200)
-                if pause:
-                    pause.checkpoint(stop or _NO_STOP, lambda: page.wait_for_timeout(50))
-            except (PlaywrightError, PlaywrightTimeoutError):
-                return False
-            if self._state_of(page, selectors) != before:
-                return True
-        return False
-
-    def _click_first(self, page: Page, selectors) -> bool:
-        for selector in selectors:
-            locator = page.locator(selector)
-            try:
-                count = min(locator.count(), 3)
-            except PlaywrightError:
-                continue
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    if node.is_visible():
-                        node.click(timeout=4000)
-                        return True
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    continue
-        return False
-
-    def like(self, account_id: str) -> bool:
-        return self._toggle_with_verify(account_id, KEY_LIKE, self.LIKE_SELECTORS)
-
-    def collect(self, account_id: str) -> bool:
-        return self._toggle_with_verify(account_id, KEY_COLLECT, self.COLLECT_SELECTORS)
-
-    def open_comments(self, account_id: str, scrolls: int, stop=None, pause=None) -> int:
-        """打开评论区并滚动；只有真的看到评论容器才算打开。"""
-        session = self._contexts.get(account_id)
-        if not session:
-            return 0
-        page = session[1]
-        opened = False
-        try:
-            page.keyboard.press(KEY_COMMENT)
-            page.wait_for_timeout(1500)
-        except PlaywrightError:
-            pass
-        if not self._comment_panel_visible(page):
-            if not self._click_first(page, self.COMMENT_BUTTON_SELECTORS):
-                return 0
-            try:
-                page.wait_for_timeout(1500)
-            except PlaywrightError:
-                return 0
-        opened = self._comment_panel_visible(page)
-        if not opened:
-            return 0
-        done = 0
-        for _ in range(max(0, int(scrolls))):
-            if stop is not None and stop.is_set():
-                raise MessageCancelled("养号已停止")
-            if pause:
-                pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
-            try:
-                page.mouse.wheel(0, self.rng.randint(300, 900))
-                done += 1
-                page.wait_for_timeout(self.rng.randint(500, 1200))
-            except PlaywrightError:
-                break
-        try:
-            page.keyboard.press(KEY_COMMENT)
-        except PlaywrightError:
-            pass
-        return done
-
-    COMMENT_TEXT_MARKERS = ("留下你的精彩评论", "全部评论", "展开更多回复", "条回复", "暂时没有更多评论")
-
-    def _comment_panel_visible(self, page: Page) -> bool:
-        """评论区是否真的打开了。
-
-        实测：播放器是弹窗（`[data-e2e='modal-video-container']`），按 `x` 会打开评论区，
-        但评论面板用的是哈希 class（不含 comment 字样），所以只能靠「内容特征」判断。
-        """
-        for selector in self.COMMENT_PANEL_SELECTORS:
-            locator = page.locator(selector)
-            try:
-                count = min(locator.count(), 2)
-            except PlaywrightError:
-                continue
-            for index in range(count):
-                node = locator.nth(index)
-                try:
-                    if node.is_visible() and node.inner_text(timeout=800).strip():
-                        return True
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    continue
-        try:
-            return bool(
-                page.evaluate(
-                    """(markers) => {
-                    const text = (document.body && document.body.innerText) || '';
-                    for (const m of markers) {
-                      if (text.indexOf(m) >= 0) return true;
-                    }
-                    // 兜底：屏幕上出现多条「…回复」行，说明评论列表已经在显示
-                    let replies = 0;
-                    for (const el of document.querySelectorAll('span, div')) {
-                      if (el.children.length) continue;
-                      const t = (el.textContent || '').trim();
-                      if (t !== '回复') continue;
-                      const r = el.getBoundingClientRect();
-                      if (r.width > 4 && r.height > 4) replies++;
-                      if (replies >= 3) return true;
-                    }
-                    return false; }""",
-                    list(self.COMMENT_TEXT_MARKERS),
-                )
-            )
-        except (PlaywrightError, PlaywrightTimeoutError):
-            return False
-
-    def visit_profile(self, account_id: str, scrolls: int, stay_seconds: float, stop=None, pause=None) -> bool:
-        """进作者主页：按 f 或点作者链接，校验真的到了 /user/ 页面。"""
-        session = self._contexts.get(account_id)
-        if not session:
-            return False
-        page = session[1]
-        before_url = page.url or ""
-        # 弹窗播放器里按 f 不生效，先点作者昵称（实测 [data-e2e='feed-video-nickname']）
-        for selector in ("[data-e2e='feed-video-nickname']", "[data-e2e='video-author-link']"):
-            try:
-                locator = page.locator(selector)
-                if locator.count() and locator.first.is_visible():
-                    locator.first.click(timeout=4000)
-                    page.wait_for_timeout(2000)
-                    break
-            except (PlaywrightError, PlaywrightTimeoutError):
-                continue
-        if "/user/" not in (page.url or ""):
-            try:
-                page.keyboard.press(KEY_PROFILE)
-                page.wait_for_timeout(1800)
-            except PlaywrightError:
-                pass
-        if "/user/" not in (page.url or ""):
-            if not self._click_first(page, PROFILE_LINK_SELECTORS):
-                return False
-            try:
-                page.wait_for_timeout(1800)
-            except PlaywrightError:
-                return False
-        if "/user/" not in (page.url or ""):
-            return False
-        for _ in range(max(0, int(scrolls))):
-            if stop is not None and stop.is_set():
-                raise MessageCancelled("养号已停止")
-            if pause:
-                pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
-            try:
-                page.mouse.wheel(0, 420)
-                page.wait_for_timeout(500)
-            except PlaywrightError:
-                break
-        self.watch(account_id, stay_seconds, stop or _NO_STOP, pause)
-        try:
-            if "/user/" in (page.url or ""):
-                page.go_back(wait_until="commit", timeout=8000)
-                page.wait_for_timeout(600)
         except (PlaywrightError, PlaywrightTimeoutError):
             try:
                 page.goto(before_url, wait_until="commit", timeout=8000)

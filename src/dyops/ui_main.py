@@ -722,8 +722,8 @@ class MainWindow(QMainWindow):
         self._nurture_pause = PauseControl()
 
         def task(stop_event, progress):
-            # 无头模式下抖音的搜索页/精选页只出框架不出内容，养号必须用真实窗口
-            transport = NurtureBrowserTransport(self.browser_service, headless=False)
+            # 用 channel=msedge 的新版无头，搜索页/推荐页都能正常加载；验证码时才弹可见窗口
+            transport = NurtureBrowserTransport(self.browser_service, headless=True)
             runner = NurtureRunner(
                 self.database, self.credentials, transport, pause=self._nurture_pause,
             )

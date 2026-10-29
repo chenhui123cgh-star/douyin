@@ -122,11 +122,8 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         edge = self.service.require_edge()
         self._playwright = sync_playwright().start()
         try:
-            self._browser = self._playwright.chromium.launch(
-                executable_path=str(edge),
-                headless=self.headless,
-                args=getattr(self.service, "launch_args", lambda: [])(),
-            )
+            options = self.service.launch_options(edge, self.headless)
+            self._browser = self._playwright.chromium.launch(**options)
         except Exception:
             self._playwright.stop()
             raise

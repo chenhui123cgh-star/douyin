@@ -212,6 +212,18 @@ class AutoReplyPage(QWidget):
         self.status_label.setObjectName("statusBand")
         heading.addWidget(self.status_label)
         heading.addStretch(1)
+        self.select_all_button = QPushButton("全选")
+        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
+        self.clear_button = QPushButton("清空")
+        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        for button in (self.select_all_button, self.clear_button, self.refresh_button):
+            button.setObjectName("chipButton")
+            button.setFixedHeight(26)
+            button.setMinimumWidth(50)
+            heading.addWidget(button)
+        heading.addSpacing(6)
         self.pause_button = QPushButton("暂停")
         self.pause_button.setObjectName("secondaryButton")
         self.pause_button.setEnabled(False)
@@ -228,31 +240,14 @@ class AutoReplyPage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
-        account_head = QHBoxLayout()
-        account_head.setSpacing(6)
-        account_label = QLabel("监控账号")
-        account_label.setObjectName("fieldLabel")
-        account_head.addWidget(account_label)
-        account_head.addStretch(1)
-        self.select_all_button = QPushButton("全选")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        self.clear_button = QPushButton("清空")
-        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.clicked.connect(self.refresh_requested)
-        for button in (self.select_all_button, self.clear_button, self.refresh_button):
-            button.setObjectName("chipButton")
-            button.setFixedHeight(24)
-            button.setMinimumWidth(48)
-            account_head.addWidget(button)
-        form.addLayout(account_head)
-
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(112)
+        self.account_area.setFixedHeight(104)
         self.account_area.setObjectName("embeddedPanel")
+        self.account_area.setToolTip(
+            "勾选要监控的账号。自动回复用无头 Edge 跑；遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
+        )
         self.account_host = QWidget()
-        # 流式布局：整行宽度，一行放 4 个账号卡片
         self.account_layout = FlowLayout(self.account_host, margin=8, spacing=8)
         self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
@@ -276,13 +271,6 @@ class AutoReplyPage(QWidget):
         template_row.addWidget(self.today_label)
         form.addLayout(template_row)
 
-        hint = QLabel(
-            "说明：自动回复用无头 Edge 跑，不会弹窗打扰；遇到验证码先尝试本地滑块（系统设置可关），"
-            "失败会弹一个可见窗口让你过一次，过完自动继续。"
-        )
-        hint.setObjectName("mutedLabel")
-        hint.setWordWrap(True)
-        form.addWidget(hint)
 
         action_row = QHBoxLayout()
         action_row.addStretch(1)
@@ -343,6 +331,7 @@ class AutoReplyPage(QWidget):
         self.tabs.currentChanged.connect(
             lambda index: self._records_corner.setVisible(index == 0)
         )
+        self._records_corner.setVisible(True)
         root.addWidget(self.tabs, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致），

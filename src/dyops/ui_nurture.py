@@ -276,6 +276,19 @@ class NurturePage(QWidget):
         self.today_label.setObjectName("mutedLabel")
         heading.addWidget(self.today_label)
         heading.addStretch(1)
+        # 账号工具按钮放在标题行，账号区独占整行，保证左右边缘对齐
+        self.select_all_button = QPushButton("全选")
+        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
+        self.clear_button = QPushButton("清空")
+        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        for button in (self.select_all_button, self.clear_button, self.refresh_button):
+            button.setObjectName("chipButton")
+            button.setFixedHeight(26)
+            button.setMinimumWidth(50)
+            heading.addWidget(button)
+        heading.addSpacing(6)
         self.start_button = QPushButton("开始养号")
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._request_start)
@@ -287,44 +300,20 @@ class NurturePage(QWidget):
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
 
-        account_head = QHBoxLayout()
-        account_head.setSpacing(6)
-        account_label = QLabel("养号账号")
-        account_label.setObjectName("fieldLabel")
-        account_head.addWidget(account_label)
-        account_head.addStretch(1)
-        self.select_all_button = QPushButton("全选")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        self.clear_button = QPushButton("清空")
-        self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.clicked.connect(self.refresh_requested)
-        for button in (self.select_all_button, self.clear_button, self.refresh_button):
-            button.setObjectName("chipButton")
-            button.setFixedHeight(24)
-            button.setMinimumWidth(48)
-            account_head.addWidget(button)
-        form.addLayout(account_head)
-
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(112)
+        self.account_area.setFixedHeight(104)
         self.account_area.setObjectName("embeddedPanel")
+        self.account_area.setToolTip(
+            "勾选要养号的账号。养号与「自动回复」共用登录态，请勿对同一账号同时开启；"
+            "遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
+        )
         self.account_host = QWidget()
-        # 流式布局：整行宽度，一行放 4 个账号卡片
         self.account_layout = FlowLayout(self.account_host, margin=8, spacing=8)
         self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
         form.addWidget(self.account_area)
 
-        note = QLabel(
-            "提示：养号与「自动回复」共用同一账号的登录态，请勿对同一账号同时开启两者。"
-            "养号用可见 Edge 窗口（抖音的推荐/搜索页在无头环境下不加载内容）；"
-            "遇到验证码先自动滑块，失败会提示你在窗口里手动过一次。"
-        )
-        note.setObjectName("mutedLabel")
-        note.setWordWrap(True)
-        form.addWidget(note)
 
         action_row = QHBoxLayout()
         action_row.addStretch(1)
@@ -338,7 +327,7 @@ class NurturePage(QWidget):
         self.tabs = QTabWidget()
         runs_tab = QWidget()
         runs_layout = QVBoxLayout(runs_tab)
-        runs_layout.setContentsMargins(0, 6, 0, 0)
+        runs_layout.setContentsMargins(0, 0, 0, 0)
         self.run_table = QTableWidget(0, len(RUN_COLUMNS))
         self.run_table.setObjectName("denseResultTable")
         self.run_table.setHorizontalHeaderLabels(list(RUN_COLUMNS))
@@ -348,20 +337,28 @@ class NurturePage(QWidget):
 
         events_tab = QWidget()
         events_layout = QVBoxLayout(events_tab)
-        events_layout.setContentsMargins(0, 6, 0, 0)
-        events_head = QHBoxLayout()
-        events_head.addStretch(1)
-        self.refresh_events_button = QPushButton("刷新")
-        self.refresh_events_button.setObjectName("secondaryButton")
-        self.refresh_events_button.clicked.connect(self.refresh_records)
-        events_head.addWidget(self.refresh_events_button)
-        events_layout.addLayout(events_head)
+        events_layout.setContentsMargins(0, 0, 0, 0)
         self.event_table = QTableWidget(0, len(EVENT_COLUMNS))
         self.event_table.setObjectName("denseResultTable")
         self.event_table.setHorizontalHeaderLabels(list(EVENT_COLUMNS))
         _configure_table(self.event_table, (150, 130, 80, 320, 300))
         events_layout.addWidget(self.event_table)
         self.tabs.addTab(events_tab, "逐条事件")
+        # 刷新放页签右上角，和「养号记录」表格同高对齐
+        self.refresh_events_button = QPushButton("刷新")
+        self.refresh_events_button.setObjectName("chipButton")
+        self.refresh_events_button.setFixedHeight(26)
+        self.refresh_events_button.setMinimumWidth(50)
+        self.refresh_events_button.clicked.connect(self.refresh_records)
+        self._events_corner = QWidget()
+        corner_row = QHBoxLayout(self._events_corner)
+        corner_row.setContentsMargins(0, 0, 6, 0)
+        corner_row.addWidget(self.refresh_events_button)
+        self.tabs.setCornerWidget(self._events_corner, Qt.Corner.TopRightCorner)
+        self.tabs.currentChanged.connect(
+            lambda index: self._events_corner.setVisible(index == 1)
+        )
+        self._events_corner.setVisible(False)   # 默认在「养号记录」页签，不显示
         root.addWidget(self.tabs, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。

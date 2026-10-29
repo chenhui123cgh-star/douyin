@@ -1112,6 +1112,27 @@ class EdgeBrowserService:
         """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""
         self.mute_browser_audio = bool(enabled)
 
+    # 新版无头模式下需要隐藏自动化特征，否则抖音只给空壳页面
+    STEALTH_SCRIPT = """
+    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+    Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh']});
+    Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+    window.chrome = window.chrome || {runtime: {}};
+    """
+
+    def launch_options(self, edge_path, headless: bool):
+        """统一的启动参数。
+
+        实测：用 `channel="msedge"` 启动时 Playwright 走的是**新版无头**，
+        抖音的搜索页/推荐页能正常加载内容（老无头只给空壳）。
+        """
+        return {
+            "executable_path": str(edge_path),
+            "headless": headless,
+            "channel": "msedge",
+            "args": self.launch_args(),
+        }
+
     def launch_args(self):
         """启动 Chromium 的通用参数（目前只有静音开关）。"""
         args = []
@@ -2276,7 +2297,12 @@ class EdgeBrowserService:
         }
         if storage_state:
             options["storage_state"] = storage_state
-        return browser.new_context(**options)
+        context = browser.new_context(**options)
+        try:
+            context.add_init_script(EdgeBrowserService.STEALTH_SCRIPT)
+        except Exception:
+            pass
+        return context
 
     def _wait_for_session(
         self,

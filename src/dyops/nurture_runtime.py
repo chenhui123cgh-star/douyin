@@ -266,7 +266,14 @@ class NurtureRunner:
             planned.append("profile")
         if not planned:
             return
-        self.rng.shuffle(planned)
+        # 点赞/收藏会互相随机（模拟人），但「看评论」「进主页」放最后：
+        # 它们会把页面带离播放器，先做会让后面的点赞/收藏找不到按钮。
+        front = [action for action in planned if action in ("like", "collect")]
+        back = [action for action in planned if action in ("comment", "profile")]
+        self.rng.shuffle(front)
+        order = {"comment": 0, "profile": 1}
+        back.sort(key=lambda action: order.get(action, 9))
+        planned = front + back
         for action in planned:
             self.pause.checkpoint(stop_event)
             if action == "comment":
