@@ -502,7 +502,13 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 except (PlaywrightError, PlaywrightTimeoutError):
                     continue
                 if normalize_message(title) != target:
-                    continue
+                    # 兜底：整行文本里包含目标即可（会话用 uid 命名、昵称被截断时常见）
+                    try:
+                        row_text = normalize_message(row.inner_text(timeout=1200))
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        row_text = ""
+                    if not target or target not in row_text:
+                        continue
                 try:
                     row.scroll_into_view_if_needed(timeout=3000)
                     row.click(timeout=6000)
