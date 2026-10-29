@@ -188,10 +188,10 @@ QPushButton#navButton:checked {
 QPushButton#chipButton {
     background: #ffffff;
     border: 1px solid #cbd5e1;
-    border-radius: 6px;
+    border-radius: 5px;
     color: #1d4ed8;
-    font-size: 12px;
-    padding: 0px 6px;
+    font-size: 11px;
+    padding: 0px 4px;
 }
 
 QPushButton#chipButton:hover {

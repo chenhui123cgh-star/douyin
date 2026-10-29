@@ -329,14 +329,14 @@ class NurturePage(QWidget):
 
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(104)
+        self.account_area.setFixedHeight(76)
         self.account_area.setObjectName("embeddedPanel")
         self.account_area.setToolTip(
-            "勾选要养号的账号。养号与「自动回复」共用登录态，请勿对同一账号同时开启；"
-            "遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
+            "勾选要养号的账号（账号多时可上下滚动 / 滚轮）。养号与「自动回复」共用登录态，"
+            "请勿对同一账号同时开启；遇验证码先自动滑块，失败会弹可见窗口让你过一次。"
         )
         self.account_host = QWidget()
-        self.account_layout = FlowLayout(self.account_host, margin=8, spacing=8)
+        self.account_layout = FlowLayout(self.account_host, margin=6, spacing=6)
         self.account_layout.addWidget(_muted("正在读取账号..."))
         self.account_area.setWidget(self.account_host)
         form.addWidget(self.account_area)
@@ -520,6 +520,21 @@ class NurturePage(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.event_table.setItem(index, column, item)
 
+    def _chip_menu(self, account, button) -> None:
+        menu = QMenu(self)
+        config_action = menu.addAction("配置…")
+        single_action = menu.addAction("仅此号养号")
+        run_action = menu.addAction("加入本次勾选")
+        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if chosen is config_action:
+            self._open_config(account)
+        elif chosen is single_action:
+            self._start_single(account)
+        elif chosen is run_action:
+            box = self._row_boxes.get(account.id)
+            if box is not None:
+                box.setChecked(True)
+
     def _run_table_menu(self, position) -> None:
         if self.database is None:
             return
@@ -603,12 +618,12 @@ class NurturePage(QWidget):
             config = self._configs.get(account.id) or {}
             chip = QFrame()
             chip.setObjectName("accountChip")
-            chip.setFixedWidth(250)
+            chip.setFixedWidth(184)
             layout = QHBoxLayout(chip)
-            layout.setContentsMargins(8, 5, 6, 5)
-            layout.setSpacing(5)
+            layout.setContentsMargins(6, 2, 4, 2)
+            layout.setSpacing(4)
             display_name = account.nickname or account.display_name or account.id
-            box = _account_checkbox(display_name, 100)
+            box = _account_checkbox(display_name, 120)
             box.setToolTip(display_name)
             box.setChecked(bool(int(config.get("checked") or 0)))
             box.stateChanged.connect(self._persist_checked)
@@ -618,17 +633,14 @@ class NurturePage(QWidget):
                 badge.setObjectName("mutedLabel")
                 layout.addWidget(badge)
             layout.addStretch(1)
-            config_button = QPushButton("配置")
-            config_button.setObjectName("chipButton")
-            config_button.setFixedSize(44, 24)
-            config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
-            run_button = QPushButton("仅此号")
-            run_button.setObjectName("chipButton")
-            run_button.setFixedSize(52, 24)
-            run_button.setToolTip("只启动这一个账号的养号")
-            run_button.clicked.connect(lambda _checked=False, a=account: self._start_single(a))
-            layout.addWidget(config_button, 0, Qt.AlignmentFlag.AlignVCenter)
-            layout.addWidget(run_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            more_button = QPushButton("…")
+            more_button.setObjectName("chipButton")
+            more_button.setFixedSize(22, 22)
+            more_button.setToolTip("配置 / 仅此号")
+            more_button.clicked.connect(
+                lambda _checked=False, a=account, b=more_button: self._chip_menu(a, b)
+            )
+            layout.addWidget(more_button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.account_layout.addWidget(chip)
             self._row_boxes[account.id] = box
 
