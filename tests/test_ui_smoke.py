@@ -525,7 +525,7 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 11)
+            self.assertEqual(window.stack.count(), 9)   # 侧边栏移除「任务中心」「数据结果」后为 9
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)

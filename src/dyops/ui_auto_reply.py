@@ -17,6 +17,7 @@ from typing import Dict, List
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
+    QMenu,
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
@@ -45,6 +46,25 @@ def _account_checkbox(text: str, text_width: int):
     elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
     box.setText(elided)
     return box
+
+
+def _install_context_menu(table, handler) -> None:
+    """给表格挂右键菜单。"""
+    table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    table.customContextMenuRequested.connect(handler)
+
+
+def _selected_keys(table, column: int = 0):
+    """取选中行第 column 列上挂的标识（存在 UserRole 里）。"""
+    keys = []
+    for index in table.selectionModel().selectedRows() if table.selectionModel() else []:
+        item = table.item(index.row(), column)
+        if item is None:
+            continue
+        value = item.data(Qt.ItemDataRole.UserRole)
+        if value is not None:
+            keys.append(value)
+    return keys
 
 class AutoReplyConfigDialog(QDialog):
     """单账号配置：轮询节奏、回复条件、发送卡片。默认值与参考实现一致。"""
@@ -130,14 +150,18 @@ class AutoReplyConfigDialog(QDialog):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(8)
-        self.send_card_box = QCheckBox("发送卡片（先发话术，再发下面的卡片标题 + 链接）")
+        self.send_card_box = QCheckBox("追加「标题 + 链接」两条文字（先发话术，再间隔发送）")
         self.send_card_box.setChecked(bool(int(config["send_card"] or 0)))
+        self.send_card_box.setToolTip(
+            "注意：这是把「标题」和「链接」当两条普通文字依次发出去，不是抖音原生图文卡片；"
+            "链接在对方私信里是否能点，取决于抖音对 http 链接的折叠规则。"
+        )
         card_layout.addWidget(self.send_card_box)
         self.card_title_input = QLineEdit(str(config["card_title"] or ""))
-        self.card_title_input.setPlaceholderText("卡片标题，例如：挖客云获客资料")
+        self.card_title_input.setPlaceholderText("标题，例如：资料在这里")
         card_layout.addWidget(self.card_title_input)
         self.card_url_input = QLineEdit(str(config["card_url"] or ""))
-        self.card_url_input.setPlaceholderText("卡片链接，例如：https://example.com/page")
+        self.card_url_input.setPlaceholderText("链接，例如：https://example.com/page")
         card_layout.addWidget(self.card_url_input)
         delay_row = QHBoxLayout()
         delay_row.setSpacing(8)
@@ -230,8 +254,7 @@ class AutoReplyPage(QWidget):
         self.refresh_button.clicked.connect(self.refresh_requested)
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
-            button.setFixedHeight(26)
-            button.setMinimumWidth(50)
+            button.setFixedSize(52, 30)
             heading.addWidget(button)
         heading.addSpacing(6)
         self.pause_button = QPushButton("暂停")
@@ -333,6 +356,8 @@ class AutoReplyPage(QWidget):
         self.conversation_table.setObjectName("denseResultTable")
         self.conversation_table.setHorizontalHeaderLabels(list(CONVERSATION_COLUMNS))
         _configure_table(self.conversation_table, (56, 130, 160, 320, 60, 80, 180))
+        _install_context_menu(self.record_table, self._record_table_menu)
+        _install_context_menu(self.conversation_table, self._conversation_table_menu)
         self.conversation_table.itemChanged.connect(self._conversation_item_changed)
         conversations_layout.addWidget(self.conversation_table)
         self.tabs.addTab(conversations_tab, "会话用户")
@@ -489,6 +514,8 @@ class AutoReplyPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.record_table.setItem(index, column, item)
         self.record_count_label.setText("共 {} 条".format(len(rows)))
         try:
@@ -541,7 +568,9 @@ class AutoReplyPage(QWidget):
                 str(row["reply_count"]),
                 _format_time(row["last_reply_at"]) if row["last_reply_at"] else "—",
             )
-            self.conversation_table.setItem(index, 1, QTableWidgetItem(values[0]))
+            name_item = QTableWidgetItem(values[0])
+            name_item.setData(Qt.ItemDataRole.UserRole, values[0])
+            self.conversation_table.setItem(index, 1, name_item)
             self.conversation_table.setItem(index, 2, QTableWidgetItem(values[1]))
             snippet_item = QTableWidgetItem(values[2])
             snippet_item.setToolTip(values[2])
@@ -609,7 +638,7 @@ class AutoReplyPage(QWidget):
             config_button.setObjectName("chipButton")
             config_button.setFixedSize(44, 24)
             config_button.clicked.connect(lambda _checked=False, a=account: self._open_config(a))
-            layout.addWidget(config_button)
+            layout.addWidget(config_button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.account_layout.addWidget(chip)
             self._row_boxes[account.id] = box
 
@@ -665,6 +694,44 @@ class AutoReplyPage(QWidget):
                 template.get("name") or "未命名", len(lines)
             )
         )
+
+    def _record_table_menu(self, position) -> None:
+        if self.database is None:
+            return
+        menu = QMenu(self)
+        delete_action = menu.addAction("删除选中记录")
+        menu.addSeparator()
+        clear_action = menu.addAction("清空全部回复记录")
+        delete_action.setEnabled(bool(self.record_table.selectionModel().selectedRows()))
+        chosen = menu.exec(self.record_table.viewport().mapToGlobal(position))
+        if chosen is delete_action:
+            keys = [value for value in _selected_keys(self.record_table) if value is not None]
+            removed = self.database.delete_auto_reply_records(keys)
+            self.append_collection_log("已删除 {} 条回复记录".format(removed))
+            self.refresh_records()
+        elif chosen is clear_action:
+            removed = self.database.clear_auto_reply_records()
+            self.append_collection_log("已清空回复记录（{} 条）".format(removed))
+            self.refresh_records()
+
+    def _conversation_table_menu(self, position) -> None:
+        if self.database is None:
+            return
+        menu = QMenu(self)
+        delete_action = menu.addAction("删除选中会话")
+        menu.addSeparator()
+        clear_action = menu.addAction("清空全部会话用户")
+        delete_action.setEnabled(bool(self.conversation_table.selectionModel().selectedRows()))
+        chosen = menu.exec(self.conversation_table.viewport().mapToGlobal(position))
+        if chosen is delete_action:
+            names = [value for value in _selected_keys(self.conversation_table, 1) if value]
+            removed = self.database.delete_auto_reply_conversations(names)
+            self.append_collection_log("已删除 {} 个会话".format(removed))
+            self.refresh_records()
+        elif chosen is clear_action:
+            removed = self.database.clear_auto_reply_conversations()
+            self.append_collection_log("已清空会话用户（{} 个）".format(removed))
+            self.refresh_records()
 
     def _clear_records(self) -> None:
         if self.database is None:

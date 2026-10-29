@@ -15,6 +15,7 @@ from typing import Dict, List
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
+    QMenu,
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
     QSlider, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -45,6 +46,26 @@ def _account_checkbox(text: str, text_width: int):
     elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(40, text_width))
     box.setText(elided)
     return box
+
+
+def _install_context_menu(table, handler) -> None:
+    """给表格挂右键菜单。"""
+    table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    table.customContextMenuRequested.connect(handler)
+
+
+def _selected_keys(table, column: int = 0):
+    """取选中行第 column 列上挂的标识（存在 UserRole 里）。"""
+    keys = []
+    model = table.selectionModel()
+    for index in (model.selectedRows() if model else []):
+        item = table.item(index.row(), column)
+        if item is None:
+            continue
+        value = item.data(Qt.ItemDataRole.UserRole)
+        if value is not None:
+            keys.append(value)
+    return keys
 
 class NurtureConfigDialog(QDialog):
     """单账号养号配置。默认值取参考实现「养号配置」弹窗。"""
@@ -295,8 +316,7 @@ class NurturePage(QWidget):
         self.refresh_button.clicked.connect(self.refresh_requested)
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
-            button.setFixedHeight(26)
-            button.setMinimumWidth(50)
+            button.setFixedSize(52, 30)
             heading.addWidget(button)
         heading.addSpacing(6)
         self.start_button = QPushButton("开始养号")
@@ -369,6 +389,9 @@ class NurturePage(QWidget):
             lambda index: self._events_corner.setVisible(index == 1)
         )
         self._events_corner.setVisible(False)   # 默认在「养号记录」页签，不显示
+        # 两个表格都建好之后再挂右键菜单
+        _install_context_menu(self.run_table, self._run_table_menu)
+        _install_context_menu(self.event_table, self._event_table_menu)
         root.addWidget(self.tabs, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。
@@ -469,6 +492,8 @@ class NurturePage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.run_table.setItem(index, column, item)
 
         try:
@@ -494,7 +519,47 @@ class NurturePage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.event_table.setItem(index, column, item)
+
+    def _run_table_menu(self, position) -> None:
+        if self.database is None:
+            return
+        menu = QMenu(self)
+        delete_action = menu.addAction("删除选中记录")
+        menu.addSeparator()
+        clear_action = menu.addAction("清空全部养号记录")
+        model = self.run_table.selectionModel()
+        delete_action.setEnabled(bool(model.selectedRows()) if model else False)
+        chosen = menu.exec(self.run_table.viewport().mapToGlobal(position))
+        if chosen is delete_action:
+            removed = self.database.delete_nurture_runs(_selected_keys(self.run_table))
+            self.append_collection_log("已删除 {} 条养号记录".format(removed))
+            self.refresh_records()
+        elif chosen is clear_action:
+            removed = self.database.clear_nurture_runs()
+            self.append_collection_log("已清空养号记录（{} 条）".format(removed))
+            self.refresh_records()
+
+    def _event_table_menu(self, position) -> None:
+        if self.database is None:
+            return
+        menu = QMenu(self)
+        delete_action = menu.addAction("删除选中事件")
+        menu.addSeparator()
+        clear_action = menu.addAction("清空全部逐条事件")
+        model = self.event_table.selectionModel()
+        delete_action.setEnabled(bool(model.selectedRows()) if model else False)
+        chosen = menu.exec(self.event_table.viewport().mapToGlobal(position))
+        if chosen is delete_action:
+            removed = self.database.delete_nurture_events(_selected_keys(self.event_table))
+            self.append_collection_log("已删除 {} 条事件".format(removed))
+            self.refresh_records()
+        elif chosen is clear_action:
+            removed = self.database.clear_nurture_events()
+            self.append_collection_log("已清空逐条事件（{} 条）".format(removed))
+            self.refresh_records()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -565,8 +630,8 @@ class NurturePage(QWidget):
             run_button.setFixedSize(52, 24)
             run_button.setToolTip("只启动这一个账号的养号")
             run_button.clicked.connect(lambda _checked=False, a=account: self._start_single(a))
-            layout.addWidget(config_button)
-            layout.addWidget(run_button)
+            layout.addWidget(config_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(run_button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.account_layout.addWidget(chip)
             self._row_boxes[account.id] = box
 

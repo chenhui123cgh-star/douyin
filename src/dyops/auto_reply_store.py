@@ -329,6 +329,18 @@ class AutoReplyStoreMixin:
                 )
         return cursor.rowcount or 0
 
+    def delete_auto_reply_conversations(self, names) -> int:
+        targets = [str(name) for name in (names or [])]
+        if not targets:
+            return 0
+        placeholders = ",".join("?" for _ in targets)
+        with self._auto_commit() as connection:
+            cursor = connection.execute(
+                "DELETE FROM auto_reply_conversations WHERE peer_name IN ({})".format(placeholders),
+                targets,
+            )
+            return cursor.rowcount or 0
+
     def clear_auto_reply_conversations(self) -> int:
         with self._auto_commit() as connection:
             cursor = connection.execute("DELETE FROM auto_reply_conversations")

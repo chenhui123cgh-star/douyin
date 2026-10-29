@@ -257,17 +257,14 @@ class MainWindow(QMainWindow):
             ("私信内容", self.private_message_content_page),
             ("自动回复", self.auto_reply_page),
             ("自动养号", self.nurture_page),
-            ("任务中心", PlaceholderPage("任务中心", "后续阶段实现统一任务状态。")),
-            ("数据结果", PlaceholderPage("数据结果", "后续阶段实现保存视图和导出。")),
-            ("系统设置", self.settings_page),
+                    ("系统设置", self.settings_page),
         ]
         # 分组标题按页面名挂靠：这样以后插入/删除页面不用再改索引常量。
         section_before = {
             "概览": "工作台",
             "视频采集": "采集流程",
             "自动回复": "互动运营",
-            "任务中心": "系统",
-        }
+                }
 
         self.nav_buttons: List[QPushButton] = []
         for index, (label, page) in enumerate(pages):

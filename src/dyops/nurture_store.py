@@ -366,6 +366,33 @@ class NurtureStoreMixin:
             removed["runs"] = cursor.rowcount or 0
         return removed
 
+    def delete_nurture_runs(self, run_ids) -> int:
+        ids = [int(value) for value in (run_ids or [])]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._nurture_commit() as connection:
+            cursor = connection.execute(
+                "DELETE FROM nurture_runs WHERE id IN ({})".format(placeholders), ids
+            )
+            return cursor.rowcount or 0
+
+    def delete_nurture_events(self, event_ids) -> int:
+        ids = [int(value) for value in (event_ids or [])]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._nurture_commit() as connection:
+            cursor = connection.execute(
+                "DELETE FROM nurture_events WHERE id IN ({})".format(placeholders), ids
+            )
+            return cursor.rowcount or 0
+
+    def clear_nurture_runs(self) -> int:
+        with self._nurture_commit() as connection:
+            cursor = connection.execute("DELETE FROM nurture_runs")
+            return cursor.rowcount or 0
+
     def clear_nurture_events(self) -> int:
         with self._nurture_commit() as connection:
             cursor = connection.execute("DELETE FROM nurture_events")
