@@ -119,6 +119,11 @@ def main() -> int:
             box.setWindowTitle("发现新版本")
             box.setIcon(QMessageBox.Icon.NoIcon)
             box.setText("新版本 {}，是否立即下载更新？".format(upd.get("version", "")))
+            description = str(upd.get("description") or "").strip()
+            if description:
+                box.setInformativeText("更新内容：\n" + description[:800])
+            else:
+                box.setInformativeText("（Kauth 后台未填写更新内容）")
             box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
             box.button(QMessageBox.StandardButton.No).setText("稍后")
@@ -225,6 +230,9 @@ def main() -> int:
                     box.setWindowTitle("发现新版本")
                     box.setIcon(QMessageBox.Icon.NoIcon)
                     box.setText("新版本 {}，是否立即更新？".format(upd.get("version", "")))
+                    description = str(upd.get("description") or "").strip()
+                    if description:
+                        box.setInformativeText("更新内容：\n" + description[:800])
                     box.setStandardButtons(QMessageBox.StandardButton.Yes)
                     box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
                     if box.exec() == QMessageBox.StandardButton.Yes:
