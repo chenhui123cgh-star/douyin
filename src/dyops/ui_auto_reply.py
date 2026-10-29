@@ -271,15 +271,24 @@ class AutoReplyPage(QWidget):
         form.addLayout(heading)
 
         # 账号区：只显示已选账号的标签，未选的收进「选择账号」弹窗（省空间、可扩到几十个账号）
+        account_row = QHBoxLayout()
+        account_row.setSpacing(8)
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
         self.account_area.setFixedHeight(46)
         self.account_area.setObjectName("embeddedPanel")
-        self.account_area.setToolTip("这里只显示已选账号；点「选择账号」勾选，标签上的 × 可取消。")
+        self.account_area.setToolTip("这里只显示已选账号；标签上的 × 可取消，右侧「选择账号」可增删。")
         self.account_host = QWidget()
         self.account_layout = FlowLayout(self.account_host, margin=6, spacing=6)
         self.account_area.setWidget(self.account_host)
-        form.addWidget(self.account_area)
+        account_row.addWidget(self.account_area, 1)
+        self.picker_button = QPushButton("选择账号")
+        self.picker_button.setObjectName("secondaryButton")
+        self.picker_button.setFixedSize(104, 30)
+        self.picker_button.setToolTip("勾选要监控的账号")
+        self.picker_button.clicked.connect(self._open_account_picker)
+        account_row.addWidget(self.picker_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        form.addLayout(account_row)
         self._checked_ids: set = set()
 
         template_row = QHBoxLayout()
@@ -620,13 +629,9 @@ class AutoReplyPage(QWidget):
             self.account_layout.addWidget(_muted("暂无可用账号，请先在「账号管理」登录并启用"))
             return
 
-        self.picker_button = QPushButton("选择账号 ({}/{})".format(len(self._checked_ids), len(usable)))
-        self.picker_button.setObjectName("chipButton")
-        self.picker_button.setFixedHeight(26)
-        self.picker_button.setMinimumWidth(110)
-        self.picker_button.setToolTip("勾选要监控的账号")
-        self.picker_button.clicked.connect(self._open_account_picker)
-        self.account_layout.addWidget(self.picker_button)
+        self.picker_button.setText(
+            "选择账号 {}/{}".format(len(self._checked_ids), len(usable))
+        )
 
         by_id = {account.id: account for account in usable}
         for account_id in self.checked_account_ids():
