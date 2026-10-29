@@ -252,6 +252,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return False
 
     def _resolve_challenge(self, page: Page, label: str, stop, pause, progress=None, account_id: str = "") -> bool:
+        # 页面内容正常（视频在播）就说明没被拦，直接继续，别弹窗口
+        if account_id and self.has_playable_video(account_id):
+            return True
         """验证处置顺序：本地滑块求解 → 人工接管可见窗口 → 都不行才算失败。"""
         if not self._is_blocked(page):
             return True
@@ -329,21 +332,55 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         page = session[1]
         return self._resolve_challenge(page, "养号", stop, pause, progress, account_id=account_id)
 
+    # 只有「肉眼可见的验证 UI」才算被拦：抖音后台会预载验证 SDK，
+    # 用 class 名判断会把正常页面误判成验证页（于是白弹一次可见窗口）。
+    STRONG_CHALLENGE_SELECTORS = (
+        "#captcha_container", "#vc_captcha_box", "#captcha_verify_image",
+        ".secsdk-captcha-wrapper", "[data-e2e='captcha']",
+        "[class*='captcha_verify_container']",
+    )
+    STRONG_TITLE_MARKERS = ("验证码", "安全验证", "中间页")
+
+    def _visible_challenge(self, page) -> bool:
+        try:
+            return bool(
+                page.evaluate(
+                    """(selectors) => {
+                    for (const sel of selectors) {
+                      for (const el of document.querySelectorAll(sel)) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width < 100 || r.height < 60) continue;
+                        const st = getComputedStyle(el);
+                        if (st.visibility === 'hidden' || st.display === 'none') continue;
+                        if (Number(st.opacity) < 0.1) continue;
+                        return true;
+                      }
+                    }
+                    return false; }""",
+                    list(self.STRONG_CHALLENGE_SELECTORS),
+                )
+            )
+        except Exception:
+            return False
+
     def _is_blocked(self, page) -> bool:
-        """验证码判定：既有验证 UI，也包括抖音的「验证码中间页」（标题为它、页面空白）。"""
-        if self._has_challenge(page):
-            return True
+        """是否真的被验证页拦住。
+
+        实测踩坑：只看 class 名/标题会把正常页面误判，导致白弹一次可见窗口
+        （用户看到「打开窗口但没验证的地方，然后直接开始养号」）。所以这里：
+        1) 画面上有正在播放的视频 → 一定没被拦；
+        2) 只有可见的验证 UI，或标题明确是验证页，才算被拦。
+        """
         try:
             title = page.title() or ""
         except Exception:
-            return False
-        if "验证码" in title or "验证" in title:
+            title = ""
+        if self._visible_challenge(page):
             return True
-        try:
-            if page.evaluate("() => !!document.querySelector('#captcha_container, .captcha_verify_container')"):
-                return True
-        except Exception:
-            pass
+        if any(marker in title for marker in self.STRONG_TITLE_MARKERS):
+            return True
+        if getattr(page, "url", "").find("verify") >= 0 and "captcha" in (page.url or ""):
+            return True
         return False
 
     def _rebuild_context(self, account_id: str, state: Dict[str, object]) -> Page:

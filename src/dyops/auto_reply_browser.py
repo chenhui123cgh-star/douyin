@@ -217,6 +217,18 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 continue
         return False
 
+    STRONG_TITLE_MARKERS = ("验证码", "安全验证", "中间页")
+
+    def _is_blocked(self, page) -> bool:
+        """只有可见验证 UI 或验证页标题才算被拦（后台预载的 SDK 不算）。"""
+        try:
+            title = page.title() or ""
+        except Exception:
+            title = ""
+        if any(marker in title for marker in self.STRONG_TITLE_MARKERS):
+            return True
+        return bool(self._has_challenge(page))
+
     def _resolve_challenge(self, page, label: str, stop, pause, progress=None, account_id: str = "") -> bool:
         """验证处置顺序：本地滑块求解 → 人工接管可见窗口 → 都不行才算失败。"""
         if not self._has_challenge(page):

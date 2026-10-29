@@ -294,9 +294,6 @@ class NurturePage(QWidget):
 
         heading = QHBoxLayout()
         heading.setSpacing(12)
-        title = QLabel("自动养号")
-        title.setObjectName("pageTitle")
-        heading.addWidget(title)
         self.status_label = QLabel("未运行")
         self.status_label.setObjectName("statusBand")
         heading.addWidget(self.status_label)

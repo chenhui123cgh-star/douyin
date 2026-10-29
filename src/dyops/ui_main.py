@@ -605,13 +605,24 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.refresh_records()
         self.auto_reply_page.refresh_conversations()
 
+    def _reject_busy(self, page, label: str) -> None:
+        """浏览器任务同一时间只能跑一个：拦下来并把原因说清楚。"""
+        message = "{} 无法启动：已有任务在运行（采集 / 私信任务 / 自动回复 / 自动养号 同一时间只能跑一个），请先停止它".format(label)
+        try:
+            page.operation_status.setText(message)
+            page.operation_status.setVisible(True)
+        except Exception:
+            pass
+        if hasattr(page, "append_collection_log"):
+            page.append_collection_log(message)
+        show_floating_toast(page, message, "error")
+
     def start_auto_reply_task(self, payload: object) -> None:
         """启动私信自动回复监控：账号池 + 每账号配置 → 浏览器扫描与回复循环。"""
         if not isinstance(payload, dict):
             return
         if self.worker and self.worker.isRunning():
-            self.auto_reply_page.operation_status.setText("已有浏览器任务运行中，请先停止或等待完成")
-            self.auto_reply_page.operation_status.setVisible(True)
+            self._reject_busy(self.auto_reply_page, "自动回复")
             return
         account_ids = [str(value) for value in (payload.get("account_ids") or [])]
         configs = payload.get("configs") or {}
@@ -683,8 +694,7 @@ class MainWindow(QMainWindow):
         if not isinstance(payload, dict):
             return
         if self.worker and self.worker.isRunning():
-            self.nurture_page.operation_status.setText("已有浏览器任务运行中，请先停止或等待完成")
-            self.nurture_page.operation_status.setVisible(True)
+            self._reject_busy(self.nurture_page, "自动养号")
             return
         account_ids = [str(value) for value in (payload.get("account_ids") or [])]
         if not account_ids:
