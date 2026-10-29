@@ -203,6 +203,32 @@ QPushButton#chipButton:pressed {
     background: #dbeafe;
 }
 
+#accountTag {
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 13px;
+}
+
+#accountTagLabel {
+    color: #1e3a8a;
+    font-size: 12px;
+    background: transparent;
+    border: none;
+}
+
+QPushButton#tagClose {
+    background: transparent;
+    border: none;
+    color: #93a4bd;
+    font-size: 13px;
+    padding: 0px;
+    margin: 0px;
+}
+
+QPushButton#tagClose:hover {
+    color: #dc2626;
+}
+
 #accountChip {
     background: #f8fafc;
     border: 1px solid #e2e8f0;

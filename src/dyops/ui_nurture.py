@@ -330,7 +330,7 @@ class NurturePage(QWidget):
         # 账号区：默认按钮 + 已选账号标签；未选的收进「选择账号」弹窗
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(74)
+        self.account_area.setFixedHeight(46)
         self.account_area.setObjectName("embeddedPanel")
         self.account_area.setToolTip("这里只显示已选账号；点「选择账号」勾选，标签上的 × 可取消。")
         self.account_host = QWidget()
@@ -604,7 +604,7 @@ class NurturePage(QWidget):
 
         self.picker_button = QPushButton("选择账号 ({}/{})".format(len(self._checked_ids), len(usable)))
         self.picker_button.setObjectName("chipButton")
-        self.picker_button.setFixedHeight(28)
+        self.picker_button.setFixedHeight(26)
         self.picker_button.setMinimumWidth(110)
         self.picker_button.setToolTip("勾选要养号的账号")
         self.picker_button.clicked.connect(self._open_account_picker)
@@ -620,19 +620,21 @@ class NurturePage(QWidget):
     def _account_tag(self, account) -> QWidget:
         name = account.nickname or account.display_name or account.id
         tag = QFrame()
-        tag.setObjectName("accountChip")
+        tag.setObjectName("accountTag")
+        tag.setFixedHeight(26)
         layout = QHBoxLayout(tag)
-        layout.setContentsMargins(8, 2, 4, 2)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 0, 2, 0)
+        layout.setSpacing(2)
         label = QLabel(name)
+        label.setObjectName("accountTagLabel")
         label.setToolTip(name)
-        layout.addWidget(label)
+        layout.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
         remove = QPushButton("×")
-        remove.setObjectName("chipButton")
-        remove.setFixedSize(18, 18)
+        remove.setObjectName("tagClose")
+        remove.setFixedSize(16, 16)
         remove.setToolTip("取消选择")
         remove.clicked.connect(lambda _checked=False, a=account: self._toggle_account(a.id, False))
-        layout.addWidget(remove)
+        layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignVCenter)
         return tag
 
     def _toggle_account(self, account_id: str, checked: bool) -> None:
