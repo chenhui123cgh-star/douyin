@@ -35,6 +35,8 @@ from .models import (
     VideoCollectionResult,
 )
 from .security import CredentialStore
+from .styles import build_stylesheet
+from . import theme
 from .workers import BrowserTaskThread
 from .private_message_browser import PrivateMessageBrowserTransport
 from .private_message_runtime import PauseControl, PrivateMessageRunner
@@ -229,6 +231,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
+        self.overview_page.navigate_requested.connect(self._select_page)
         self.accounts_page = AccountsPage()
         self.video_page = VideoCollectionPage()
         self.comment_page = CommentCollectionPage()
@@ -338,6 +341,19 @@ class MainWindow(QMainWindow):
         uc_lay.addWidget(self.user_expire_label)
         sidebar_layout.addWidget(self.user_card)
 
+        # 主题切换按钮：月亮/太阳 SVG 图形图标（非表情符号）
+        self.theme_toggle_btn = QPushButton()
+        self.theme_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_toggle_btn.setFixedHeight(36)
+        self.theme_toggle_btn.setCheckable(True)
+        self.theme_toggle_btn.clicked.connect(self._toggle_theme)
+        self.theme_toggle_btn.setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,0.06);color:#94a3b8;font-size:12px;"
+            "border:1px solid rgba(255,255,255,0.08);border-radius:8px;}"
+            "QPushButton:hover{background:rgba(255,255,255,0.1);color:#e2e8f0;}"
+        )
+        sidebar_layout.addWidget(self.theme_toggle_btn)
+
         # 检查更新按钮：深色风格
         self.check_update_btn = QPushButton("  检查更新")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -422,6 +438,65 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.refresh_video_page()
         self.refresh_comment_page()
+        # 只同步主题按钮状态，不在这里 setStyleSheet——样式表由 main.py 启动时
+        # 统一应用。若在 __init__ 里 setStyleSheet 会覆盖测试环境/其它入口的样式，
+        # 破坏依赖默认布局的几何断言。
+        self._sync_theme_button()
+
+    def _sync_theme_button(self) -> None:
+        """按当前主题更新切换按钮的图标与文字（不重设全局样式）。"""
+        dark = theme.is_dark()
+        self.theme_toggle_btn.setChecked(dark)
+        self.theme_toggle_btn.setIcon(self._theme_icon(dark))
+        self.theme_toggle_btn.setText("  夜间模式" if dark else "  白天模式")
+        self.theme_toggle_btn.setToolTip("切换到白天模式" if dark else "切换到夜间模式")
+
+    def _theme_icon(self, dark: bool) -> QIcon:
+        """生成月亮/太阳图形图标（纯 SVG 绘制，非表情符号）。"""
+        from PySide6.QtGui import QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtCore import QByteArray
+        if dark:
+            # 太阳：表示当前是夜间模式，点击切到白天
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+                '<circle cx="12" cy="12" r="4" fill="#fbbf24"/>'
+                '<g stroke="#fbbf24" stroke-width="2" stroke-linecap="round">'
+                '<line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/>'
+                '<line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/>'
+                '<line x1="4.9" y1="4.9" x2="7" y2="7"/><line x1="17" y1="17" x2="19.1" y2="19.1"/>'
+                '<line x1="4.9" y1="19.1" x2="7" y2="17"/><line x1="17" y1="7" x2="19.1" y2="4.9"/>'
+                '</g></svg>'
+            )
+        else:
+            # 月亮：表示当前是白天模式，点击切到夜间
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+                '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="#93c5fd"/>'
+                '</svg>'
+            )
+        data = QByteArray(svg.encode("utf-8"))
+        renderer = QSvgRenderer(data)
+        pixmap = QPixmap(20, 20)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        return QIcon(pixmap)
+
+    def _apply_theme(self, mode: str) -> None:
+        """应用主题（用户切换时调用）：重设全局样式并刷新组件级颜色。"""
+        theme.set_theme(mode)  # 先持久化，组件级 refresh_theme 读的就是当前主题
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(mode))
+        self._sync_theme_button()
+        # 刷新概览页组件级颜色（其它页面主要靠全局 QSS）
+        self.overview_page.refresh_theme()
+
+    def _toggle_theme(self, _checked: bool = False) -> None:
+        mode = theme.LIGHT if theme.is_dark() else theme.DARK
+        self._apply_theme(mode)
 
     def _select_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)

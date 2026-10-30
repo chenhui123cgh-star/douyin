@@ -920,7 +920,7 @@ class CollectionLogTests(unittest.TestCase):
             buttons = window.findChildren(QPushButton)
             self.assertTrue(all(not button.icon().isNull() for button in window.nav_buttons))
             self.assertTrue(window.accounts_page.login_button.icon().isNull())
-            self.assertTrue(window.accounts_page.validate_button.icon().isNull())
+            self.assertTrue(window.accounts_page.cookie_button.icon().isNull())
             self.assertTrue(any(button.text() == "登录账号" for button in buttons))
             self.assertFalse(any(button.text() == "编辑备注" for button in buttons))
             self.assertFalse(any(button.text() in ("创建任务", "预览去重") for button in buttons))
@@ -1103,13 +1103,14 @@ class AccountEnableToggleTests(unittest.TestCase):
         page.table.item(1, 8).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(seen, [("a2", True)])
 
-    def test_all_buttons_emit_enable_and_disable(self) -> None:
+    def test_enable_all_signal_still_exposed(self) -> None:
+        # 「全部启用/全部停用」按钮已移入右键菜单（2026-10-30），信号本身保留，
+        # 右键菜单直接 emit；这里只验证信号仍暴露、能被外部连接。
         page = AccountsPage()
         seen = []
         page.enable_all_requested.connect(seen.append)
-        page.set_accounts([self._record("a1", "甲", True)])
-        page.disable_all_button.click()
-        page.enable_all_button.click()
+        page.enable_all_requested.emit(False)
+        page.enable_all_requested.emit(True)
         self.assertEqual(seen, [False, True])
 
 

@@ -12,7 +12,6 @@ from .database import Database
 from .fonts import load_chinese_ui_font
 from .kauth_client import KauthClient
 from .security import CredentialStore
-from .styles import APP_STYLESHEET
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
 
@@ -23,7 +22,10 @@ def main() -> int:
     app.setOrganizationName("LocalTools")
     app.setStyle("Fusion")
     load_chinese_ui_font(app)
-    app.setStyleSheet(APP_STYLESHEET)
+    # 按持久化的主题应用样式（夜间/白天）。默认浅色。
+    from . import theme as _theme
+    from .styles import build_stylesheet as _build_stylesheet
+    app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
 
     icon_path = Path(__file__).parent / "assets" / "whale.ico"
     if icon_path.exists():

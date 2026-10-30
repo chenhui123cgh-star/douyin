@@ -333,6 +333,7 @@ class MessageUiTests(unittest.TestCase):
         # 参数卡已撤掉，日志卡宽度跟目标预览卡对齐
         self.window.resize(1360, 840)
         self.window.show()
+        self.window._select_page(4)  # 切到私信任务页，让布局真实计算
         self.app.processEvents()
         page._sync_bottom_card_height()
         self.app.processEvents()
@@ -346,6 +347,7 @@ class MessageUiTests(unittest.TestCase):
         """搜索框收窄；配置参数/立即启动/暂停跟状态下拉框同一水平线、位于其右侧。"""
         self.window.resize(1360, 840)
         self.window.show()
+        self.window._select_page(4)  # 切到私信任务页，让布局真实计算
         self.app.processEvents()
         page = self.page
         self.assertFalse(hasattr(page, "config_panel"))

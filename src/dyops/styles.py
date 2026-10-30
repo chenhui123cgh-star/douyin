@@ -7,10 +7,87 @@ Palette:
 """
 
 from pathlib import Path
+from typing import Dict
 
 # 样式表里引用的小图标（勾号等）。QSS 只认真实文件路径或 qrc 资源，
 # 本项目没有 qrc，所以这里把占位符替换成 assets 目录的绝对路径。
 _ASSET_DIR = (Path(__file__).resolve().parent / "assets").as_posix()
+
+# ---------------------------------------------------------------------------
+# 主题系统：浅色主题的 QSS 是唯一真源，深色主题通过「颜色映射替换」生成。
+# 映射表 key 是浅色 QSS 里出现过的十六进制色，value 是深色下的对应色。
+# 这样两套主题永远同步，不会出现「改了浅色、深色漏改」。
+# ---------------------------------------------------------------------------
+
+# 侧边栏在浅色/深色下都保持深蓝（视觉锚点，深色下略微加深更协调）。
+_LIGHT_SIDEBAR = "#0f172a"
+
+# 浅色 -> 深色 颜色映射（key 唯一，避免字典覆盖导致语义错乱）。
+# 语义：浅色里的「深文字」在深色下变「浅文字」；「浅底/浅边」变「深底/深边」。
+_DARK_MAP: Dict[str, str] = {
+    # —— 背景（浅 -> 深） ——
+    "#f1f5f9": "#0b1220",  # 主背景
+    "#f8fafc": "#111a2c",  # 次背景/表头/状态栏
+    "#fbfdff": "#141d2f",  # 消息编辑器背景
+    "#f6f8fb": "#141d2f",  # 确认弹窗卡片
+    "#ffffff": "#1a2337",  # 卡片/输入框/表格背景
+    # —— 文字（深 -> 浅） ——
+    "#0f172a": "#e2e8f0",  # 主文字
+    "#1e293b": "#cbd5e1",  # 次级标题文字
+    "#334155": "#cbd5e1",  # 按钮文字
+    "#475569": "#94a3b8",  # 字段标签/次要文字
+    "#64748b": "#8b9bb4",  # muted 文字
+    "#94a3b8": "#64748b",  # 更弱的 muted
+    "#5b6b80": "#94a3b8",  # 确认弹窗消息文字
+    # —— 边框与分隔（浅 -> 深） ——
+    "#e2e8f0": "#26344d",  # 卡片/面板边框
+    "#eef2f6": "#1e293b",  # 表格网格线
+    "#eaecEF": "#26344d",  # 概览卡边框（大小写混用）
+    "#cbd5e1": "#33415c",  # 按钮边框
+    "#dbe2ec": "#26344d",  # 确认弹窗边框
+    "#d8dfe9": "#33415c",  # 取消按钮边框
+    # —— 输入框选中/悬浮（浅蓝 -> 深蓝） ——
+    "#dbeafe": "#1e3a8a",  # 选中背景
+    "#eff6ff": "#16294a",  # 悬浮/浅蓝底
+    "#bfdbfe": "#25436b",  # 浅蓝边框
+    "#93c5fd": "#3b82f6",  # hover 蓝边框
+    "#f1f7ff": "#16294a",  # accountChip hover
+}
+
+# 深色主题需要「反转」但浅色里是「透明/渐变」的部分单独处理：
+# - qlineargradient 的按钮渐变保持原样（品牌蓝/红，深浅通用）
+# - collectionLogOutput 已经是深底（#0f172a 底 + #e2e8f0 字），深色下保持深色但换成纯黑蓝
+# - tooltip 深底保持
+
+# 深色下 collectionLogOutput 与 tooltip 的专用色（浅色里它们本来就是深底，不能被上面的
+# 全局映射「#0f172a -> #e2e8f0」误伤，需要在替换后再定点修回）
+_LOG_PANEL_BG = "#0f172a"  # 日志面板底色（浅色）
+
+
+def _apply_dark_map(qss: str) -> str:
+    """把浅色 QSS 按映射表替换成深色。
+
+    用临时占位 token 一次性替换，避免「A->B 后 B 又被换成 C」的连锁替换
+    （例如 #0f172a->#e2e8f0 后又 #e2e8f0->#26344d，导致 #0f172a 最终错变 #26344d）。
+    """
+    # 先按「色值长度降序」排序，避免短色值前缀误替换长色值
+    items = sorted(_DARK_MAP.items(), key=lambda kv: len(kv[0]), reverse=True)
+    tokens = []
+    for i, (light, dark) in enumerate(items):
+        token = "\x00{}~\x00".format(i)  # 不可能出现在 QSS 里的占位符
+        qss = qss.replace(light, token)
+        tokens.append((token, dark))
+    for token, dark in tokens:
+        qss = qss.replace(token, dark)
+    return qss
+
+
+def build_stylesheet(theme: str = "light") -> str:
+    """生成指定主题的完整 QSS。theme: 'light' | 'dark'。"""
+    if theme == "dark":
+        return _patch_dark(_apply_dark_map(APP_STYLESHEET))
+    return APP_STYLESHEET
+
 
 APP_STYLESHEET = r"""
 QWidget {
@@ -948,3 +1025,71 @@ QToolTip {
 
 # 把占位符换成真实路径（QSS 不认 :/ 前缀，除非有 qrc 资源）。
 APP_STYLESHEET = APP_STYLESHEET.replace("__ASSET_DIR__", _ASSET_DIR)
+
+
+def _patch_dark(qss: str) -> str:
+    """深色主题下，把「浅色里本来就是深底、会被全局映射误伤」的元素修回正确深色。
+
+    这些元素在浅色主题里就是深色（侧边栏、标题栏、日志面板、tooltip、toast），
+    全局映射会把它们的深蓝 #0f172a 误换成浅字 #e2e8f0。这里按上下文定点修回。
+    """
+    # 侧边栏：深色下用更深蓝黑
+    qss = qss.replace(
+        "#sidebar {\n    background: #e2e8f0;",
+        "#sidebar {\n    background: #080f1e;",
+    )
+    qss = qss.replace(
+        "#sidebar {\n    background: #26344d;",
+        "#sidebar {\n    background: #080f1e;",
+    )
+    # 标题栏
+    qss = qss.replace(
+        "#titleBar {\n    background: #e2e8f0;",
+        "#titleBar {\n    background: #060b16;",
+    )
+    qss = qss.replace(
+        "#titleBar {\n    background: #26344d;",
+        "#titleBar {\n    background: #060b16;",
+    )
+    qss = qss.replace(
+        "#titleBar {\n    background: #0b1220;",
+        "#titleBar {\n    background: #060b16;",
+    )
+    # 日志输出面板：浅色下就是深底（#0f172a 底），映射后变浅，需修回纯深蓝黑
+    qss = qss.replace(
+        "QTextBrowser#collectionLogOutput {\n"
+        "    background: #e2e8f0;",
+        "QTextBrowser#collectionLogOutput {\n"
+        "    background: #050a14;",
+    )
+    # 日志面板文字：浅色下是 #e2e8f0，映射后变 #26344d（深），需修回浅字
+    qss = qss.replace(
+        "QTextBrowser#collectionLogOutput {\n"
+        "    background: #050a14;\n"
+        "    color: #26344d;",
+        "QTextBrowser#collectionLogOutput {\n"
+        "    background: #050a14;\n"
+        "    color: #cbd5e1;",
+    )
+    # tooltip：浅色下深底浅字，映射后深底被换，修回
+    qss = qss.replace(
+        "QToolTip {\n    background: #e2e8f0;\n    color: #0b1220;",
+        "QToolTip {\n    background: #0f172a;\n    color: #e2e8f0;",
+    )
+    qss = qss.replace(
+        "QToolTip {\n    background: #26344d;",
+        "QToolTip {\n    background: #0f172a;",
+    )
+    # toast（浮动提示）：浅色下半透明白底，深色下用深卡片底
+    qss = qss.replace(
+        "QLabel#collectionToast {\n    background: rgba(255, 255, 255, 190);",
+        "QLabel#collectionToast {\n    background: rgba(26, 35, 55, 235);",
+    )
+    return qss
+
+
+# 主题名常量与默认值
+THEME_LIGHT = "light"
+THEME_DARK = "dark"
+DEFAULT_THEME = THEME_LIGHT
+

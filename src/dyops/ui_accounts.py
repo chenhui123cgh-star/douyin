@@ -4,11 +4,12 @@ from datetime import datetime
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
     AccountRecord,
+    SessionStatus,
 )
 from . import window_layout
 from .ui_common import (
@@ -65,71 +66,31 @@ class AccountsPage(QWidget):
         self.cookie_button = QPushButton("导入 Cookie")
         self.cookie_button.setToolTip("粘贴浏览器里复制出来的 Cookie，免扫码登录")
         self.cookie_button.clicked.connect(self._request_cookie_import)
-        self.validate_button = QPushButton("校验选中")
-        self.validate_button.clicked.connect(self._request_validation)
-        self.validate_all_button = QPushButton("校验全部")
-        self.validate_all_button.clicked.connect(self.validate_all_requested)
-        self.verify_button = QPushButton("验证窗口")
-        self.verify_button.setToolTip("用可见浏览器窗口处理验证码")
-        self.verify_button.clicked.connect(self._request_verification)
         self.delete_button = QPushButton("删除账号")
         self.delete_button.clicked.connect(self._request_delete)
-        self.enable_all_button = QPushButton("全部启用")
-        self.enable_all_button.setToolTip("所有账号参与私信轮询与采集")
-        self.enable_all_button.clicked.connect(lambda: self.enable_all_requested.emit(True))
-        self.disable_all_button = QPushButton("全部停用")
-        self.disable_all_button.setToolTip("暂停所有账号，不参与私信轮询与采集")
-        self.disable_all_button.clicked.connect(lambda: self.enable_all_requested.emit(False))
         self.stop_button = QPushButton("停止当前操作")
         self.stop_button.clicked.connect(self.stop_requested)
         self.stop_button.setVisible(False)
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.setToolTip("刷新账号列表")
-        self.refresh_button.setAccessibleName("刷新账号列表")
-        self.refresh_button.clicked.connect(self._request_refresh)
 
-        # 宽度按文字实际需要来，不再手写死数字：固定宽度一旦小于文字宽度，
-        # 布局又放不下时 Qt 会让按钮互相压盖，表现为「导入 Cook」「打开验证窗」这种截断。
+        # 顶栏只留核心入口；校验/批量开关/刷新都进了右键菜单，验证入口进了状态列。
+        # 宽度按文字实际需要来，不写死数字，避免窄窗口下按钮互相压盖被截断。
         for button in (
             self.login_button,
             self.cookie_button,
-            self.validate_button,
-            self.validate_all_button,
-            self.verify_button,
             self.delete_button,
-            self.enable_all_button,
-            self.disable_all_button,
             self.stop_button,
-            self.refresh_button,
         ):
             button.setFixedSize(button.sizeHint().width() + 12, 34)
 
-        # 分两行、每行末尾加 stretch：让每行按钮都严格左对齐、多余空间全部甩到
-        # 行尾，两行按钮起始位置完全对齐，间距统一。之前的问题正是「一行有 stretch、
-        # 一行没有」导致两行错位、第二行按钮被挤得松散。
         for button in (
             self.login_button,
             self.cookie_button,
-            self.validate_button,
-            self.validate_all_button,
-            self.verify_button,
             self.delete_button,
+            self.stop_button,
         ):
             action_row.addWidget(button)
         action_row.addStretch(1)
-
-        action_row2 = QHBoxLayout()
-        action_row2.setSpacing(8)
-        for button in (
-            self.enable_all_button,
-            self.disable_all_button,
-            self.stop_button,
-            self.refresh_button,
-        ):
-            action_row2.addWidget(button)
-        action_row2.addStretch(1)
         toolbar_layout.addLayout(action_row)
-        toolbar_layout.addLayout(action_row2)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(10)
@@ -170,6 +131,7 @@ class AccountsPage(QWidget):
         self.table.itemSelectionChanged.connect(self._sync_action_state)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.cellDoubleClicked.connect(self._handle_cell_double_click)
+        self.table.cellClicked.connect(self._handle_cell_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         panel_layout.addWidget(self.table)
@@ -204,6 +166,20 @@ class AccountsPage(QWidget):
             status_item = QTableWidgetItem(STATUS_LABELS.get(account.session_status, account.session_status))
             status_item.setForeground(STATUS_COLORS.get(account.session_status, QColor("#64748b")))
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            # 失效 / 待人工的账号，把状态列变成一个可点击的「重新验证」入口：
+            # 只有这两种状态才真正需要打开可见窗口处理验证，有效/未校验的账号
+            # 保持纯文字、不可点。这样「验证窗口」按钮就退化成按需出现的内联链接。
+            if account.session_status in (
+                SessionStatus.EXPIRED.value,
+                SessionStatus.NEEDS_HUMAN.value,
+            ):
+                status_item.setText("重新验证")
+                status_item.setData(Qt.ItemDataRole.UserRole, account.id)
+                status_item.setToolTip("点击打开验证窗口，处理该账号的登录/验证码")
+                # 用下划线字体区分「可点击链接」与普通状态文字
+                font = QFont()
+                font.setUnderline(True)
+                status_item.setFont(font)
             checked_item = QTableWidgetItem(self._format_time(account.last_checked_at))
             note_item = QTableWidgetItem(account.note)
             for column, item in enumerate(
@@ -307,8 +283,7 @@ class AccountsPage(QWidget):
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self.login_button.setEnabled(not busy)
-        self.refresh_button.setEnabled(not busy)
-        self.validate_all_button.setEnabled(bool(self._accounts) and not busy)
+        self.delete_button.setEnabled(not busy)
         self.stop_button.setVisible(busy)
         self.operation_status.setText(message or ("正在执行..." if busy else "空闲"))
         self._sync_action_state(busy=busy)
@@ -353,21 +328,6 @@ class AccountsPage(QWidget):
         if text:
             self.cookie_relogin_requested.emit(account_id, text)
 
-    def _request_refresh(self) -> None:
-        """刷新并给可见反馈（原来点完没有任何提示）。"""
-        self.refresh_requested.emit()
-        show_floating_toast(self, "已刷新账号列表", "success")
-
-    def _request_validation(self) -> None:
-        account_id = self.selected_account_id()
-        if account_id:
-            self.validate_requested.emit(account_id)
-
-    def _request_verification(self) -> None:
-        account_id = self.selected_account_id()
-        if account_id:
-            self.verification_requested.emit(account_id)
-
     def _request_note_edit(self) -> None:
         account_id = self.selected_account_id()
         if account_id:
@@ -383,24 +343,45 @@ class AccountsPage(QWidget):
             self.table.selectRow(row)
             self._request_note_edit()
 
+    def _handle_cell_clicked(self, row: int, column: int) -> None:
+        """点击状态列：若该账号处于失效/待人工，触发打开验证窗口。"""
+        if column != 4 or row < 0:
+            return
+        item = self.table.item(row, column)
+        if item is None:
+            return
+        account_id = item.data(Qt.ItemDataRole.UserRole)
+        if account_id:
+            self.table.selectRow(row)
+            self.verification_requested.emit(str(account_id))
+
     def _sync_action_state(self, busy: bool = False) -> None:
         has_selection = self.selected_account_id() is not None
-        self.validate_button.setEnabled(has_selection and not busy)
-        self.verify_button.setEnabled(has_selection and not busy)
         self.delete_button.setEnabled(has_selection and not busy)
-        self.validate_all_button.setEnabled(bool(self._accounts) and not busy)
-        self.enable_all_button.setEnabled(bool(self._accounts) and not busy)
-        self.disable_all_button.setEnabled(bool(self._accounts) and not busy)
 
     def _show_context_menu(self, pos) -> None:
         menu = QMenu(self)
         selected = self.table.selectedItems()
         rows = sorted({idx.row() for idx in selected})
-        act_delete = menu.addAction("删除所选账号" if rows else "删除所选账号（未选中）")
-        act_delete.setEnabled(bool(rows))
-        act_delete_all = menu.addAction("删除全部账号")
-        act_delete_all.setEnabled(bool(self._accounts))
+
+        # 单个账号的校验与验证（选中一行才可用）
+        act_validate = menu.addAction("校验该账号")
+        act_validate.setToolTip("校验所选账号的会话是否有效")
+        act_validate.setEnabled(len(rows) == 1)
         menu.addSeparator()
+
+        # 批量操作
+        act_validate_all = menu.addAction("校验全部账号")
+        act_validate_all.setEnabled(bool(self._accounts))
+        act_enable_all = menu.addAction("全部启用")
+        act_enable_all.setToolTip("所有账号参与私信轮询与采集")
+        act_enable_all.setEnabled(bool(self._accounts))
+        act_disable_all = menu.addAction("全部停用")
+        act_disable_all.setToolTip("暂停所有账号，不参与私信轮询与采集")
+        act_disable_all.setEnabled(bool(self._accounts))
+        menu.addSeparator()
+
+        # 单账号 Cookie 操作（选中一行才可用）
         act_relogin = menu.addAction("用 Cookie 重登该账号")
         act_relogin.setToolTip("掉登录了不用扫码：粘贴之前导出的 Cookie 即可找回")
         act_relogin.setEnabled(len(rows) == 1)
@@ -410,9 +391,26 @@ class AccountsPage(QWidget):
         act_copy_cookie = menu.addAction("复制全部 Cookie")
         act_copy_cookie.setEnabled(len(rows) == 1)
         menu.addSeparator()
+
+        # 刷新与删除
         act_refresh = menu.addAction("刷新列表")
+        act_delete = menu.addAction("删除所选账号" if rows else "删除所选账号（未选中）")
+        act_delete.setEnabled(bool(rows))
+        act_delete_all = menu.addAction("删除全部账号")
+        act_delete_all.setEnabled(bool(self._accounts))
+
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
-        if chosen == act_relogin and len(rows) == 1:
+        if chosen == act_validate and len(rows) == 1:
+            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            if account_id:
+                self.validate_requested.emit(str(account_id))
+        elif chosen == act_validate_all:
+            self.validate_all_requested.emit()
+        elif chosen == act_enable_all:
+            self.enable_all_requested.emit(True)
+        elif chosen == act_disable_all:
+            self.enable_all_requested.emit(False)
+        elif chosen == act_relogin and len(rows) == 1:
             account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self._request_cookie_relogin(str(account_id))

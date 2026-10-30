@@ -948,6 +948,10 @@ class PrivateMessagePage(QWidget):
         for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败", "结果未知", "待人工处理"):
             self.target_status_filter.addItem(status, status)
         self.target_status_filter.setFixedWidth(150)
+        # 固定高度：跟同行的「配置参数/立即启动/暂停」按钮（36）对齐。QComboBox
+        # 没设高度时，在 QHBoxLayout 里会随行高被垂直拉伸（实测被拉到 480），
+        # 既难看又会让按钮与下拉框中心线错位。
+        self.target_status_filter.setFixedHeight(36)
         filter_row.addWidget(self.target_status_filter)
         # 中间留弹性，配置参数 / 立即启动 / 暂停 跟状态下拉同一水平线、贴右端对齐。
         filter_row.addStretch(1)

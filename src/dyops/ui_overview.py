@@ -2,162 +2,207 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
-    QSizePolicy,
     QWidget,
 )
+
+from . import theme
 
 
 def _today_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-_ICONS = {
-    "video": "\uE768",
-    "film": "\uE714",
-    "comment": "\uE8BD",
-    "chart": "\uE9D2",
-    "mail": "\uE715",
-    "warn": "\uE7BA",
-}
-
-
-class _IconBadge(QLabel):
-    def __init__(self, key: str, bg: str, fg: str):
-        super().__init__(_ICONS[key])
-        self.setFixedSize(40, 40)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setFont(QFont("Segoe MDL2 Assets", 13))
-        self.setStyleSheet("background:%s;color:%s;border-radius:8px;" % (bg, fg))
-
-
 class _StatCard(QFrame):
-    def __init__(self, title: str, icon_key: str, bg: str, fg: str):
+    """概览页数据卡：细边框，靠留白与配色形成层次。"""
+
+    def __init__(self, label: str, accent: str):
         super().__init__()
         self.setObjectName("statCard")
-        self.setStyleSheet(
-            "QFrame#statCard{background:#FFFFFF;border:1px solid #EAECEF;border-radius:12px;}"
-        )
-        sh = QGraphicsDropShadowEffect(self)
-        sh.setBlurRadius(18)
-        sh.setOffset(0, 2)
-        sh.setColor(QColor(30, 50, 70, 14))
-        self.setGraphicsEffect(sh)
+        self._accent = accent
+        self._apply_style()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(18, 16, 18, 16)
-        outer.setSpacing(0)
-
-        outer.addWidget(_IconBadge(icon_key, bg, fg))
-        outer.addSpacing(12)
-
-        self.value = QLabel("0")
-        self.value.setStyleSheet("font-size:26px;font-weight:700;color:#0F172A;background:transparent;border:none;")
-        self.value.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        outer.addWidget(self.value)
-        outer.addSpacing(2)
-
-        self.title = QLabel(title)
-        self.title.setStyleSheet("font-size:12px;color:#64748B;background:transparent;border:none;")
-        self.title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        outer.addWidget(self.title)
-
-
-class _FlowNode(QFrame):
-    def __init__(self, num: str, name: str, color: str):
-        super().__init__()
-        self.setStyleSheet("background:transparent;border:none;")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(6)
 
-        dot = QLabel(num)
-        dot.setFixedSize(32, 32)
-        dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        dot.setStyleSheet(
-            "background:%s;color:white;border-radius:16px;font-size:13px;font-weight:700;" % color
+        self.value = QLabel("0")
+        self.value.setObjectName("statValue")
+        self.value.setStyleSheet(
+            "font-size:28px;font-weight:700;color:%s;background:transparent;border:none;" % accent
         )
-        lay.addWidget(dot, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(self.value)
 
-        n = QLabel(name)
-        n.setStyleSheet("font-size:12px;color:#334155;background:transparent;border:none;")
-        n.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(n, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.label = QLabel(label)
+        self.label.setObjectName("statLabel")
+        self.label.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;border:none;" % theme.color("muted")
+        )
+        lay.addWidget(self.label)
+
+    def _apply_style(self):
+        self.setStyleSheet(
+            "QFrame#statCard{background:%s;border:1px solid %s;border-radius:12px;}" %
+            (theme.color("card"), theme.color("card_border"))
+        )
+
+    def refresh_theme(self):
+        self._apply_style()
+        self.label.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;border:none;" % theme.color("muted")
+        )
+
+
+class _AccountPill(QFrame):
+    """账号状态胶囊。"""
+
+    def __init__(self, label: str, accent: str):
+        super().__init__()
+        self.setObjectName("accountPill")
+        self._accent = accent
+        self._apply_style()
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(8)
+
+        self.value = QLabel("0")
+        self.value.setStyleSheet(
+            "font-size:18px;font-weight:700;color:%s;background:transparent;border:none;" % accent
+        )
+        lay.addWidget(self.value)
+
+        self.caption = QLabel(label)
+        self.caption.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;border:none;" % theme.color("muted")
+        )
+        lay.addWidget(self.caption)
+        lay.addStretch(1)
+
+    def _apply_style(self):
+        self.setStyleSheet(
+            "QFrame#accountPill{background:%s;border:1px solid %s;border-radius:10px;}" %
+            (theme.color("card"), theme.color("card_border"))
+        )
+
+    def refresh_theme(self):
+        self._apply_style()
+        self.value.setStyleSheet(
+            "font-size:18px;font-weight:700;color:%s;background:transparent;border:none;" % self._accent
+        )
+        self.caption.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;border:none;" % theme.color("muted")
+        )
+
+
+class _QuickEntry(QPushButton):
+    """快捷入口按钮。"""
+
+    def __init__(self, text: str, hint: str):
+        super().__init__(text)
+        self.setObjectName("quickEntry")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(hint)
+        self._apply_style()
+
+    def _apply_style(self):
+        self.setStyleSheet(
+            "QPushButton#quickEntry{background:%s;color:%s;border:1px solid %s;"
+            "border-radius:10px;min-height:52px;padding:0 16px;text-align:left;"
+            "font-size:13px;font-weight:600;}" %
+            (theme.color("card"), theme.color("text"), theme.color("card_border"))
+            + "QPushButton#quickEntry:hover{background:%s;border-color:%s;}" %
+            (theme.color("accent_soft"), theme.color("accent"))
+            + "QPushButton#quickEntry:pressed{background:%s;}" % theme.color("hover")
+        )
+
+    def refresh_theme(self):
+        self._apply_style()
 
 
 class OverviewPage(QWidget):
+    navigate_requested = Signal(int)
+
     def __init__(self, database=None, parent=None):
         super().__init__(parent)
         self._db = database
-        self.setStyleSheet("background:#F4F6F9;")
+        self.setStyleSheet("background:%s;" % theme.color("bg"))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(18)
+        root.setSpacing(16)
 
-        header = QVBoxLayout()
-        header.setSpacing(4)
-        title = QLabel("数据概览")
-        title.setStyleSheet("font-size:20px;font-weight:700;color:#0F172A;background:transparent;border:none;")
-        header.addWidget(title)
-        root.addLayout(header)
+        title = QLabel("工作台")
+        title.setObjectName("pageTitle")
+        root.addWidget(title)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(14)
-        self.today_video = _StatCard("今日视频采集", "video", "#EFF6FF", "#2563EB")
-        self.total_video = _StatCard("累计视频采集", "film", "#ECFEFF", "#0891B2")
-        self.today_comment = _StatCard("今日评论采集", "comment", "#F5F3FF", "#7C3AED")
-        row1.addWidget(self.today_video, 1)
-        row1.addWidget(self.total_video, 1)
-        row1.addWidget(self.today_comment, 1)
-        root.addLayout(row1)
+        self._account_row = QHBoxLayout()
+        self._account_row.setSpacing(12)
+        self.pill_total = _AccountPill("账号总数", theme.color("accent"))
+        self.pill_valid = _AccountPill("有效", theme.color("success"))
+        self.pill_expired = _AccountPill("已失效", theme.color("danger"))
+        self.pill_waiting = _AccountPill("待验证", theme.color("warning"))
+        for pill in (
+            self.pill_total, self.pill_valid, self.pill_expired, self.pill_waiting,
+        ):
+            self._account_row.addWidget(pill, 1)
+        root.addLayout(self._account_row)
 
-        row2 = QHBoxLayout()
-        row2.setSpacing(14)
-        self.total_comment = _StatCard("累计评论采集", "chart", "#EEF2FF", "#4F46E5")
-        self.today_sent = _StatCard("今日已私信", "mail", "#ECFDF5", "#059669")
-        self.fail_sent = _StatCard("失败私信", "warn", "#FEF2F2", "#DC2626")
-        row2.addWidget(self.total_comment, 1)
-        row2.addWidget(self.today_sent, 1)
-        row2.addWidget(self.fail_sent, 1)
-        root.addLayout(row2)
-
-        flow = QFrame()
-        flow.setStyleSheet(
-            "QFrame{background:#FFFFFF;border:1px solid #EAECEF;border-radius:12px;}"
-        )
-        fl = QVBoxLayout(flow)
-        fl.setContentsMargins(24, 20, 24, 20)
-        fl.setSpacing(16)
-        ft = QLabel("功能使用流程")
-        ft.setStyleSheet("font-size:14px;font-weight:600;color:#0F172A;background:transparent;border:none;")
-        fl.addWidget(ft)
-
-        steps = QHBoxLayout()
-        steps.setSpacing(0)
-        step_data = [
-            ("1", "账号管理", "#2563EB"),
-            ("2", "视频采集", "#0891B2"),
-            ("3", "评论采集", "#7C3AED"),
-            ("4", "私信发送", "#059669"),
+        self.stat_video_today = _StatCard("今日视频采集", theme.color("accent"))
+        self.stat_video_total = _StatCard("累计视频采集", "#0891B2")
+        self.stat_comment_today = _StatCard("今日评论采集", "#7C3AED")
+        self.stat_comment_total = _StatCard("累计评论采集", "#4F46E5")
+        self.stat_sent_today = _StatCard("今日已私信", theme.color("success"))
+        self.stat_sent_fail = _StatCard("失败私信", theme.color("danger"))
+        self._stats = [
+            self.stat_video_today, self.stat_video_total,
+            self.stat_comment_today, self.stat_comment_total,
+            self.stat_sent_today, self.stat_sent_fail,
         ]
-        for i, (num, name, color) in enumerate(step_data):
-            steps.addWidget(_FlowNode(num, name, color), 1)
-            if i < 3:
-                conn_line = QLabel("───")
-                conn_line.setStyleSheet("color:#CBD5E1;background:transparent;border:none;")
-                conn_line.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
-                conn_line.setFixedHeight(32)
-                steps.addWidget(conn_line, 0)
-        fl.addLayout(steps)
-        root.addWidget(flow)
+        for row_start in (0, 3):
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            for card in self._stats[row_start:row_start + 3]:
+                row.addWidget(card, 1)
+            root.addLayout(row)
+
+        entry_title = QLabel("快捷操作")
+        entry_title.setObjectName("panelTitle")
+        root.addWidget(entry_title)
+        self._entry_row = QHBoxLayout()
+        self._entry_row.setSpacing(12)
+        entries = [
+            ("账号管理", "登录、校验、导入 Cookie"),
+            ("视频采集", "按关键词采集视频"),
+            ("评论采集", "采集视频评论与联系方式"),
+            ("私信任务", "向目标批量发送私信"),
+            ("自动回复", "监控并自动回复私信"),
+            ("自动养号", "模拟真实用户养号"),
+        ]
+        self._entries = []
+        for i, (text, hint) in enumerate(entries):
+            btn = _QuickEntry(text, hint)
+            btn.clicked.connect(lambda _c=False, idx=i + 1: self.navigate_requested.emit(idx))
+            self._entries.append(btn)
+            self._entry_row.addWidget(btn, 1)
+        root.addLayout(self._entry_row)
+
+        self._todo = QLabel("")
+        self._todo.setObjectName("statusBand")
+        self._todo.setWordWrap(True)
+        self._todo.setStyleSheet(
+            "QLabel#statusBand{background:%s;border:1px solid %s;border-radius:10px;"
+            "padding:10px 14px;color:%s;font-size:12px;}" %
+            (theme.color("accent_soft"), theme.color("accent"), theme.color("subtext"))
+        )
+        root.addWidget(self._todo)
+
         root.addStretch(1)
 
         self._timer = QTimer(self)
@@ -165,6 +210,22 @@ class OverviewPage(QWidget):
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.refresh()
+
+    def refresh_theme(self):
+        self.setStyleSheet("background:%s;" % theme.color("bg"))
+        for pill in (
+            self.pill_total, self.pill_valid, self.pill_expired, self.pill_waiting,
+        ):
+            pill.refresh_theme()
+        for card in self._stats:
+            card.refresh_theme()
+        for btn in self._entries:
+            btn.refresh_theme()
+        self._todo.setStyleSheet(
+            "QLabel#statusBand{background:%s;border:1px solid %s;border-radius:10px;"
+            "padding:10px 14px;color:%s;font-size:12px;}" %
+            (theme.color("accent_soft"), theme.color("accent"), theme.color("subtext"))
+        )
 
     def refresh(self):
         if not self._db:
@@ -187,18 +248,52 @@ class OverviewPage(QWidget):
                 fs = conn.execute(
                     "SELECT COUNT(*) FROM private_message_targets WHERE status IN ('失败','发送失败')"
                 ).fetchone()[0]
-            self.today_video.value.setText(str(tv))
-            self.total_video.value.setText(str(tlv))
-            self.today_comment.value.setText(str(tc))
-            self.total_comment.value.setText(str(tlc))
-            self.today_sent.value.setText(str(ts))
-            self.fail_sent.value.setText(str(fs))
+            self.stat_video_today.value.setText(str(tv))
+            self.stat_video_total.value.setText(str(tlv))
+            self.stat_comment_today.value.setText(str(tc))
+            self.stat_comment_total.value.setText(str(tlc))
+            self.stat_sent_today.value.setText(str(ts))
+            self.stat_sent_fail.value.setText(str(fs))
+            self._update_todo(int(fs))
         except Exception:
             pass
+
+    def _update_todo(self, fail_sent: int):
+        parts = []
+        if self._db:
+            try:
+                with self._db.connect() as conn:
+                    expired = conn.execute(
+                        "SELECT COUNT(*) FROM accounts WHERE session_status='expired'"
+                    ).fetchone()[0]
+                    waiting = conn.execute(
+                        "SELECT COUNT(*) FROM accounts WHERE session_status='needs_human'"
+                    ).fetchone()[0]
+            except Exception:
+                expired = waiting = 0
+        else:
+            expired = waiting = 0
+        if expired or waiting:
+            parts.append("有 {} 个账号失效、{} 个待验证，请到「账号管理」处理".format(expired, waiting))
+        if fail_sent:
+            parts.append("有 {} 条私信发送失败，请到「私信任务」查看".format(fail_sent))
+        if parts:
+            self._todo.setText("　·　".join(parts))
+            self._todo.setVisible(True)
+        else:
+            self._todo.setVisible(False)
 
     def set_database(self, db):
         self._db = db
         self.refresh()
 
     def update_counts(self, accounts):
-        pass
+        from .models import SessionStatus
+        total = len(accounts)
+        valid = sum(1 for a in accounts if a.session_status == SessionStatus.VALID.value)
+        expired = sum(1 for a in accounts if a.session_status == SessionStatus.EXPIRED.value)
+        waiting = sum(1 for a in accounts if a.session_status == SessionStatus.NEEDS_HUMAN.value)
+        self.pill_total.value.setText(str(total))
+        self.pill_valid.value.setText(str(valid))
+        self.pill_expired.value.setText(str(expired))
+        self.pill_waiting.value.setText(str(waiting))
