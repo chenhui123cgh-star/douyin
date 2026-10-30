@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QMenu,
@@ -217,6 +217,12 @@ class AutoReplyPage(QWidget):
         self._busy = False
         self._running = False
 
+        # 会话记录实时刷新：运行中每 2 秒从库里重读一次会话表与回复记录，
+        # 用户不用手动点「刷新」也能看到新会话 / 新回复。
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(2000)
+        self._refresh_timer.timeout.connect(self._auto_refresh)
+
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 14, 20, 18)
         root.setSpacing(10)
@@ -355,7 +361,13 @@ class AutoReplyPage(QWidget):
         _install_context_menu(self.conversation_table, self._conversation_table_menu)
         self.conversation_table.itemChanged.connect(self._conversation_item_changed)
         conversations_layout.addWidget(self.conversation_table)
-        self.tabs.addTab(conversations_tab, "会话用户")
+        self.tabs.addTab(conversations_tab, "回复对象")
+        self.tabs.setTabToolTip(
+            0, "每次回复的结果：对方说了什么、回了什么、成功还是失败。"
+        )
+        self.tabs.setTabToolTip(
+            1, "控制要回复哪些人：勾上才会自动回复（配合配置里的「仅回复已勾选」）。"
+        )
         # 右上角控件只属于「回复记录」页签，切到「会话用户」时隐藏
         self.tabs.setCornerWidget(self._records_corner, Qt.Corner.TopRightCorner)
         self.tabs.currentChanged.connect(
@@ -442,6 +454,11 @@ class AutoReplyPage(QWidget):
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
         self._running = busy
+        # 运行中开启实时刷新；停止后关掉定时器（手动刷新仍可用）
+        if busy:
+            self._refresh_timer.start()
+        else:
+            self._refresh_timer.stop()
         self.start_button.setEnabled(not busy)
         # 按钮文案跟着状态走，一眼能看出「在监控/已停」
         self.start_button.setText("监控中…" if busy else "开始监控")
@@ -593,6 +610,13 @@ class AutoReplyPage(QWidget):
             self.conversation_table.setItem(index, 6, QTableWidgetItem(values[4]))
             self.conversation_table.setItem(index, 7, QTableWidgetItem(values[5]))
         self.conversation_table.blockSignals(False)
+
+    def _auto_refresh(self) -> None:
+        """定时回调：只在运行中重读数据，避免空转刷库。"""
+        if not self._running or self.database is None:
+            return
+        self.refresh_records()
+        self.refresh_conversations()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

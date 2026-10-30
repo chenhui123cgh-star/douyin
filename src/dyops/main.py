@@ -262,20 +262,9 @@ def main() -> int:
 
 
 def _style_all_comboboxes(root) -> None:
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QComboBox
-    for combo in root.findChildren(QComboBox):
-        view = combo.view()
-        view.setStyleSheet(
-            "QListView { background: #ffffff; border: none; outline: 0; }"
-            "QListView::item { min-height: 30px; padding: 6px 12px; border-radius: 6px; }"
-            "QListView::item:hover { background: #eff6ff; color: #1e3a8a; }"
-            "QListView::item:selected { background: #2563eb; color: #ffffff; }"
-        )
-        win = view.window()
-        win.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        win.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-        win.setStyleSheet("background: #ffffff; border: none;")
+    from . import theme
+
+    theme.style_comboboxes(root)
 
 
 if __name__ == "__main__":

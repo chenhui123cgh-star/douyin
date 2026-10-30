@@ -96,3 +96,45 @@ def palette(theme: str | None = None) -> Dict[str, str]:
     """取整套语义色。"""
     t = theme or current_theme()
     return dict(_PALETTE.get(t, _PALETTE[LIGHT]))
+
+
+def style_comboboxes(root) -> None:
+    """给所有 QComboBox 的下拉列表 view 按当前主题上色。
+
+    下拉列表是独立弹窗，全局 QSS 覆盖不到（内联 stylesheet 优先级更高），
+    所以主题切换后必须重新显式设置，否则夜间模式下选项仍是白底。
+    供 :func:`main._style_all_comboboxes` 与主题切换处共同调用。
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QComboBox
+
+    dark = is_dark()
+    if dark:
+        bg = color("card")
+        text = color("text")
+        hover_bg = color("accent_soft")
+        hover_text = color("text")
+        sel_bg = color("accent")
+        sel_text = "#ffffff"
+    else:
+        bg = "#ffffff"
+        text = "#0f172a"
+        hover_bg = "#eff6ff"
+        hover_text = "#1e3a8a"
+        sel_bg = "#2563eb"
+        sel_text = "#ffffff"
+
+    view_qss = (
+        "QListView { background: %s; color: %s; border: none; outline: 0; }"
+        "QListView::item { min-height: 30px; padding: 6px 12px; border-radius: 6px; }"
+        "QListView::item:hover { background: %s; color: %s; }"
+        "QListView::item:selected { background: %s; color: %s; }"
+        % (bg, text, hover_bg, hover_text, sel_bg, sel_text)
+    )
+    for combo in root.findChildren(QComboBox):
+        view = combo.view()
+        view.setStyleSheet(view_qss)
+        win = view.window()
+        win.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        win.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        win.setStyleSheet("background: %s; border: none;" % bg)
