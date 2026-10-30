@@ -38,10 +38,10 @@ _PALETTE: Dict[str, Dict[str, str]] = {
         # 侧边栏专用色（浅色下侧边栏也是浅色）
         "sidebar_bg": "#f8fafc",
         "sidebar_card_bg": "#ffffff",
-        "sidebar_card_border": "#e2e8f0",
+        "sidebar_card_border": "#e8ecf1",
         "sidebar_text": "#0f172a",
-        "sidebar_muted": "#64748b",
-        "sidebar_hover": "#eef2f6",
+        "sidebar_muted": "#94a3b8",
+        "sidebar_hover": "#f1f5f9",
     },
     DARK: {
         "bg": "#0b1220",

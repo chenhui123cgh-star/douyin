@@ -34,7 +34,9 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(str(self.path), timeout=10)
+        connection = sqlite3.connect(
+            str(self.path), timeout=10, check_same_thread=False
+        )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")

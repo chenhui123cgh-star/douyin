@@ -35,7 +35,7 @@ from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show
 
 
 RECORD_COLUMNS = ("序号", "时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
-CONVERSATION_COLUMNS = ("勾选", "账号", "会话用户", "最后摘要", "未读", "本轮已回", "最后回复")
+CONVERSATION_COLUMNS = ("序号", "勾选", "账号", "会话用户", "最后摘要", "未读", "本轮已回", "最后回复")
 
 
 
@@ -350,7 +350,7 @@ class AutoReplyPage(QWidget):
         self.conversation_table = QTableWidget(0, len(CONVERSATION_COLUMNS))
         self.conversation_table.setObjectName("denseResultTable")
         self.conversation_table.setHorizontalHeaderLabels(list(CONVERSATION_COLUMNS))
-        _configure_table(self.conversation_table, (56, 130, 160, 320, 60, 80, 180))
+        _configure_table(self.conversation_table, (56, 56, 130, 160, 320, 60, 80, 180))
         _install_context_menu(self.record_table, self._record_table_menu)
         _install_context_menu(self.conversation_table, self._conversation_table_menu)
         self.conversation_table.itemChanged.connect(self._conversation_item_changed)
@@ -559,6 +559,9 @@ class AutoReplyPage(QWidget):
         self.conversation_table.blockSignals(True)
         self.conversation_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
+            # 第 0 列：序号
+            self.conversation_table.setItem(index, 0, QTableWidgetItem(str(index + 1)))
+            # 第 1 列：勾选
             check_item = QTableWidgetItem()
             check_item.setFlags(
                 Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
@@ -567,7 +570,7 @@ class AutoReplyPage(QWidget):
                 Qt.CheckState.Checked if row["checked"] else Qt.CheckState.Unchecked
             )
             check_item.setData(Qt.ItemDataRole.UserRole, (row["account_id"], row["key"]))
-            self.conversation_table.setItem(index, 0, check_item)
+            self.conversation_table.setItem(index, 1, check_item)
             snippet = str(row["snippet"])
             if "::" in snippet:
                 snippet = snippet.split("::", 1)[-1]
@@ -581,14 +584,14 @@ class AutoReplyPage(QWidget):
             )
             name_item = QTableWidgetItem(values[0])
             name_item.setData(Qt.ItemDataRole.UserRole, values[0])
-            self.conversation_table.setItem(index, 1, name_item)
-            self.conversation_table.setItem(index, 2, QTableWidgetItem(values[1]))
+            self.conversation_table.setItem(index, 2, name_item)
+            self.conversation_table.setItem(index, 3, QTableWidgetItem(values[1]))
             snippet_item = QTableWidgetItem(values[2])
             snippet_item.setToolTip(values[2])
-            self.conversation_table.setItem(index, 3, snippet_item)
-            self.conversation_table.setItem(index, 4, QTableWidgetItem(values[3]))
-            self.conversation_table.setItem(index, 5, QTableWidgetItem(values[4]))
-            self.conversation_table.setItem(index, 6, QTableWidgetItem(values[5]))
+            self.conversation_table.setItem(index, 4, snippet_item)
+            self.conversation_table.setItem(index, 5, QTableWidgetItem(values[3]))
+            self.conversation_table.setItem(index, 6, QTableWidgetItem(values[4]))
+            self.conversation_table.setItem(index, 7, QTableWidgetItem(values[5]))
         self.conversation_table.blockSignals(False)
 
     def resizeEvent(self, event) -> None:
@@ -776,8 +779,8 @@ class AutoReplyPage(QWidget):
         delete_action.setEnabled(bool(self.conversation_table.selectionModel().selectedRows()))
         chosen = menu.exec(self.conversation_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            # 第 0 列 UserRole 存的是 (account_id, conversation_key)，避免同名会话误删
-            keys = [value for value in _selected_keys(self.conversation_table, 0)
+            # 第 1 列（勾选列）UserRole 存的是 (account_id, conversation_key)，避免同名会话误删
+            keys = [value for value in _selected_keys(self.conversation_table, 1)
                     if isinstance(value, (tuple, list))]
             removed = self.database.delete_auto_reply_conversations_for(keys)
             self.append_collection_log("已删除 {} 个会话".format(removed))
@@ -794,7 +797,7 @@ class AutoReplyPage(QWidget):
         self.refresh_records()
 
     def _conversation_item_changed(self, item: QTableWidgetItem) -> None:
-        if item.column() != 0 or self.database is None:
+        if item.column() != 1 or self.database is None:
             return
         data = item.data(Qt.ItemDataRole.UserRole)
         if not data:

@@ -104,10 +104,29 @@ class AutoReplyStoreMixin:
         """写操作统一走这里：``Database.connect()`` 关闭连接时不会隐式提交。
 
         读操作用它也没有副作用（无写入时 commit 是空操作）。
+        对「只读/被锁/忙」这类瞬时错误重试几次：失败时语句尚未提交，
+        重试不会造成重复写入。
         """
-        with self.connect() as connection:
-            yield connection
-            connection.commit()
+        import time
+
+        last_error = None
+        for attempt in range(4):
+            try:
+                with self.connect() as connection:
+                    yield connection
+                    connection.commit()
+                return
+            except sqlite3.OperationalError as error:
+                text = str(error).lower()
+                transient = any(
+                    key in text for key in ("readonly", "read-only", "locked", "busy")
+                )
+                last_error = error
+                if not transient or attempt == 3:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
 
     def ensure_auto_reply_schema(self, connection: sqlite3.Connection) -> None:
         connection.executescript(

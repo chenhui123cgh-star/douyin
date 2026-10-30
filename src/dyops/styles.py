@@ -659,15 +659,16 @@ QTabBar::tab {
     background: transparent;
     color: #64748b;
     border: 0;
-    border-bottom: 2px solid transparent;
+    border-radius: 8px;
     min-width: 92px;
-    min-height: 38px;
+    min-height: 34px;
     padding: 0 14px;
+    margin: 2px 2px;
 }
 
 QTabBar::tab:selected {
     color: #2563eb;
-    border-bottom-color: #2563eb;
+    background: #eff6ff;
     font-weight: 600;
 }
 

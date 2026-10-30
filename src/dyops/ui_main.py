@@ -265,20 +265,21 @@ class MainWindow(QMainWindow):
         self.user_card = QFrame()
         self.user_card.setObjectName("userCard")
         uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(14,12,14,12); uc_lay.setSpacing(5)
+        uc_lay.setContentsMargins(14, 12, 14, 12); uc_lay.setSpacing(6)
 
-        # 第一行：账号
-        uc_row1 = QHBoxLayout(); uc_row1.setSpacing(6)
-        self._uc_label1 = QLabel("账号：")
+        # 第一行：状态圆点 + 账号名
+        uc_row1 = QHBoxLayout(); uc_row1.setSpacing(8)
+        self._uc_dot = QLabel()
+        self._uc_dot.setFixedSize(8, 8)
+        uc_row1.addWidget(self._uc_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self.user_name_label = QLabel("未登录")
-        uc_row1.addWidget(self._uc_label1)
         uc_row1.addWidget(self.user_name_label)
         uc_row1.addStretch(1)
         uc_lay.addLayout(uc_row1)
 
         # 第二行：类型（未登录时隐藏，登录后显示套餐标签）
         self._uc_row2 = QHBoxLayout(); self._uc_row2.setSpacing(6)
-        self._uc_label2 = QLabel("类型：")
+        self._uc_label2 = QLabel("类型")
         self.plan_label = QLabel("")
         self._uc_row2.addWidget(self._uc_label2)
         self._uc_row2.addWidget(self.plan_label)
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(self.user_card)
 
         # 检查更新按钮
-        self.check_update_btn = QPushButton("  检查更新")
+        self.check_update_btn = QPushButton("检查更新")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check_update_btn.setFixedHeight(34)
         sidebar_layout.addWidget(self.check_update_btn)
@@ -391,21 +392,29 @@ class MainWindow(QMainWindow):
         muted = p.get("sidebar_muted", "")
         text = p.get("sidebar_text", "")
         hover_bg = p.get("sidebar_hover", "")
+        dark = theme.is_dark()
 
+        # 用户卡：浅色下更克制的浅灰底 + 极淡边框，深色下半透明白，圆角统一
         self.user_card.setStyleSheet(
             f"#userCard{{background:{card_bg};"
             f"border:1px solid {card_border};"
             "border-radius:10px;}"
         )
-        for lbl in (self._uc_label1, self._uc_label2, self.user_expire_label):
-            lbl.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
+        # 状态圆点：已登录绿、未登录灰（跟随主题语义色）
+        dot_color = p.get("success", "#16a34a") if self.user_name_label.text() not in ("", "未登录") else muted
+        self._uc_dot.setStyleSheet(
+            f"background:{dot_color};border-radius:4px;"
+        )
+        self._uc_label2.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
+        self.user_expire_label.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
         self.user_name_label.setStyleSheet(
             f"color:{text};font-size:13px;font-weight:600;background:transparent;"
         )
         # 套餐标签：只有登录后有内容才显示整行，未登录空文字时隐藏该行
         if self.plan_label.text():
+            plan_bg = "rgba(59,130,246,0.18)" if not dark else "rgba(59,130,246,0.25)"
             self.plan_label.setStyleSheet(
-                "background:rgba(59,130,246,0.2);color:#93c5fd;font-size:10px;"
+                f"background:{plan_bg};color:#60a5fa;font-size:10px;"
                 "padding:2px 8px;border-radius:8px;font-weight:600;"
             )
             self._uc_label2.setVisible(True)
@@ -414,10 +423,11 @@ class MainWindow(QMainWindow):
             self.plan_label.setStyleSheet("background:transparent;")
             self._uc_label2.setVisible(False)
             self.plan_label.setVisible(False)
+        # 检查更新按钮：轻量幽灵按钮，hover 微亮
         btn_qss = (
             f"QPushButton{{background:{card_bg};color:{muted};font-size:12px;"
             f"border:1px solid {card_border};border-radius:8px;}}"
-            f"QPushButton:hover{{background:{hover_bg};color:{text};}}"
+            f"QPushButton:hover{{background:{hover_bg};color:{text};border-color:{text};}}"
         )
         self.check_update_btn.setStyleSheet(btn_qss)
         # 主题切换按钮在标题栏，用透明背景（仅图标），hover 时微亮
