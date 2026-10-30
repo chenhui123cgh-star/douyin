@@ -2813,6 +2813,7 @@ class EdgeBrowserService:
         deadline = time.monotonic() + self.config.login_timeout_seconds
         verification_reported = False
         auto_tried = False
+        login_wall_reported = False
         while time.monotonic() < deadline:
             if stop_event.is_set():
                 raise BrowserTaskCancelled("登录已取消")
@@ -2830,19 +2831,32 @@ class EdgeBrowserService:
                             stop_event.wait(self.config.cookie_poll_interval_seconds)
                             continue
                     progress("检测到验证，请在当前浏览器窗口中手动完成。")
+            elif page_shows_logged_out(page) or page_looks_like_login_wall(page):
+                # 账号已失效：页面挂着「登录」入口/扫码框。此时绝不能凭残留 Cookie
+                # （sessionid 名字还在、值已失效）判成功——那会把失效账号洗成「有效」，
+                # 下次校验又变失效，来回横跳。必须明确引导登录，等用户真登录进来。
+                if not login_wall_reported:
+                    login_wall_reported = True
+                    progress("当前账号未登录：请在打开的浏览器窗口中扫码或输入账号密码登录。登录成功后程序会自动继续。")
             else:
                 cookies = context.cookies()
-                if has_authenticated_session(cookies):
-                    progress("登录成功，正在读取账号信息...")
-                    profile = self._finish_profile_capture(
-                        context, page, profile_collector, stop_event, progress
-                    )
-                    return CapturedSession(
-                        storage_state=context.storage_state(),
-                        cookie_count=len(cookies),
-                        captured_url=page.url,
-                        profile=profile,
-                    )
+                if has_authenticated_session(cookies) and not page_shows_logged_out(page):
+                    # 页面已经不再是登录墙（说明登录成功或本就是有效会话），
+                    # 且读到了本次会话的身份，才算真正登录完成。
+                    observed = profile_collector.observed
+                    if observed.has_identity:
+                        progress("登录成功，正在读取账号信息...")
+                        profile = self._finish_profile_capture(
+                            context, page, profile_collector, stop_event, progress
+                        )
+                        return CapturedSession(
+                            storage_state=context.storage_state(),
+                            cookie_count=len(cookies),
+                            captured_url=page.url,
+                            profile=profile,
+                        )
+                    # 页面不像登录墙、Cookie 也在，但身份接口还没回来：继续等，
+                    # 不要因为「有 Cookie 名字」就提前判成功。
             stop_event.wait(self.config.cookie_poll_interval_seconds)
         raise TimeoutError("等待登录超时，请重新登录账号")
 

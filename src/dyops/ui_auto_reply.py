@@ -92,23 +92,20 @@ class AutoReplyConfigDialog(QDialog):
         self.interval_spin = QSpinBox()
         self.interval_spin.setRange(*AUTO_REPLY_LIMITS["interval_seconds"])
         self.interval_spin.setValue(int(config["interval_seconds"]))
-        self.interval_spin.setSuffix(" 秒")
         self.interval_spin.setToolTip("查完一个账号（扫描+回复）后，等待 N 秒再检查下一个账号")
-        row.addWidget(_field("账号间隔", self.interval_spin))
+        row.addWidget(_field("账号间隔（秒）", self.interval_spin))
 
         self.scan_spin = QSpinBox()
         self.scan_spin.setRange(*AUTO_REPLY_LIMITS["scan_limit"])
         self.scan_spin.setValue(int(config["scan_limit"]))
-        self.scan_spin.setSuffix(" 个")
         self.scan_spin.setToolTip("每个账号最多扫多少个会话（默认 50）")
-        row.addWidget(_field("每账号会话", self.scan_spin))
+        row.addWidget(_field("每账号会话（个）", self.scan_spin))
 
         self.max_replies_spin = QSpinBox()
         self.max_replies_spin.setRange(*AUTO_REPLY_LIMITS["max_replies_per_conversation"])
         self.max_replies_spin.setValue(int(config["max_replies_per_conversation"]))
-        self.max_replies_spin.setSuffix(" 次")
         self.max_replies_spin.setToolTip("同一会话本轮最多自动回复多少次；对方新消息仍可回")
-        row.addWidget(_field("单会话回复上限", self.max_replies_spin))
+        row.addWidget(_field("单会话回复上限（次）", self.max_replies_spin))
         rhythm_layout.addLayout(row)
         root.addWidget(rhythm)
 
@@ -159,13 +156,12 @@ class AutoReplyConfigDialog(QDialog):
         card_layout.addWidget(self.card_url_input)
         delay_row = QHBoxLayout()
         delay_row.setSpacing(8)
-        delay_label = QLabel("追加延迟")
+        delay_label = QLabel("追加延迟（秒）")
         delay_label.setObjectName("fieldLabel")
         self.card_delay_spin = QDoubleSpinBox()
         self.card_delay_spin.setRange(0.2, 10.0)
         self.card_delay_spin.setSingleStep(0.2)
         self.card_delay_spin.setValue(float(config["card_delay_seconds"] or 1.0))
-        self.card_delay_spin.setSuffix(" 秒")
         delay_row.addWidget(delay_label)
         delay_row.addWidget(self.card_delay_spin)
         delay_row.addStretch(1)
@@ -242,7 +238,7 @@ class AutoReplyPage(QWidget):
         self.clear_button = QPushButton("清空")
         self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
         self.refresh_button = QPushButton("刷新")
-        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.refresh_button.clicked.connect(self._request_refresh)
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
             button.setFixedSize(52, 30)
@@ -454,6 +450,13 @@ class AutoReplyPage(QWidget):
         self.pause_button.setEnabled(busy)
         self.pause_button.setText("暂停")
         self.refresh_button.setEnabled(not busy)
+        # 运行中锁住账号与配置入口：改了也只对下一轮生效，用户会以为没保存上。
+        for button in (self.picker_button, self.select_all_button, self.clear_button):
+            button.setEnabled(not busy)
+        self.account_area.setEnabled(not busy)
+        self.picker_button.setToolTip(
+            "自动回复运行中，账号与配置已锁定；停止后可修改" if busy else "勾选要监控的账号"
+        )
         self.status_label.setText("运行中" if busy else "未运行")
         if message:
             self.operation_status.setText(message)
@@ -602,6 +605,11 @@ class AutoReplyPage(QWidget):
 
     # ------------------------------------------------------------------ 内部
 
+    def _request_refresh(self) -> None:
+        """刷新并给可见反馈（原来点完没有任何提示）。"""
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新账号与回复记录", "success")
+
     def _request_start(self) -> None:
         if not self.checked_account_ids():
             show_floating_toast(self, "请先勾选至少一个监控账号", "error")
@@ -663,6 +671,9 @@ class AutoReplyPage(QWidget):
         self._rebuild_account_rows()
 
     def _open_account_picker(self) -> None:
+        if self._running:
+            show_floating_toast(self, "自动回复运行中不能改账号或配置，请先停止", "warning")
+            return
         usable = [account for account in self._accounts if account.enabled]
         dialog = AccountPickerDialog(
             "选择要监控的账号",
@@ -703,6 +714,9 @@ class AutoReplyPage(QWidget):
 
     def _open_config(self, account: AccountRecord) -> None:
         if self.database is None:
+            return
+        if self._running:
+            show_floating_toast(self, "自动回复运行中不能改配置，请先停止", "warning")
             return
         config = self.database.get_auto_reply_config(account.id)
         dialog = AutoReplyConfigDialog(account.nickname or account.id, config, self)

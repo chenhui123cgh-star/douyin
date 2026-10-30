@@ -79,10 +79,9 @@ class SettingsPage(QWidget):
         self.proxy_timeout = QSpinBox()
         self.proxy_timeout.setRange(5, 60)
         self.proxy_timeout.setValue(15)
-        self.proxy_timeout.setSuffix(" 秒")
         form.addRow("提取链接", self.proxy_api_url)
         form.addRow("代理类型", self.proxy_type)
-        form.addRow("超时", self.proxy_timeout)
+        form.addRow("超时（秒）", self.proxy_timeout)
         fetch_lay.addLayout(form)
 
         btn_row = QHBoxLayout()
@@ -239,8 +238,7 @@ class SettingsPage(QWidget):
         self.log_keep_spin.setRange(100, 20000)
         self.log_keep_spin.setSingleStep(100)
         self.log_keep_spin.setValue(2000)
-        self.log_keep_spin.setSuffix(" 条")
-        rform.addRow("每个列表保留", self.log_keep_spin)
+        rform.addRow("每个列表保留（条）", self.log_keep_spin)
         r_lay.addLayout(rform)
         rtip = QLabel(
             "自动回复的「回复记录 / 会话用户」、自动养号的「养号记录 / 逐条事件」，"

@@ -541,16 +541,14 @@ def _parse_conversation_entry(buf: bytes) -> Optional[Dict[str, object]]:
     ]
     snippet = next((text for text in reversed(candidates) if len(text) > 6), "")
     name = candidates[0] if candidates else ""
-    unread = 0
-    for values in fields.values():
-        for value in values:
-            if isinstance(value, int) and 0 < value < 100:
-                unread = max(unread, value)
+    # 未读不再从协议报文里猜：字段号会挪，任何 0~99 的整数（时间戳片段、
+    # 排序权重、字段号）都会被误当成未读数，让未读虚高。未读交给 DOM 角标
+    # （`ConversationItemUnReadCount`）识别，那个是真机验证过可靠的。
     return {
         "conversation_id": conversation_id,
         "name": name,
         "snippet": snippet,
-        "unread": unread,
+        "unread": 0,
     }
 
 

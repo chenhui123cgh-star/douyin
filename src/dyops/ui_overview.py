@@ -106,10 +106,7 @@ class OverviewPage(QWidget):
         header.setSpacing(4)
         title = QLabel("数据概览")
         title.setStyleSheet("font-size:20px;font-weight:700;color:#0F172A;background:transparent;border:none;")
-        sub = QLabel("实时统计视频采集、评论采集与私信发送数据")
-        sub.setStyleSheet("font-size:12px;color:#94A3B8;background:transparent;border:none;")
         header.addWidget(title)
-        header.addWidget(sub)
         root.addLayout(header)
 
         row1 = QHBoxLayout()

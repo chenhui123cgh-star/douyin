@@ -606,7 +606,8 @@ class CollectionLogTests(unittest.TestCase):
                 window.private_message_page.interval_min_seconds.value(),
             )
             self.assertFalse(hasattr(window.private_message_page, "dedup_scope"))
-            self.assertEqual(window.private_message_page.global_limit.suffix(), " 条")
+            # 单位后缀已从输入框移到标签（见「清理输入框单位后缀」）：suffix 应为空
+            self.assertEqual(window.private_message_page.global_limit.suffix(), "")
             self.assertIsInstance(window.private_message_page.follow_probability, QSlider)
             self.assertIsInstance(window.private_message_page.like_probability, QSlider)
             self.assertIsInstance(window.private_message_page.favorite_probability, QSlider)

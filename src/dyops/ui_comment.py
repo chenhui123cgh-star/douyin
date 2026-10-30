@@ -295,7 +295,7 @@ class CommentCollectionPage(QWidget):
         self._row_index_by_key: Dict[tuple, int] = {}
         self.start_button.clicked.connect(self._request_start)
         self.stop_button.clicked.connect(self._request_stop)
-        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.refresh_button.clicked.connect(self._request_refresh)
         self.configure_filter_button.clicked.connect(
             lambda _checked=False: self.filter_dialog.exec()
         )
@@ -337,6 +337,11 @@ class CommentCollectionPage(QWidget):
                 self.collection_mode.findData("fast")
             )
             self.collection_mode.blockSignals(False)
+
+    def _request_refresh(self) -> None:
+        """刷新并给可见反馈（原来点完没有任何提示）。"""
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新评论结果", "success")
 
     def _request_start(self) -> None:
         try:

@@ -105,14 +105,12 @@ class NurtureConfigDialog(QDialog):
         self.reseed_spin = QSpinBox()
         self.reseed_spin.setRange(1, 50)
         self.reseed_spin.setValue(int(config["reseed_every"]))
-        self.reseed_spin.setSuffix(" 条")
-        grid.addWidget(_field("每刷几条重新取内容源", self.reseed_spin))
+        grid.addWidget(_field("每刷几条重新取内容源（条）", self.reseed_spin))
 
         self.rest_every_spin = QSpinBox()
         self.rest_every_spin.setRange(0, 999)
         self.rest_every_spin.setValue(int(config["rest_every"]))
-        self.rest_every_spin.setSuffix(" 条")
-        grid.addWidget(_field("刷多少条后休息（0=不休息）", self.rest_every_spin))
+        grid.addWidget(_field("刷多少条后休息（条，0=不休息）", self.rest_every_spin))
         root.addLayout(grid)
 
         rest_row = QHBoxLayout()
@@ -138,10 +136,9 @@ class NurtureConfigDialog(QDialog):
         self.video_limit_spin = QSpinBox()
         self.video_limit_spin.setRange(0, 9999)
         self.video_limit_spin.setValue(int(config["video_limit"]))
-        self.video_limit_spin.setSuffix(" 条")
         watch_row.addWidget(_field("观看时长下限（秒）", self.watch_min_spin))
         watch_row.addWidget(_field("观看时长上限（秒）", self.watch_max_spin))
-        watch_row.addWidget(_field("刷视频数量（0=无限）", self.video_limit_spin))
+        watch_row.addWidget(_field("刷视频数量（条，0=无限）", self.video_limit_spin))
         root.addLayout(watch_row)
 
         quota_row = QHBoxLayout()
@@ -150,7 +147,6 @@ class NurtureConfigDialog(QDialog):
         self.quota_max_spin.setRange(0, 99)
         self.quota_max_spin.setSpecialValueText("不限")
         self.quota_max_spin.setValue(int(config["account_window_max"]))
-        self.quota_max_spin.setSuffix(" 次")
         self.quota_max_spin.setFixedWidth(88)
         self.quota_max_spin.setToolTip(
             "同一账号在该时间窗口内最多启动几次养号；按启动次数计，跨任务累计，"
@@ -159,10 +155,9 @@ class NurtureConfigDialog(QDialog):
         self.quota_window_spin = QSpinBox()
         self.quota_window_spin.setRange(1, 1440)
         self.quota_window_spin.setValue(int(config["account_window_minutes"]))
-        self.quota_window_spin.setSuffix(" 分钟")
         self.quota_window_spin.setFixedWidth(96)
-        quota_row.addWidget(_field("每账号频率上限（0=不限）", self.quota_max_spin))
-        quota_row.addWidget(_field("时间窗口", self.quota_window_spin))
+        quota_row.addWidget(_field("每账号频率上限（次，0=不限）", self.quota_max_spin))
+        quota_row.addWidget(_field("时间窗口（分钟）", self.quota_window_spin))
         quota_row.addStretch(1)
         root.addLayout(quota_row)
 
@@ -329,7 +324,7 @@ class NurturePage(QWidget):
         self.clear_button = QPushButton("清空")
         self.clear_button.clicked.connect(lambda: self._set_all_checked(False))
         self.refresh_button = QPushButton("刷新")
-        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.refresh_button.clicked.connect(self._request_refresh)
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
             button.setFixedSize(52, 30)
@@ -455,6 +450,13 @@ class NurturePage(QWidget):
         self.stop_button.setEnabled(busy)
         self.stop_button.setText("停止")
         self.refresh_button.setEnabled(not busy)
+        # 运行中锁住账号与配置入口：改了也只对下一轮生效，用户会以为没保存上。
+        for button in (self.picker_button, self.select_all_button, self.clear_button):
+            button.setEnabled(not busy)
+        self.account_area.setEnabled(not busy)
+        self.picker_button.setToolTip(
+            "养号运行中，账号与配置已锁定；停止后可修改" if busy else "勾选要养号的账号"
+        )
         self.status_label.setText("运行中" if busy else "未运行")
         if message:
             self.operation_status.setText(message)
@@ -614,6 +616,11 @@ class NurturePage(QWidget):
                 self._counter_text = "本条账号已刷 {} 条".format(number)
                 self.counter_label.setText(self._counter_text)
 
+    def _request_refresh(self) -> None:
+        """刷新并给可见反馈（原来点完没有任何提示）。"""
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新账号与养号记录", "success")
+
     def _request_start(self) -> None:
         if not self.checked_account_ids():
             show_floating_toast(self, "请先勾选至少一个养号账号", "error")
@@ -672,6 +679,9 @@ class NurturePage(QWidget):
         self._rebuild_account_rows()
 
     def _open_account_picker(self) -> None:
+        if self._busy:
+            show_floating_toast(self, "养号运行中不能改账号或配置，请先停止", "warning")
+            return
         usable = [account for account in self._accounts if account.enabled]
         dialog = AccountPickerDialog(
             "选择要养号的账号",
@@ -712,6 +722,9 @@ class NurturePage(QWidget):
 
     def _open_config(self, account: AccountRecord) -> None:
         if self.database is None:
+            return
+        if self._busy:
+            show_floating_toast(self, "养号运行中不能改配置，请先停止", "warning")
             return
         config = self.database.get_nurture_config(account.id)
         dialog = NurtureConfigDialog(account.nickname or account.id, config, self)

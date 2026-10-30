@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
-    QLineEdit, QPushButton, QScrollArea, QStyle, QStyleOptionButton, QTextBrowser,
+    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionButton, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
@@ -271,7 +271,7 @@ class AccountPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(560, 460)
+        self.resize(640, 460)
         self._accounts = list(accounts)
         self._checked = set(checked_ids or set())
         self._boxes = {}
@@ -340,11 +340,19 @@ class AccountPickerDialog(QDialog):
         box = QCheckBox(name)
         box.setChecked(account.id in self._checked)
         box.stateChanged.connect(lambda _state, a=account, b=box: self._toggle(a, b))
+        # 账号名超长时会被右侧「仅此号/配置」按钮挤出可视区：限制宽度并截断。
+        # 设 MaxWidth 后 Qt 会用省略号截断超长文本，按钮始终靠右完整可见。
+        box.setMaximumWidth(170)
+        box.setToolTip(name)
         layout.addWidget(box)
         summary = self._summary(account)
         if summary:
             label = QLabel(summary)
             label.setObjectName("mutedLabel")
+            # 摘要同样限宽 + 可压缩：空间不够时压缩摘要，而不是挤掉按钮。
+            label.setMaximumWidth(220)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            label.setToolTip(summary)
             layout.addWidget(label)
         layout.addStretch(1)
         if self._on_single is not None:

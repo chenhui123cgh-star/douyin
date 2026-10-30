@@ -50,10 +50,7 @@ class AccountsPage(QWidget):
 
         heading = QLabel("账号管理")
         heading.setObjectName("pageTitle")
-        subtitle = QLabel("使用内置 Chrome 内核登录、校验会话并处理人工验证。")
-        subtitle.setObjectName("pageSubtitle")
         root.addWidget(heading)
-        root.addWidget(subtitle)
 
         toolbar = QFrame()
         toolbar.setObjectName("collectionControls")
@@ -90,7 +87,7 @@ class AccountsPage(QWidget):
         self.refresh_button = QPushButton("刷新")
         self.refresh_button.setToolTip("刷新账号列表")
         self.refresh_button.setAccessibleName("刷新账号列表")
-        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.refresh_button.clicked.connect(self._request_refresh)
         self.check_ip_button = QPushButton("检测出口IP")
         self.check_ip_button.setObjectName("secondaryButton")
         self.check_ip_button.setToolTip("查询当前网络出口 IP 及归属地")
@@ -139,12 +136,13 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
+            self.check_ip_button,
+            self.find_window_button,
+            self.refresh_button,
         ):
             action_row2.addWidget(button)
-        action_row2.addStretch(1)
-        action_row2.addWidget(self.check_ip_button)
-        action_row2.addWidget(self.find_window_button)
-        action_row2.addWidget(self.refresh_button)
+        # 不加 addStretch：按钮从左往右紧凑排，窗口再窄也不会把「找回窗口」推到
+        # 最右边被挤出可视区（之前加 stretch 后用户反馈「找回窗口按钮没有」）。
         toolbar_layout.addLayout(action_row)
         toolbar_layout.addLayout(action_row2)
 
@@ -398,6 +396,11 @@ class AccountsPage(QWidget):
         )
         if text:
             self.cookie_relogin_requested.emit(account_id, text)
+
+    def _request_refresh(self) -> None:
+        """刷新并给可见反馈（原来点完没有任何提示）。"""
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新账号列表", "success")
 
     def _request_validation(self) -> None:
         account_id = self.selected_account_id()

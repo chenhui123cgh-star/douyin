@@ -167,7 +167,7 @@ class VideoCollectionPage(QWidget):
         self.start_button.clicked.connect(self._request_start)
         self.stop_button.clicked.connect(self._request_stop)
         self.verify_button.clicked.connect(self._request_verification)
-        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.refresh_button.clicked.connect(self._request_refresh)
         root.addWidget(form_surface)
 
         self.tabs = QTabWidget()
@@ -460,6 +460,11 @@ class VideoCollectionPage(QWidget):
     def set_operation_message(self, message: str) -> None:
         self.operation_status.setText(message)
         self.operation_status.hide()
+
+    def _request_refresh(self) -> None:
+        """刷新并给可见反馈（原来点完没有任何提示）。"""
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新采集任务", "success")
 
     def _request_start(self) -> None:
         self.start_requested.emit()

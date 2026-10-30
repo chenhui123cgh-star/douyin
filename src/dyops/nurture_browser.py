@@ -836,7 +836,24 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             if self._is_blocked(page):
                 raise VerificationRequired("搜索页要求验证，已暂停养号")
 
-            result = page.evaluate(_SEARCH_FIRST_SCRIPT, search_api_url(keyword))
+            # 搜索页是 SPA，`_wait_search_page` 确认就绪后仍可能接着一次整页替换
+            # （路由跳转销毁 execution context），此时 evaluate 会抛
+            # 「Execution context was destroyed」。这里带重试：撞上 navigation 就
+            # 重新等文档稳定再试，最多 3 次，避免关键词养号一上来就「搜索失败」。
+            result = None
+            for _attempt in range(3):
+                try:
+                    result = page.evaluate(_SEARCH_FIRST_SCRIPT, search_api_url(keyword))
+                    break
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    page = self._page_of(account_id) or page
+                    try:
+                        page.wait_for_load_state("domcontentloaded", timeout=3000)
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        pass
+                    page.wait_for_timeout(400)
+            if result is None:
+                result = {}
             aweme_id = ""
             is_note = False
             via = "search-api"
