@@ -10,7 +10,13 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
 
-from .browser import BrowserTaskCancelled, EdgeBrowserService
+from .browser import (
+    BrowserTaskCancelled,
+    EdgeBrowserService,
+    cookie_string_from_storage_state,
+    essential_cookie_string_from_storage_state,
+    parse_cookie_string,
+)
 from .auto_reply_browser import AutoReplyBrowserTransport
 from .auto_reply_runtime import AutoReplyRunner, build_jobs as build_auto_reply_jobs
 from .nurture_browser import NurtureBrowserTransport
@@ -137,7 +143,7 @@ class MainWindow(QMainWindow):
         self.title_dot.style().unpolish(self.title_dot)
         self.title_dot.style().polish(self.title_dot)
         status_layout.addWidget(self.title_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title_edge_status = QLabel("Edge 已就绪" if edge_ok else "Edge 未就绪")
+        self.title_edge_status = QLabel("浏览器已就绪" if edge_ok else "浏览器未就绪")
         self.title_edge_status.setObjectName("titleEdgeStatus")
         self.title_edge_status.setProperty(
             "edgeState", "ok" if edge_ok else "error"
@@ -362,6 +368,9 @@ class MainWindow(QMainWindow):
         self.statusBar().hide()
 
         self.accounts_page.login_requested.connect(self.start_login)
+        self.accounts_page.cookie_import_requested.connect(self.start_cookie_import)
+        self.accounts_page.cookie_relogin_requested.connect(self.start_cookie_relogin)
+        self.accounts_page.cookie_copy_requested.connect(self.copy_account_cookie)
         self.accounts_page.validate_requested.connect(self.start_validation)
         self.accounts_page.validate_all_requested.connect(self.start_validate_all)
         self.accounts_page.verification_requested.connect(self.start_verification)
@@ -449,7 +458,7 @@ class MainWindow(QMainWindow):
         waiting = sum(
             1 for item in accounts if item.session_status == SessionStatus.NEEDS_HUMAN.value
         )
-        self.title_edge_status.setText("Edge 已就绪" if self._edge_ok else "Edge 未就绪")
+        self.title_edge_status.setText("浏览器已就绪" if self._edge_ok else "浏览器未就绪")
         self.title_edge_status.setProperty("edgeState", "ok" if self._edge_ok else "error")
         self.title_edge_status.style().unpolish(self.title_edge_status)
         self.title_edge_status.style().polish(self.title_edge_status)
@@ -527,7 +536,7 @@ class MainWindow(QMainWindow):
         global_cap = config.get("global_limit") or 0
         self.private_message_page.append_task_log(
             "无头发送已启动：本次计划 {} 条；单账号上限 {}，全局上限 {}，间隔 {}-{} 秒；"
-            "验证码先自动尝试，未通过则打开可见 Edge 供人工处理；成败以 /message/send 回执为准。".format(
+            "验证码先自动尝试，未通过则打开可见浏览器供人工处理；成败以 /message/send 回执为准。".format(
                 len(plan),
                 "不限" if not account_cap else account_cap,
                 "不限" if not global_cap else global_cap,
@@ -537,7 +546,7 @@ class MainWindow(QMainWindow):
         self._start_worker(
             task,
             self.private_message_page.apply_run_result,
-            "正在启动无头 Edge 私信发送...",
+            "正在启动无头浏览器私信发送...",
             surface=self.private_message_page,
         )
 
@@ -663,7 +672,7 @@ class MainWindow(QMainWindow):
         self._start_worker(
             task,
             self.auto_reply_page.apply_run_result,
-            "正在启动无头 Edge 扫描私信会话...",
+            "正在启动无头浏览器扫描私信会话...",
             surface=self.auto_reply_page,
         )
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写，才不会被冲掉。
@@ -735,7 +744,7 @@ class MainWindow(QMainWindow):
         self._start_worker(
             task,
             self.nurture_page.apply_run_result,
-            "正在启动无头 Edge 养号...",
+            "正在启动无头浏览器养号...",
             surface=self.nurture_page,
         )
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写。
@@ -873,6 +882,29 @@ class MainWindow(QMainWindow):
         self.comment_page.refresh_comments()
         self.comment_page.operation_status.setText("已删除 {} 条评论数据。".format(deleted))
 
+    @staticmethod
+    def _session_status_for_collection(status: str, account: object):
+        """采集结果 → 账号会话状态。
+
+        只有「真的采到东西（success）」才敢写 VALID；needs_human 记待验证；
+        expired 直接标失效；failed / canceled 一律保持原状态。
+
+        旧实现只区分 needs_human 一种情况，其余全部写 VALID —— 于是采集失败
+        反而把账号洗白一次，一个明确失效的号可以永远显示「有效」
+        （2026-10-30 真机：云旅国际机票搜索页挂着扫码登录框，采集 0 条，
+        账号状态却一直是 valid，所有任务照跑照白跑）。
+        """
+        if status == "needs_human":
+            return SessionStatus.NEEDS_HUMAN
+        if status == "expired":
+            return SessionStatus.EXPIRED
+        if status == "success":
+            return SessionStatus.VALID
+        try:
+            return SessionStatus(getattr(account, "session_status", ""))
+        except ValueError:
+            return None
+
     def start_comment_collection(self, max_count: int) -> None:
         if self.worker and self.worker.isRunning():
             self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
@@ -959,6 +991,7 @@ class MainWindow(QMainWindow):
                 try:
                     result = self.browser_service.collect_video_comments(
                         storage_state=last_state or storage_state,
+                        account_id=account.id,
                         aweme_id=aweme_id,
                         max_count=max_count,
                         stop_event=stop,
@@ -1101,16 +1134,13 @@ class MainWindow(QMainWindow):
             if not isinstance(value, CommentCollectionResult):
                 raise TypeError("Unexpected comment collection result")
             if value.storage_state:
-                status = (
-                    SessionStatus.NEEDS_HUMAN
-                    if value.status == "needs_human"
-                    else SessionStatus.VALID
-                )
-                self.database.update_session(
-                    account.id,
-                    self.credentials.encrypt_json(value.storage_state),
-                    status,
-                )
+                status = self._session_status_for_collection(value.status, account)
+                if status is not None:
+                    self.database.update_session(
+                        account.id,
+                        self.credentials.encrypt_json(value.storage_state),
+                        status,
+                    )
             if value.status == "needs_human":
                 self.database.open_verification_incident(account.id, value.message)
                 self._pending_comment_verification = account.id
@@ -1223,16 +1253,13 @@ class MainWindow(QMainWindow):
             if not isinstance(value, PhoneCollectionResult):
                 raise TypeError("Unexpected phone collection result")
             if value.storage_state:
-                status = (
-                    SessionStatus.NEEDS_HUMAN
-                    if value.status == "needs_human"
-                    else SessionStatus.VALID
-                )
-                self.database.update_session(
-                    account.id,
-                    self.credentials.encrypt_json(value.storage_state),
-                    status,
-                )
+                status = self._session_status_for_collection(value.status, account)
+                if status is not None:
+                    self.database.update_session(
+                        account.id,
+                        self.credentials.encrypt_json(value.storage_state),
+                        status,
+                    )
             self.refresh_accounts()
             self.refresh_comment_page()
             self.comment_page.operation_status.setText(value.message)
@@ -1453,6 +1480,7 @@ class MainWindow(QMainWindow):
                     on_keyword_status=lambda keyword, status, message: self.database.update_video_keyword(
                         task_id, keyword, status, message
                     ),
+                    account_id=video_task.account_id,
                 )
             except Exception as error:
                 message = str(error).splitlines()[0][:400]
@@ -1462,15 +1490,13 @@ class MainWindow(QMainWindow):
             if not isinstance(value, VideoCollectionResult):
                 raise TypeError("Unexpected video collection result")
             if value.storage_state:
-                encrypted = self.credentials.encrypt_json(value.storage_state)
-                account_status = (
-                    SessionStatus.NEEDS_HUMAN
-                    if value.status == "needs_human"
-                    else SessionStatus.VALID
-                )
-                self.database.update_session(
-                    account.id, encrypted, account_status
-                )
+                account_status = self._session_status_for_collection(value.status, account)
+                if account_status is not None:
+                    self.database.update_session(
+                        account.id,
+                        self.credentials.encrypt_json(value.storage_state),
+                        account_status,
+                    )
             if value.status == "needs_human":
                 self.database.open_verification_incident(account.id, value.message)
                 self._pending_video_verification = task_id
@@ -1487,7 +1513,7 @@ class MainWindow(QMainWindow):
         self._start_worker(
             task,
             apply_result,
-            "正在启动 Edge 并打开搜索页...；视频结果仅属于本次采集记录，历史数据可在采集记录中切换查看。",
+            "正在启动浏览器并打开搜索页...；视频结果仅属于本次采集记录，历史数据可在采集记录中切换查看。",
             surface=self.video_page,
         )
 
@@ -1509,7 +1535,7 @@ class MainWindow(QMainWindow):
             self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
             return
         task = lambda stop, progress: self.browser_service.resolve_search_verification(
-            storage_state, video_task.keywords[0], stop, progress
+            storage_state, video_task.keywords[0], stop, progress, account_id=account.id
         )
 
         def apply_result(value: object) -> None:
@@ -1558,6 +1584,91 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(message, 8000)
 
         self._start_worker(task, save_new, "等待 Edge 登录...")
+
+    def start_cookie_import(self, cookie_text: str) -> None:
+        """用粘贴的 Cookie 登录：先无头校验，确认有效再入库。"""
+        task = lambda stop, progress: self.browser_service.import_cookie_session(
+            cookie_text, stop, progress
+        )
+
+        def save_imported(result: object) -> None:
+            session = self._require_captured_session(result)
+            encrypted = self.credentials.encrypt_json(session.storage_state)
+            self.database.save_login(encrypted, session.profile)
+            self.refresh_accounts()
+            message = "Cookie 导入成功，已保存 {} 个 Cookie".format(session.cookie_count)
+            self.accounts_page.operation_status.setText(message)
+            self.accounts_page.operation_status.setVisible(True)
+            self.statusBar().showMessage(message, 8000)
+
+        self._start_worker(task, save_imported, "正在校验 Cookie...")
+
+    def start_cookie_relogin(self, account_id: str, cookie_text: str) -> None:
+        """用 Cookie 给已有账号找回登录态（免扫码重登）。
+
+        和「导入 Cookie」的区别：这里明确指定账号，保存时只覆盖这一条记录。
+        如果粘贴的 Cookie 属于另一个号，import_cookie_session 会拒绝，
+        避免把别的账号的会话写进来、后面用错身份发消息。
+        """
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        task = lambda stop, progress: self.browser_service.import_cookie_session(
+            cookie_text, stop, progress, expect=account
+        )
+
+        def save_relogin(result: object) -> None:
+            session = self._require_captured_session(result)
+            encrypted = self.credentials.encrypt_json(session.storage_state)
+            self.database.update_session(
+                account_id, encrypted, SessionStatus.VALID, session.profile
+            )
+            self.refresh_accounts()
+            message = "已用 Cookie 重登：{}".format(
+                session.profile.nickname or account.display_name
+            )
+            self.accounts_page.operation_status.setText(message)
+            self.accounts_page.operation_status.setVisible(True)
+            self.statusBar().showMessage(message, 8000)
+
+        self._start_worker(task, save_relogin, "正在校验 Cookie...")
+
+    def copy_account_cookie(self, account_id: str, mode: str = "all") -> None:
+        """把账号当前的 Cookie 拼成 `k=v; k2=v2` 放到剪贴板。
+
+        mode="essential" 只复制 sessionid / sid_guard 等 6 项（对标挖客云的
+        「关键项」视图），mode="all" 是全部项。
+        """
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        try:
+            state = self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:
+            self._show_warning("读取失败", "该账号的会话数据无法解密，请重新登录一次。")
+            return
+        if mode == "essential":
+            text = essential_cookie_string_from_storage_state(state)
+            if not text:
+                self._show_warning(
+                    "没有可复制的关键 Cookie",
+                    "这个账号的会话里没有 sessionid / sid_guard 一类登录凭证，"
+                    "请重新登录一次，或改用「复制全部 Cookie」。",
+                )
+                return
+        else:
+            text = cookie_string_from_storage_state(state)
+        if not text:
+            self._show_warning("没有可复制的 Cookie", "该账号还没有保存登录态，请先登录。")
+            return
+        QApplication.clipboard().setText(text)
+        # 条数按解析结果算，不能数 '='：Cookie 值本身可能含 =（base64 填充）
+        count = len(parse_cookie_string(text))
+        label = "关键 Cookie" if mode == "essential" else "Cookie"
+        message = "已复制 {} 个{}到剪贴板（{} 字符）".format(count, label, len(text))
+        self.statusBar().showMessage(message, 6000)
 
     def edit_account_note(self, account_id: str) -> None:
         account = self.database.get_account(account_id)
@@ -1650,7 +1761,7 @@ class MainWindow(QMainWindow):
             return
 
         task = lambda stop, progress: self.browser_service.validate_session(
-            storage_state, stop, progress
+            storage_state, stop, progress, account_id=account_id
         )
 
         def apply_result(value: object) -> None:
@@ -1699,7 +1810,9 @@ class MainWindow(QMainWindow):
                 if stop.is_set():
                     break
                 progress("正在校验第 {}/{} 个账号...".format(index, total))
-                result = self.browser_service.validate_session(state, stop, progress)
+                result = self.browser_service.validate_session(
+                    state, stop, progress, account_id=account_id
+                )
                 items.append(BatchCheckItem(account_id, result))
             return BatchCheckResult(tuple(items))
 
@@ -1912,7 +2025,7 @@ class MainWindow(QMainWindow):
         # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
         status_widget = getattr(surface, "operation_status", None)
         current_message = status_widget.text() if status_widget is not None else ""
-        transient_prefixes = ("正在", "等待", "Edge 已打开")
+        transient_prefixes = ("正在", "等待", "浏览器已打开")
         if current_message.startswith(transient_prefixes):
             current_message = ""
             self.statusBar().showMessage("就绪", 3000)

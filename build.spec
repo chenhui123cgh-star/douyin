@@ -14,11 +14,29 @@
 """
 
 from pathlib import Path
+import shutil
+import sys
 
 from PyInstaller.utils.hooks import collect_all
 
 PROJECT_ROOT = Path(SPECPATH).resolve()
 SRC_ROOT = PROJECT_ROOT / "src"
+
+# 浏览器内核：必须先落到 runtime/browser（源码运行时也用它），
+# 打包后再整个目录搬到 exe 旁边，程序按「exe 目录/runtime/browser」找内核。
+sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+try:
+    import bundle_browser
+
+    if bundle_browser.find_source() or bundle_browser.TARGET_DIR.is_dir():
+        bundle_browser.main([])
+    else:
+        print("[warn] 没找到 Chromium 内核，打包产物将依赖用户本机浏览器"
+              "（先跑：python -m playwright install chromium）")
+    BUNDLE_DIR = bundle_browser.PROJECT_ROOT / "runtime" / "browser"
+except Exception as error:  # 内核准备失败不阻断打包，但要让用户看见
+    print("[warn] 内核准备失败：{}".format(error))
+    BUNDLE_DIR = None
 
 # Playwright 自带 node 驱动，必须一起打进去，否则运行时无法驱动浏览器
 playwright_datas, playwright_binaries, playwright_hidden = collect_all("playwright")
@@ -95,3 +113,15 @@ coll = COLLECT(
     upx_exclude=[],
     name="抖鲸私信助手",
 )
+
+# 把内核搬到 exe 旁边（不进 _internal）。
+# 为什么不用 datas：PyInstaller 的 datas 会落到 _internal/ 下，而 config 是按
+# 「exe 所在目录/runtime/browser」找内核的——放 _internal 里就找不到了。
+# 放在外层还有个好处：用户能看到、能单独替换内核，不影响程序本体。
+if BUNDLE_DIR and BUNDLE_DIR.is_dir():
+    target = Path(DISTPATH) / "抖鲸私信助手" / "runtime" / "browser"
+    if target.exists():
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(BUNDLE_DIR, target)
+    print("[ok] 浏览器内核已随包：" + str(target))

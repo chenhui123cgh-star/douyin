@@ -1,4 +1,4 @@
-"""无头 Edge 版私信自动回复传输层。
+"""无头浏览器版私信自动回复传输层。
 
 页面结构（2026-10 实测，抖音网页版私信 `https://www.douyin.com/chat`）：
 
@@ -175,7 +175,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                     pass
                 self._contexts.pop(account.id, None)
             context = self.service._new_context(
-                self._browser, self.saved_states.get(account.id, storage)
+                self._browser, self.saved_states.get(account.id, storage), account_id=account.id
             )
             context.set_default_timeout(min(self.timeout_ms, 6000))
             hide_trust_login(context)
@@ -294,7 +294,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 pass
         self.saved_states[account_id] = state
         self._verified.discard(account_id)
-        context = self.service._new_context(self._browser, state)
+        context = self.service._new_context(self._browser, state, account_id=account_id)
         context.set_default_timeout(min(self.timeout_ms, 6000))
         hide_trust_login(context)
         page = context.new_page()
@@ -672,6 +672,11 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
 
             before = self.read_last_messages(account_id, stop, pause)
             before_self = int(before.get("self_count") or 0) if before.get("ok") else 0
+            # 发送前「最后一条自己发的文本」：话术是模板，同一个客户连发两条时
+            # 上一条回复的内容和这次一模一样，只看文本会被旧气泡骗成「已发出」。
+            before_last_self = (
+                normalize_message(before.get("last_self") or "") if before.get("ok") else ""
+            )
 
             editor.click()
             try:
@@ -739,19 +744,48 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                         if progress:
                             progress("　└ 已发出（消息列表回显确认）")
                         return SendOutcome("sent", message_id="dom-echo")
-                    if expected and last_self and expected in last_self:
+                    if expected and last_self and expected in last_self \
+                            and last_self != before_last_self:
+                        # 兜底：气泡总数没涨（虚拟列表滚动会数不准），但「最后一条
+                        # 自己发的」确实从别的内容变成了本次话术 —— 才算证据。
+                        # 少了 last_self != before_last_self 这一条，同一个客户第二次
+                        # 触发相同话术时，旧气泡还在列表里，即使这次根本没发出去
+                        # 也会被判“已发出”，而 sent 不再重发（客户永远收不到）。
                         if progress:
-                            progress("　└ 已发出（最后一条为自己发出的该文本）")
+                            progress("　└ 已发出（最后一条为自己发出的新文本）")
                         return SendOutcome("sent", message_id="dom-echo")
             finally:
                 page.remove_listener("response", capture)
 
             if receipts:
-                return SendOutcome("sent", message_id="http-{}".format(receipts[0]))
-            # 输入框被清空也算弱证据（说明页面接受了提交）
+                # 状态码必须分流：旧实现把任意状态码都记成 sent，429（限频）/
+                # 500 也会写成「已回复」，而 sent 不再重发 —— 客户实际一条没收到。
+                status = receipts[0]
+                if 200 <= status < 300:
+                    return SendOutcome("sent", message_id="http-{}".format(status))
+                if status in (401, 403):
+                    return SendOutcome(
+                        "needs_human",
+                        "发送回执 HTTP {}：会话或风控被服务端拒绝，请重新登录后重试".format(status),
+                        halt=True,
+                        session_status="expired" if status == 401 else "needs_human",
+                    )
+                if status == 429:
+                    return SendOutcome(
+                        "needs_human", "发送回执 HTTP 429：请求过于频繁，已暂停自动回复", halt=True,
+                    )
+                return SendOutcome(
+                    "unknown", "发送回执 HTTP {}，未能确认是否送达，需人工核实".format(status)
+                )
+            # 输入框被清空**不能**当成「已发送」。页面重渲染、切会话、失焦都会清空输入框，
+            # 旧实现把它记成 sent —— 一旦页面抖一下，就会谎报「已回复」，而 sent 的项
+            # 不会再重发，客户实际一条都没收到（比报失败更危险）。
             try:
                 if not normalize_message(_editor_text(editor)):
-                    return SendOutcome("sent", message_id="editor-cleared")
+                    return SendOutcome(
+                        "unknown",
+                        "输入框已清空，但没能确认消息出现在会话里；需人工核实是否已回复",
+                    )
             except (PlaywrightError, PlaywrightTimeoutError):
                 pass
             return SendOutcome("unknown", "已点击发送，但没能确认消息出现在会话里", halt=False)

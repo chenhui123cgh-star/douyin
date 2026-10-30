@@ -22,6 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run a bounded live video collection check")
     parser.add_argument("keyword", nargs="?", default="风景")
     parser.add_argument("--limit", type=int, default=3)
+    parser.add_argument("--account", default="", help="按昵称关键字选账号；默认取第一个有效账号")
     args = parser.parse_args()
 
     config = AppConfig(database_path=PROJECT_ROOT / "data" / "dyops.db")
@@ -32,6 +33,7 @@ def main() -> int:
             item
             for item in database.list_accounts()
             if item.session_status == SessionStatus.VALID.value
+            and (not args.account or args.account in (item.display_name or ""))
         ),
         None,
     )
@@ -57,7 +59,9 @@ def main() -> int:
         stop_event=threading.Event(),
         progress=print,
         on_batch=save_batch,
+        account_id=account.id,
     )
+    print("account={}".format(account.display_name if account else "-"))
     print("status={}".format(result.status))
     print("message={}".format(result.message))
     print("count={}".format(len(captured)))

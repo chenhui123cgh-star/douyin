@@ -23,6 +23,7 @@ VIDEO_TASK_STATUS_LABELS = {
     "running": "采集中",
     "paused": "已暂停",
     "needs_human": "等待验证",
+    "expired": "会话失效",
     "success": "已完成",
     "failed": "失败",
     "canceled": "已停止",

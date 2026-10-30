@@ -761,6 +761,30 @@ class PrivateMessagePage(QWidget):
         daily_row.addStretch(1)
         dialog_layout.addLayout(daily_row)
 
+        rate_row = QHBoxLayout()
+        rate_row.setSpacing(8)
+        rate_row.addWidget(field_label("账号频率上限"))
+        self.rate_max = QSpinBox()
+        self.rate_max.setRange(0, 9999)
+        self.rate_max.setSpecialValueText("不限")
+        self.rate_max.setValue(self.DEFAULT_RATE_MAX)
+        self.rate_max.setSuffix(" 条")
+        self.rate_max.setFixedWidth(96)
+        self.rate_max.setToolTip(
+            "同一账号在时间窗口内最多发出多少条：到上限时任务会等窗口释放后继续，"
+            "不会判失败。跨任务累计，重启软件也不清零。0 为不限"
+        )
+        rate_row.addWidget(self.rate_max)
+        rate_row.addWidget(inline_label("条 /"))
+        self.rate_window = QSpinBox()
+        self.rate_window.setRange(1, 1440)
+        self.rate_window.setValue(self.DEFAULT_RATE_WINDOW)
+        self.rate_window.setSuffix(" 分钟")
+        self.rate_window.setFixedWidth(100)
+        rate_row.addWidget(self.rate_window)
+        rate_row.addStretch(1)
+        dialog_layout.addLayout(rate_row)
+
         recovery_row = QHBoxLayout()
         recovery_row.setSpacing(8)
         recovery_row.addWidget(field_label("失败重试"))
@@ -1034,6 +1058,10 @@ class PrivateMessagePage(QWidget):
     # 每日上限、失败重试与熔断的出厂值；新增参数不改 config_version，
     # 老用户没有这些键时按这里的默认值取值，不会覆盖已保存的上限。
     DEFAULT_DAILY_LIMIT = 50
+    # 账号级频率配额（跨任务累计的滚动窗口）。默认间隔 30~90 秒约 1 分钟 1 条，
+    # 正常配置碰不到 60 条 / 30 分钟；它拦的是「把间隔改成几秒」或「反复重启任务」。
+    DEFAULT_RATE_MAX = 60
+    DEFAULT_RATE_WINDOW = 30
     DEFAULT_RETRY_TIMES = 1
     DEFAULT_RETRY_DELAY = 30
     DEFAULT_BREAKER_FAILURES = 5
@@ -1078,6 +1106,8 @@ class PrivateMessagePage(QWidget):
             option.setChecked(settings.value("private_message/{}_enabled".format(key), False, type=bool))
             probability.setValue(int(settings.value("private_message/{}_probability".format(key), 10)))
         self.daily_limit.setValue(int(settings.value("private_message/daily_limit", self.DEFAULT_DAILY_LIMIT)))
+        self.rate_max.setValue(int(settings.value("private_message/account_window_max", self.DEFAULT_RATE_MAX)))
+        self.rate_window.setValue(int(settings.value("private_message/account_window_minutes", self.DEFAULT_RATE_WINDOW)))
         rotation = str(settings.value("private_message/message_rotation", "sequence") or "sequence")
         rotation_index = self.message_rotation.findData(rotation)
         self.message_rotation.setCurrentIndex(rotation_index if rotation_index >= 0 else 0)
@@ -1110,6 +1140,8 @@ class PrivateMessagePage(QWidget):
             settings.setValue("private_message/{}_enabled".format(key), option.isChecked())
             settings.setValue("private_message/{}_probability".format(key), probability.value())
         settings.setValue("private_message/daily_limit", self.daily_limit.value())
+        settings.setValue("private_message/account_window_max", self.rate_max.value())
+        settings.setValue("private_message/account_window_minutes", self.rate_window.value())
         settings.setValue("private_message/message_rotation", str(self.message_rotation.currentData() or "sequence"))
         settings.setValue("private_message/retry_times", self.retry_times.value())
         settings.setValue("private_message/retry_delay_seconds", self.retry_delay_seconds.value())
@@ -1535,7 +1567,7 @@ class PrivateMessagePage(QWidget):
                 "、{} 个待发送目标因上限未分配".format(unassigned) if unassigned else "",
                 "；跳过 {} 个已发送或待核实目标".format(skipped_sent) if skipped_sent else "",
                 len(self._send_plan),
-                "，将无头运行 Edge 实际发送；验证码自动未通过时打开可见 Edge 供人工处理" if execute else "（预览模式，不会实际发送）",
+                "，将无头运行浏览器实际发送；验证码自动未通过时打开可见浏览器供人工处理" if execute else "（预览模式，不会实际发送）",
             )
         )
         self._set_status("已生成 {} 条发送计划{}".format(
@@ -1555,6 +1587,8 @@ class PrivateMessagePage(QWidget):
                 "account_limit": self.account_limit.value(),
                 "global_limit": self.global_limit.value(),
                 "daily_limit": self.daily_limit.value(),
+                "account_window_max": self.rate_max.value(),
+                "account_window_minutes": self.rate_window.value(),
                 "retry_times": self.retry_times.value(),
                 "retry_delay_seconds": self.retry_delay_seconds.value(),
                 "breaker_failures": self.breaker_failures.value(),

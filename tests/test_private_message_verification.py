@@ -76,8 +76,10 @@ class VerificationBrowserTests(browser_fixture.LocalBrowserTests):
 
                 def launch_manual():
                     # Use a genuine, but headless, second browser only for this local test.
+                    # 走统一 launch_options：Playwright 1.48 自带的 --headless=old 在
+                    # Chrome 143 上已不可用，必须用 --headless=new。
                     browser = transport._playwright.chromium.launch(
-                        executable_path=str(self.service.require_edge()), headless=True,
+                        **self.service.launch_options(self.service.require_edge(), True)
                     )
                     manual_browsers.append(browser)
                     return browser

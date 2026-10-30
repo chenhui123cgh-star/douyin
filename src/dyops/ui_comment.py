@@ -376,7 +376,7 @@ class CommentCollectionPage(QWidget):
                 if column == 1:
                     item.setData(Qt.ItemDataRole.UserRole, aweme_id)
                 if column == 2:
-                    item.setToolTip("双击在 Edge 中打开\n" + video_url)
+                    item.setToolTip("双击在浏览器中打开\n" + video_url)
                 self.queue_table.setItem(row_index, column, item)
         target_row = next(
             (index for index, row in enumerate(rows) if row.get("aweme_id") == selected),
@@ -431,7 +431,7 @@ class CommentCollectionPage(QWidget):
         ):
             self.queue_table.selectRow(clicked.row())
         menu = QMenu(self)
-        open_video = menu.addAction("在 Edge 中打开")
+        open_video = menu.addAction("在浏览器中打开")
         copy_link = menu.addAction("复制视频链接")
         menu.addSeparator()
         select_all = menu.addAction("全选")

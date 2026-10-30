@@ -94,8 +94,16 @@ class HandoffTests(unittest.TestCase):
         self._original_playwright = visible_handoff.sync_playwright
         self._original_stable = visible_handoff.STABLE_SECONDS
         self._original_poll = visible_handoff.POLL_SECONDS
+        self._original_focus = visible_handoff.window_layout.focus_verification_window
         visible_handoff.STABLE_SECONDS = 0.01
         visible_handoff.POLL_SECONDS = 0.01
+        # 打桩：真实现会枚举系统窗口并等 1.5 秒，测试里既慢又会误碰真实窗口
+        self.focus_calls = []
+        visible_handoff.window_layout.focus_verification_window = (
+            lambda keywords=None, wait_seconds=0.0, width=1180, height=820: (
+                self.focus_calls.append(wait_seconds) or True
+            )
+        )
         self.logs = []
         self.launches = []
 
@@ -103,6 +111,7 @@ class HandoffTests(unittest.TestCase):
         visible_handoff.sync_playwright = self._original_playwright
         visible_handoff.STABLE_SECONDS = self._original_stable
         visible_handoff.POLL_SECONDS = self._original_poll
+        visible_handoff.window_layout.focus_verification_window = self._original_focus
 
     def _install(self, page):
         context = FakeContext(page)
@@ -133,6 +142,8 @@ class HandoffTests(unittest.TestCase):
         # 必须用可见窗口（headless=False）
         self.assertFalse(self.launches[0]["headless"])
         self.assertTrue(any("请完成验证" in line or "完成验证" in line for line in self.logs))
+        # 开窗后必须尝试把窗口摆回屏幕内并置前（否则用户看不到验证码）
+        self.assertEqual(len(self.focus_calls), 1)
 
     def test_timeout_returns_none_and_closes(self):
         page = FakePage()
@@ -168,6 +179,22 @@ class HandoffTests(unittest.TestCase):
         )
         self.assertIsNone(state)
         self.assertTrue(browser.closed)
+
+    def test_adopt_mode_keeps_window_open_for_caller(self):
+        """验证通过后接管：窗口不能在这里关掉（会话和窗口指纹绑定）。"""
+        page = FakePage()
+        browser, playwright = self._install(page)
+        state = visible_handoff.handoff_verification(
+            FakeService(), None, "https://www.douyin.com/",
+            lambda _page: False, threading.Event(), self.logs.append,
+            timeout_seconds=5, label="养号", adopt=True,
+        )
+        self.assertIsNotNone(state)
+        adopted = state["__adopted__"]
+        self.assertIs(adopted["browser"], browser)
+        self.assertIs(adopted["page"], page)
+        self.assertFalse(browser.closed)
+        self.assertFalse(playwright.stopped)
 
 
 if __name__ == "__main__":

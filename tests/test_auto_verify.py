@@ -29,9 +29,10 @@ except Exception:  # pragma: no cover
 
 
 class FakeLocator:
-    def __init__(self, text: str = "", count: int = 0) -> None:
+    def __init__(self, text: str = "", count: int = 0, box=None) -> None:
         self._text = text
         self._count = count
+        self._box = box or {"x": 0, "y": 0, "width": 320, "height": 200}
 
     @property
     def first(self) -> "FakeLocator":
@@ -45,6 +46,12 @@ class FakeLocator:
 
     def inner_text(self, timeout: int = 0) -> str:
         return self._text
+
+    def bounding_box(self):
+        return dict(self._box) if self._count > 0 else None
+
+    def nth(self, index: int) -> "FakeLocator":
+        return self
 
 
 class FakeFrame:
@@ -84,10 +91,16 @@ class SettingsDatabaseTests(unittest.TestCase):
 
 
 class AutoVerifySolverTests(unittest.TestCase):
-    def test_no_captcha_frame_reports_solved(self) -> None:
+    def test_no_captcha_frame_reports_not_solved(self) -> None:
+        """页面上没有验证码就如实返回 False。
+
+        曾经这里返回 solved=True：上层只要误判成验证码，就会被告知「已自动通过」
+        而跳过人工，验证码还在、任务继续往下跑。
+        """
         outcome = solve_captcha(FakePage([]), on_log=None)
         self.assertIsInstance(outcome, AutoVerifyOutcome)
-        self.assertTrue(outcome.solved)
+        self.assertFalse(outcome.solved)
+        self.assertIn("未检测到", outcome.reason)
 
     def test_missing_image_deps_degrades_without_raising(self) -> None:
         page = FakePage([FakeFrame("请拖动滑块完成验证")])
@@ -97,12 +110,29 @@ class AutoVerifySolverTests(unittest.TestCase):
         self.assertIn("numpy", outcome.reason)
         self.assertEqual(outcome.attempts, 1)
 
-    def test_captcha_detected_by_url(self) -> None:
-        page = FakePage([FakeFrame("", url="https://verify.douyin.com/captcha/index")])
+    def test_captcha_detected_by_url_with_visible_widget(self) -> None:
+        page = FakePage(
+            [FakeFrame("", url="https://verify.douyin.com/captcha/index", elements=1)]
+        )
         with patch.object(auto_verify, "_IMAGE_DEPS_AVAILABLE", False):
             outcome = solve_captcha(page)
         self.assertFalse(outcome.solved)
         self.assertIn("numpy", outcome.reason)
+
+    def test_empty_verify_iframe_is_not_a_captcha(self) -> None:
+        """抖音正常页面常驻一个地址带 verify、内部为空的 iframe。
+
+        2026-10-29 实测：首页/精选/搜索 3 个正常页面全被旧逻辑误判成验证码页。
+        """
+        page = FakePage(
+            [
+                FakeFrame(
+                    "",
+                    url="https://lf-rc1.yhgfb-cn-static.com/obj/rc-verifycenter/rmc-nocaptcha/1.0.0.52/index.html",
+                )
+            ]
+        )
+        self.assertIsNone(auto_verify._locate_verify_frame(page))
 
     def test_unrecognized_verification_degrades_to_manual(self) -> None:
         """有验证文本但找不到滑块组件（点选/短信等）时，不尝试拖动，交由人工处理。"""
@@ -111,10 +141,35 @@ class AutoVerifySolverTests(unittest.TestCase):
         outcome = solve_captcha(page, on_log=logs.append)
         self.assertFalse(outcome.solved)
         self.assertTrue(
-            "未识别到" in outcome.reason or "numpy" in outcome.reason,
+            "不是拼图滑块" in outcome.reason or "numpy" in outcome.reason,
             outcome.reason,
         )
-        self.assertTrue(any("未识别到" in line or "numpy" in line for line in logs))
+        self.assertTrue(
+            any("不是拼图滑块" in line or "numpy" in line for line in logs)
+        )
+
+
+class VerifyPersistenceTests(unittest.TestCase):
+    """「验证码消失」必须连续确认，不能查一次就当成通过。"""
+
+    def test_flickering_captcha_is_not_solved(self) -> None:
+        class FlakyPage:
+            def __init__(self, presence):
+                self._presence = list(presence)
+                self._index = 0
+
+            @property
+            def frames(self):
+                value = self._presence[min(self._index, len(self._presence) - 1)]
+                self._index += 1
+                return [FakeFrame("请完成安全验证")] if value else []
+
+        # 第一次查不到、随后又弹回来：抖音失败时会先关浮层再弹新图
+        page = FlakyPage([False, True, False])
+        self.assertFalse(auto_verify._gone_persistently(page, None, checks=3, gap=0))
+
+        always_gone = FlakyPage([False, False, False, False])
+        self.assertTrue(auto_verify._gone_persistently(always_gone, None, checks=3, gap=0))
 
 
 @unittest.skipIf(np is None, "numpy 未安装，跳过缺口定位算法测试")
@@ -203,7 +258,8 @@ class ScreenshotPipelineTests(unittest.TestCase):
         logs = []
         gap = auto_verify._locate_gap_x(None, bg_element, handle_element, logs.append)
         self.assertIsNotNone(gap)
-        self.assertAlmostEqual(gap, 220.0, delta=3.0)
+        # 缺口中心 220，滑块中心相对背景左边缘 20 → 需要拖动 200
+        self.assertAlmostEqual(gap, 200.0, delta=3.0)
         self.assertTrue(any("置信度" in line for line in logs))
 
     def test_scale_applied_when_dom_width_differs(self) -> None:
@@ -220,7 +276,30 @@ class ScreenshotPipelineTests(unittest.TestCase):
         )
         gap = auto_verify._locate_gap_x(None, bg_element, handle_element, None)
         self.assertIsNotNone(gap)
-        self.assertAlmostEqual(gap, 210.0, delta=4.0)
+        # 缺口中心 420*0.5=210，滑块中心 10 → 需要拖动 200
+        self.assertAlmostEqual(gap, 200.0, delta=4.0)
+
+    def test_white_padded_piece_still_locates_gap(self) -> None:
+        """真实滑块截图是白底（透明被合成成白色），白底不能主导匹配。
+
+        旧实现直接用整张白底截图当模板，结果老往亮区/平滑区跑；
+        实测真实页面 6 次只过 2 次，多数是「原地自匹配」。
+        """
+        rng = np.random.RandomState(11)
+        core = rng.randint(0, 255, (30, 30)).astype(np.float32)
+        bg = np.full((150, 320), 245, np.float32)
+        bg[60:90, 200:230] = core
+        piece = np.full((40, 40), 255, np.float32)
+        piece[5:35, 5:35] = core
+
+        bg_element = FakeElement(self._png(bg), {"x": 0, "y": 0, "width": 320, "height": 150})
+        handle_element = FakeElement(
+            self._png(piece), {"x": 0, "y": 110, "width": 40, "height": 40}
+        )
+        gap = auto_verify._locate_gap_x(None, bg_element, handle_element, None)
+        self.assertIsNotNone(gap)
+        # 缺口中心 215，滑块中心 20 → 需要拖动 195
+        self.assertAlmostEqual(gap, 195.0, delta=4.0)
 
     def test_broken_png_returns_none_instead_of_raising(self) -> None:
         bg_element = FakeElement(b"not-a-png", {"x": 0, "y": 0, "width": 320, "height": 150})
@@ -337,6 +416,127 @@ class HumanTrackTests(unittest.TestCase):
         self.assertLess(abs(points[-1][0] - end), 8.0)
         for _x, y in points:
             self.assertLess(abs(y), 4.0)
+
+
+class _Box:
+    """一个可见元素的替身：只提供 bounding_box / is_visible / locator。"""
+
+    def __init__(self, box=None, visible=True, children=None) -> None:
+        self._box = box
+        self._visible = visible
+        self._children = children or []
+
+    @property
+    def first(self):
+        return self
+
+    def count(self) -> int:
+        return 1 if self._box else 0
+
+    def nth(self, index: int):
+        return self
+
+    def is_visible(self) -> bool:
+        return self._visible
+
+    def bounding_box(self):
+        return dict(self._box) if self._box else None
+
+    def locator(self, selector: str):
+        return _Boxes(self._children)
+
+
+class _Boxes:
+    def __init__(self, nodes) -> None:
+        self._nodes = list(nodes)
+
+    @property
+    def first(self):
+        return self._nodes[0] if self._nodes else _Box(None)
+
+    def count(self) -> int:
+        return len(self._nodes)
+
+    def nth(self, index: int):
+        return self._nodes[index] if index < len(self._nodes) else _Box(None)
+
+
+class _StubFrame:
+    """按选择器返回不同元素，用来模拟「滑块题」和「点选题」两种 DOM。"""
+
+    def __init__(self, mapping) -> None:
+        self._mapping = mapping
+
+    def locator(self, selector: str):
+        value = self._mapping.get(selector)
+        if value is None:
+            return _Boxes([])
+        if isinstance(value, _Boxes):
+            return value
+        return _Boxes([value])
+
+
+class SliderGeometryTests(unittest.TestCase):
+    """滑块题和点选题必须分得开。
+
+    抖音用的是字节 RMC（rmc-nocaptcha）统一验证组件，题型除了拼图滑块，
+    还有文字点选、旋转、拖拽图片。旧实现拿裸 `button` 当滑块候选，
+    遇到点选题会把底部「刷新/确认」按钮当滑块，对着它连拖 3 次：
+    拖不动，还把验证失败次数刷高、把风控等级抬上去。
+    """
+
+    def _frame(self, nodes, bg):
+        mapping = {selector: _Boxes([bg]) for selector in auto_verify.BG_SELECTORS}
+        mapping["#vc_captcha_box"] = _Box(nodes and {"x": 0, "y": 0, "width": 400, "height": 400})
+        mapping["#vc_captcha_box .dragger-item"] = nodes.get("dragger")
+        mapping["#vc_captcha_box [class*='dragger']"] = nodes.get("dragger")
+        frame = _StubFrame(mapping)
+        # 容器内候选元素（轨道/小块）挂在容器自身
+        mapping["#vc_captcha_box"] = _Box(
+            {"x": 0, "y": 0, "width": 400, "height": 400},
+            children=nodes.get("children", []),
+        )
+        return frame
+
+    def test_slider_with_track_is_recognised(self) -> None:
+        bg = _Box({"x": 0, "y": 0, "width": 400, "height": 300})
+        handle = _Box({"x": 0, "y": 322, "width": 40, "height": 40})
+        track = _Box({"x": 0, "y": 320, "width": 400, "height": 48})
+        frame = self._frame({"dragger": _Boxes([handle]), "children": [track]}, bg)
+        parts = auto_verify._find_slider_parts(frame)
+        self.assertIsNotNone(parts)
+
+    def test_click_captcha_with_bottom_button_is_not_a_slider(self) -> None:
+        """点选题：图片下方有个尺寸很像滑块的「确认」按钮，但没有轨道。"""
+        bg = _Box({"x": 0, "y": 0, "width": 400, "height": 300})
+        button = _Box({"x": 180, "y": 312, "width": 44, "height": 44})
+        frame = self._frame({"children": [button]}, bg)
+        self.assertIsNone(auto_verify._find_slider_parts(frame))
+
+    def test_rotate_captcha_is_not_a_slider(self) -> None:
+        """旋转题：只有一张图和「顺时针/逆时针」按钮，都在图内，没有轨道。"""
+        bg = _Box({"x": 0, "y": 0, "width": 300, "height": 300})
+        inner = _Box({"x": 120, "y": 130, "width": 48, "height": 48})
+        frame = self._frame({"dragger": _Boxes([inner]), "children": [inner]}, bg)
+        self.assertIsNone(auto_verify._find_slider_parts(frame))
+
+    def test_handle_far_above_track_is_rejected(self) -> None:
+        """强选择器命中了图片中间的元素：几何校验必须拒掉。"""
+        bg = _Box({"x": 0, "y": 0, "width": 400, "height": 300})
+        wrong = _Box({"x": 100, "y": 60, "width": 40, "height": 40})
+        track = _Box({"x": 0, "y": 320, "width": 400, "height": 48})
+        frame = self._frame({"dragger": _Boxes([wrong]), "children": [track]}, bg)
+        self.assertIsNone(auto_verify._find_slider_parts(frame))
+
+    def test_track_found_below_background(self) -> None:
+        bg = _Box({"x": 20, "y": 10, "width": 360, "height": 240})
+        track = _Box({"x": 20, "y": 258, "width": 360, "height": 46})
+        container = _Box(
+            {"x": 0, "y": 0, "width": 400, "height": 400}, children=[track]
+        )
+        self.assertIsNotNone(
+            auto_verify._find_track_box(_StubFrame({}), container, bg.bounding_box())
+        )
 
 
 if __name__ == "__main__":

@@ -21,17 +21,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .config import AppConfig
 from .database import Database
-from .ui_common import ConfirmDialog, show_floating_toast
+from .profile_manager import ProfileManager, executable_version, profile_root
+from .ui_common import ConfirmDialog, show_confirm_dialog, show_floating_toast
 
 
 class SettingsPage(QWidget):
-    """系统设置：标签式布局（代理IP / 全局代理 / 自动验证）。"""
+    """系统设置：标签式布局（代理IP / 全局代理 / 自动验证 / 浏览器环境）。"""
 
     proxy_list_changed = Signal(list)
     auto_solve_changed = Signal(bool)
     mute_audio_changed = Signal(bool)
     log_retention_changed = Signal(int)
+    browser_env_reset = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -204,12 +207,12 @@ class SettingsPage(QWidget):
         mform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.mute_audio_check = QCheckBox("运行抖音时静音浏览器（默认开启）")
         self.mute_audio_check.setToolTip(
-            "养号/私信等功能自动打开的 Edge 窗口会被静音，刷视频不会突然出声。"
+            "养号/私信等功能自动打开的浏览器窗口会被静音，刷视频不会突然出声。"
         )
         self.mute_audio_check.setChecked(True)
         mform.addRow("静音", self.mute_audio_check)
         mute_lay.addLayout(mform)
-        mtip = QLabel("只影响程序自己打开的浏览器窗口，不影响你平时使用的 Edge。保存后对新启动的窗口生效。")
+        mtip = QLabel("只影响程序自己打开的浏览器窗口，不影响你平时使用的浏览器。保存后对新启动的窗口生效。")
         mtip.setObjectName("mutedLabel")
         mtip.setWordWrap(True)
         mute_lay.addWidget(mtip)
@@ -255,6 +258,49 @@ class SettingsPage(QWidget):
         r_lay.addLayout(r_save_row)
         t3.addWidget(retention_card)
 
+        # ---------- 浏览器环境 ----------
+        browser_card = QFrame()
+        browser_card.setObjectName("collectionControls")
+        b_lay = QVBoxLayout(browser_card)
+        b_lay.setContentsMargins(16, 14, 16, 14)
+        b_lay.setSpacing(10)
+        btitle = QLabel("浏览器环境")
+        btitle.setObjectName("panelTitle")
+        b_lay.addWidget(btitle)
+        bform = QFormLayout()
+        bform.setSpacing(10)
+        bform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.browser_kernel_label = QLabel("—")
+        self.browser_kernel_label.setWordWrap(True)
+        self.browser_version_label = QLabel("—")
+        self.browser_profile_label = QLabel("—")
+        self.browser_profile_label.setWordWrap(True)
+        bform.addRow("内核", self.browser_kernel_label)
+        bform.addRow("版本", self.browser_version_label)
+        bform.addRow("环境目录", self.browser_profile_label)
+        b_lay.addLayout(bform)
+
+        b_row = QHBoxLayout()
+        b_row.setSpacing(8)
+        b_row.addWidget(QLabel("账号"))
+        self.browser_account_combo = QComboBox()
+        self.browser_account_combo.setMinimumWidth(220)
+        b_row.addWidget(self.browser_account_combo, 1)
+        self.reset_browser_env_btn = QPushButton("重置该账号浏览器环境")
+        self.reset_browser_env_btn.setObjectName("secondaryButton")
+        b_row.addWidget(self.reset_browser_env_btn)
+        b_lay.addLayout(b_row)
+        btip = QLabel(
+            "内核优先用程序目录下随包自带的 Chromium（runtime/browser），找不到才退到本机 "
+            "Playwright 缓存、系统 Chrome、系统 Edge——三条路径互不干扰，也不会改动你已装的浏览器。"
+            "每个账号有固定的屏幕环境档案（分辨率 / 缩放），跨天不变；遇到登录态异常可对着该账号"
+            "点「重置」，下次运行会重新建档。"
+        )
+        btip.setObjectName("mutedLabel")
+        btip.setWordWrap(True)
+        b_lay.addWidget(btip)
+        t3.addWidget(browser_card)
+
         t3.addStretch(1)
         self.tabs.addTab(tab3, "自动验证")
 
@@ -263,6 +309,7 @@ class SettingsPage(QWidget):
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
         self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
         self.save_retention_btn.clicked.connect(self._on_save_log_retention)
+        self.reset_browser_env_btn.clicked.connect(self._on_reset_browser_env)
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
         self.verify_all_btn.clicked.connect(self._on_verify)
@@ -284,6 +331,66 @@ class SettingsPage(QWidget):
         except (TypeError, ValueError):
             keep = 2000
         self.log_keep_spin.setValue(max(100, min(20000, keep)))
+        self.refresh_browser_environment()
+
+    def refresh_browser_environment(self) -> None:
+        """显示当前内核、版本与环境目录，并刷新账号下拉。"""
+        config = AppConfig()
+        executable = config.resolved_browser_executable()
+        if executable:
+            source = config.browser_source()
+            self.browser_kernel_label.setText("[{}] {}".format(source, executable))
+            version = executable_version(executable) or "未知"
+            kind = config.resolved_browser_kind()
+            self.browser_version_label.setText(
+                "{}（{}）".format(version, "Edge 内核" if kind == "edge" else "Chromium 内核")
+            )
+        else:
+            self.browser_kernel_label.setText("未找到可用浏览器内核")
+            self.browser_version_label.setText("—")
+        self.browser_profile_label.setText(str(profile_root()))
+
+        current = self.browser_account_combo.currentData()
+        self.browser_account_combo.blockSignals(True)
+        self.browser_account_combo.clear()
+        if self._database is not None:
+            try:
+                accounts = self._database.list_accounts()
+            except Exception:
+                accounts = []
+            for account in accounts:
+                label = account.display_name or account.nickname or account.id
+                self.browser_account_combo.addItem(label, account.id)
+        if self.browser_account_combo.count() == 0:
+            self.browser_account_combo.addItem("暂无账号", "")
+        index = self.browser_account_combo.findData(current) if current else -1
+        self.browser_account_combo.setCurrentIndex(max(0, index))
+        self.browser_account_combo.blockSignals(False)
+        self.reset_browser_env_btn.setEnabled(
+            bool(self.browser_account_combo.currentData())
+        )
+
+    def _on_reset_browser_env(self) -> None:
+        account_id = self.browser_account_combo.currentData()
+        if not account_id:
+            show_floating_toast(self, "请先选择账号。", "error")
+            return
+        label = self.browser_account_combo.currentText()
+        confirmed = show_confirm_dialog(
+            self,
+            "重置浏览器环境",
+            "将删除「{}」的浏览器环境目录（Cookie 缓存、指纹种子）。\n"
+            "账号列表里的登录态不受影响，下次运行会重新建立环境。".format(label),
+            confirm_text="重置",
+        )
+        if not confirmed:
+            return
+        removed = ProfileManager().reset(account_id)
+        self.browser_env_reset.emit(account_id)
+        show_floating_toast(
+            self,
+            "已重置「{}」的浏览器环境".format(label) if removed else "该账号还没有环境目录，无需重置",
+        )
 
     def _sync_global_combo(self) -> None:
         current = self.global_proxy_combo.currentData()

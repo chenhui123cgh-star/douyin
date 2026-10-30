@@ -25,7 +25,7 @@ from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig, find_edge_executable
 from dyops.database import Database
 from dyops.fonts import load_chinese_ui_font
-from dyops.models import AccountRecord, CommentRecord, VideoRecord
+from dyops.models import AccountProfile, AccountRecord, CommentRecord, SessionStatus, VideoRecord
 from dyops.security import CredentialStore
 from dyops.ui import CollectionLogPanel, MainWindow
 from dyops.ui_accounts import AccountsPage
@@ -1115,3 +1115,117 @@ class AccountEnableToggleTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+@unittest.skipUnless(os.name == "nt", "Windows desktop smoke test")
+class CookieClipboardTests(unittest.TestCase):
+    """复制 Cookie 必须按「关键项 / 全部项」给对内容，条数也要算对。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def _window(self, temp_dir, accounts):
+        edge_path = find_edge_executable()
+        config = AppConfig(
+            database_path=Path(temp_dir) / "cookie.db", edge_executable=edge_path
+        )
+        database = Database(config.database_path)
+        database.initialize()
+        credentials = CredentialStore()
+        for nickname, state in accounts:
+            database.create_account(
+                nickname, credentials.encrypt_json(state), AccountProfile(nickname=nickname)
+            )
+        window = MainWindow(
+            database=database,
+            credentials=credentials,
+            browser_service=EdgeBrowserService(config),
+            edge_path=str(edge_path),
+        )
+        return window, credentials
+
+    def test_essential_copy_drops_tracking_cookies(self) -> None:
+        state = {
+            "cookies": [
+                {"name": "sessionid", "value": "s1"},
+                {"name": "sid_guard", "value": "g1"},
+                {"name": "ttwid", "value": "t1"},
+            ],
+            "origins": [],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window, _ = self._window(temp_dir, [("测试号", state)])
+            account_id = window.database.list_accounts()[0].id
+            QApplication.clipboard().setText("")
+            window.copy_account_cookie(account_id, "essential")
+            text = QApplication.clipboard().text()
+            self.assertIn("sessionid=s1", text)
+            self.assertIn("sid_guard=g1", text)
+            self.assertNotIn("ttwid", text)
+            window.close()
+
+    def test_all_copy_keeps_everything_and_counts_right(self) -> None:
+        """条数不能数 '='：Cookie 值本身可能带 =（base64 填充）。"""
+        state = {
+            "cookies": [
+                {"name": "sessionid", "value": "abc=="},
+                {"name": "ttwid", "value": "t1"},
+            ],
+            "origins": [],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window, _ = self._window(temp_dir, [("测试号", state)])
+            account_id = window.database.list_accounts()[0].id
+            QApplication.clipboard().setText("")
+            window.copy_account_cookie(account_id, "all")
+            text = QApplication.clipboard().text()
+            self.assertIn("ttwid=t1", text)
+            self.assertIn("abc==", text)
+            self.assertIn("2 个", window.statusBar().currentMessage())
+            window.close()
+
+    def test_essential_copy_warns_when_no_login_cookie(self) -> None:
+        state = {"cookies": [{"name": "ttwid", "value": "t1"}], "origins": []}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window, _ = self._window(temp_dir, [("测试号", state)])
+            account_id = window.database.list_accounts()[0].id
+            QApplication.clipboard().setText("unchanged")
+            with patch.object(window, "_show_warning") as warned:
+                window.copy_account_cookie(account_id, "essential")
+            self.assertTrue(warned.called)
+            # 没有关键项时不能把空内容写进剪贴板，把用户原来复制的东西冲掉
+            self.assertEqual(QApplication.clipboard().text(), "unchanged")
+            window.close()
+
+
+class CollectionSessionStatusTests(unittest.TestCase):
+    """采集结果写回账号状态：只有「真采到东西」才算有效。
+
+    2026-10-30 真机发现的假绿：账号「云旅国际机票」的会话已失效（搜索页挂着
+    扫码登录框），采集返回 failed，但 apply_result 把所有非 needs_human 的结果
+    一律写成 VALID —— 于是这个号永远显示有效，任务照跑、每次白跑。
+    """
+
+    class _Account:
+        def __init__(self, status: str) -> None:
+            self.session_status = status
+
+    def _status(self, result: str, current: str = "valid"):
+        return MainWindow._session_status_for_collection(result, self._Account(current))
+
+    def test_success_marks_valid(self) -> None:
+        self.assertEqual(self._status("success", "expired"), SessionStatus.VALID)
+
+    def test_needs_human_marks_waiting(self) -> None:
+        self.assertEqual(self._status("needs_human", "valid"), SessionStatus.NEEDS_HUMAN)
+
+    def test_expired_marks_expired(self) -> None:
+        self.assertEqual(self._status("expired", "valid"), SessionStatus.EXPIRED)
+
+    def test_failed_keeps_previous_state(self) -> None:
+        self.assertEqual(self._status("failed", "expired"), SessionStatus.EXPIRED)
+        self.assertEqual(self._status("failed", "needs_human"), SessionStatus.NEEDS_HUMAN)
+
+    def test_canceled_keeps_previous_state(self) -> None:
+        self.assertEqual(self._status("canceled", "valid"), SessionStatus.VALID)

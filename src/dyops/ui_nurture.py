@@ -144,6 +144,28 @@ class NurtureConfigDialog(QDialog):
         watch_row.addWidget(_field("刷视频数量（0=无限）", self.video_limit_spin))
         root.addLayout(watch_row)
 
+        quota_row = QHBoxLayout()
+        quota_row.setSpacing(8)
+        self.quota_max_spin = QSpinBox()
+        self.quota_max_spin.setRange(0, 99)
+        self.quota_max_spin.setSpecialValueText("不限")
+        self.quota_max_spin.setValue(int(config["account_window_max"]))
+        self.quota_max_spin.setSuffix(" 次")
+        self.quota_max_spin.setFixedWidth(88)
+        self.quota_max_spin.setToolTip(
+            "同一账号在该时间窗口内最多启动几次养号；按启动次数计，跨任务累计，"
+            "重启软件也不清零。超限的账号本轮直接跳过（不排队）。0 为不限"
+        )
+        self.quota_window_spin = QSpinBox()
+        self.quota_window_spin.setRange(1, 1440)
+        self.quota_window_spin.setValue(int(config["account_window_minutes"]))
+        self.quota_window_spin.setSuffix(" 分钟")
+        self.quota_window_spin.setFixedWidth(96)
+        quota_row.addWidget(_field("每账号频率上限（0=不限）", self.quota_max_spin))
+        quota_row.addWidget(_field("时间窗口", self.quota_window_spin))
+        quota_row.addStretch(1)
+        root.addLayout(quota_row)
+
         root.addWidget(_section_label("互动概率与次数"))
         chance_grid = QHBoxLayout()
         chance_grid.setSpacing(10)
@@ -220,6 +242,8 @@ class NurtureConfigDialog(QDialog):
         self.watch_min_spin.setValue(int(config["watch_seconds_min"]))
         self.watch_max_spin.setValue(int(config["watch_seconds_max"]))
         self.video_limit_spin.setValue(int(config["video_limit"]))
+        self.quota_max_spin.setValue(int(config["account_window_max"]))
+        self.quota_window_spin.setValue(int(config["account_window_minutes"]))
         self.comment_chance.setValue(int(config["comment_chance"]))
         self.like_chance.setValue(int(config["like_chance"]))
         self.collect_chance.setValue(int(config["collect_chance"]))
@@ -243,6 +267,8 @@ class NurtureConfigDialog(QDialog):
                 "watch_seconds_min": self.watch_min_spin.value(),
                 "watch_seconds_max": self.watch_max_spin.value(),
                 "video_limit": self.video_limit_spin.value(),
+                "account_window_max": self.quota_max_spin.value(),
+                "account_window_minutes": self.quota_window_spin.value(),
                 "comment_chance": self.comment_chance.value(),
                 "like_chance": self.like_chance.value(),
                 "collect_chance": self.collect_chance.value(),
@@ -463,9 +489,11 @@ class NurturePage(QWidget):
 
     def apply_run_result(self, result: object) -> None:
         data = result if isinstance(result, dict) else {}
+        skipped = int(data.get("skipped") or 0)
         self.append_collection_log(
-            "养号结束：{} 个账号，共刷 {} 条，点赞 {}。".format(
+            "养号结束：{} 个账号，共刷 {} 条，点赞 {}{}。".format(
                 data.get("accounts", 0), data.get("videos", 0), data.get("likes", 0),
+                "，{} 个账号因频率上限跳过".format(skipped) if skipped else "",
             )
         )
         self.set_busy(False)
@@ -713,6 +741,9 @@ def _summary_text(config: Dict[str, object]) -> str:
     parts.append("赞 {:.0f}%".format(float(config.get("like_chance") or 0)))
     limit = int(config.get("video_limit") or 0)
     parts.append("数量 {}".format(limit if limit else "不限"))
+    window_max = int(config.get("account_window_max") or 0)
+    if window_max:
+        parts.append("频率 {}/{}min".format(window_max, int(config.get("account_window_minutes") or 60)))
     return " · ".join(parts)
 
 

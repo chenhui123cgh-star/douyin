@@ -12,6 +12,7 @@ import io
 import math
 import random
 import time
+from collections import deque
 from typing import Callable, List, Optional, Tuple
 
 from playwright.sync_api import Error as PlaywrightError
@@ -36,13 +37,23 @@ VerifyLog = Callable[[str], None]
 
 VERIFY_TEXT_MARKERS = (
     "拖动滑块",
+    "拖动下方滑块",
     "向右拖动",
+    "完成下列验证",
     "完成验证",
     "安全验证",
     "请完成验证",
     "滑块验证",
-    "验证码",
+    "验证未通过",
+    "验证失败",
 )
+
+# 抖音正常页面就常驻一个「无感验证」iframe：
+#   https://lf-rc1.yhgfb-cn-static.com/obj/rc-verifycenter/rmc-nocaptcha/.../index.html
+# 它的地址里带 verify，但内部是空的；只看地址会把每个正常页面都判成验证码页
+# （2026-10-29 实测：首页/精选/搜索三次全被误判）。所以地址命中后，
+# 必须再确认 iframe 里真的有可见的验证组件或验证文案才算数。
+VERIFY_FRAME_URL_HINTS = ("captcha", "verify")
 
 CONTAINER_SELECTORS = (
     "#vc_captcha_box",
@@ -86,8 +97,13 @@ HANDLE_SELECTORS = (
     "[class*='piece']",
     "[role='slider']",
     "[class*='slider']",
-    "button",
 )
+
+# 抖音用的是字节 RMC（rmc-nocaptcha）统一验证组件，题型不止拼图滑块：
+# 还有文字点选、旋转、拖拽图片等。它们的公共特征是「有 canvas/img + 有按钮」，
+# 所以拿裸 `button` 当滑块去找，会把「刷新」「确认」这类按钮当成滑块，
+# 对着点选题连拖 3 次 —— 既拖不动，又会把验证失败次数刷高、把风控等级抬上去。
+# 现在改成：只有在容器里真的找到「背景图下方的横向轨道」时，才认定为滑块题。
 
 class AutoVerifyOutcome:
     """自动验证结果。solved=True 表示验证码容器已消失。"""
@@ -118,13 +134,21 @@ def solve_captcha(
     stop_event 被置位时立即中止，保证“停止”按钮不因自动验证而延迟生效。
     """
     attempts = 0
+    # 进入前先确认页面上真的有验证码容器。
+    # 这里以前直接返回 solved=True：上层只要因为任何原因（标题沾了「验证」、
+    # 常驻 iframe 被误判）判定成验证码，就会被告知「已自动通过」而跳过人工，
+    # 结果是验证码还在、任务继续往下跑。现在改成确认没有就如实返回 False。
+    if _locate_verify_frame(page) is None:
+        _pause(0.6, stop_event)
+        if _locate_verify_frame(page) is None:
+            return AutoVerifyOutcome(False, "页面上未检测到验证码容器", 0)
     while attempts < max_attempts:
         if _stopped(stop_event):
             return AutoVerifyOutcome(False, "任务已停止", attempts)
         attempts += 1
         info = _locate_verify_frame(page)
         if info is None:
-            return AutoVerifyOutcome(True, "验证码已不存在", attempts)
+            return AutoVerifyOutcome(True, "验证码已自行消失", attempts)
         frame, _frame_id, _url = info
         if not _IMAGE_DEPS_AVAILABLE:
             return AutoVerifyOutcome(
@@ -136,10 +160,10 @@ def solve_captcha(
         if parts is None:
             if on_log:
                 on_log(
-                    "自动验证：未识别到拼图滑块组件（可能是点选/短信/扫码验证），"
-                    "不尝试自动处理。"
+                    "自动验证：这题不是拼图滑块（抖音点选/旋转/拖图类验证不做自动处理），"
+                    "直接转人工。"
                 )
-            return AutoVerifyOutcome(False, "未识别到可拖动的拼图滑块", attempts)
+            return AutoVerifyOutcome(False, "验证题不是拼图滑块，已转人工", attempts)
         bg_element, handle_element, container = parts
         gap_x = _locate_gap_x(page, bg_element, handle_element, on_log)
         if gap_x is None:
@@ -155,11 +179,15 @@ def solve_captcha(
             if _pause(random.uniform(1.2, 2.4), stop_event):
                 return AutoVerifyOutcome(False, "任务已停止", attempts)
             continue
-        end_x = start[0] + gap_x
+        distance = gap_x
+        if abs(distance) < 2.0:
+            # 零位移会被前端当成没操作，给一个最小位移
+            distance = 2.0 if distance >= 0 else -2.0
+        end_x = start[0] + distance
         if on_log:
             on_log(
                 "自动验证：第 {} 次尝试，拖动距离约 {}px...".format(
-                    attempts, int(round(abs(gap_x)))
+                    attempts, int(round(abs(distance)))
                 )
             )
         ok = _drag_slider(page, start[0], end_x, start[1], on_log)
@@ -173,13 +201,32 @@ def solve_captcha(
             random.uniform(2.4, 3.6), stop_event, on_log, "自动验证：等待验证结果，"
         ):
             return AutoVerifyOutcome(False, "任务已停止", attempts)
-        if _locate_verify_frame(page) is None:
+        if _gone_persistently(page, stop_event):
             return AutoVerifyOutcome(True, "滑块验证通过", attempts)
         if on_log:
             on_log("自动验证：第 {} 次未通过，准备重试。".format(attempts))
         if _pause(random.uniform(1.2, 2.4), stop_event):
             return AutoVerifyOutcome(False, "任务已停止", attempts)
     return AutoVerifyOutcome(False, "多次尝试后仍未通过滑块验证", attempts)
+
+
+def _gone_persistently(
+    page: Page,
+    stop_event: Optional[object] = None,
+    checks: int = 3,
+    gap: float = 0.7,
+) -> bool:
+    """验证码容器「连续多次都检测不到」才算真通过。
+
+    抖音在滑块没通过时会先把浮层关掉、再弹一张新图，只查一次会把失败记成通过
+    （实测 6 次里至少 2 次是这样）。所以这里要连续确认。
+    """
+    for _ in range(max(1, checks)):
+        if _pause(gap, stop_event):
+            return False
+        if _locate_verify_frame(page) is not None:
+            return False
+    return True
 
 
 def _stopped(stop_event: Optional[object]) -> bool:
@@ -227,8 +274,15 @@ def _wait_with_ticks(
 
 
 def _locate_verify_frame(page: Page) -> Optional[Tuple[object, str, str]]:
-    """返回包含验证码文本或验证 URL 的 frame；未找到返回 None。"""
-    frames = []
+    """返回真的在要求验证的 frame；没有则返回 None。
+
+    判定顺序（缺一不可）：
+    1. frame 里有整句验证文案（「拖动滑块完成拼图」这类），或
+    2. frame 地址带 captcha/verify **且** frame 内确实有可见的验证组件。
+
+    只按地址判定会把抖音常驻的无感验证 iframe 当成验证码页（见
+    VERIFY_FRAME_URL_HINTS 的说明），这是必须走第 2 步的原因。
+    """
     try:
         frames = list(page.frames)
     except (PlaywrightError, PlaywrightTimeoutError):
@@ -238,22 +292,45 @@ def _locate_verify_frame(page: Page) -> Optional[Tuple[object, str, str]]:
             url = frame.url or ""
         except (PlaywrightError, PlaywrightTimeoutError):
             url = ""
-        low = url.lower()
-        if "captcha" in low or "verify" in low:
-            return (frame, "url", url)
+        reason = ""
+        if _frame_has_verify_text(frame):
+            reason = "text"
+        elif any(hint in url.lower() for hint in VERIFY_FRAME_URL_HINTS):
+            if _frame_has_verify_widget(frame):
+                reason = "widget"
+        if reason:
+            return (frame, reason, url)
+    return None
+
+
+def _frame_has_verify_text(frame) -> bool:
+    try:
+        body_text = frame.locator("body").inner_text(timeout=150)
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return False
+    return any(marker in body_text for marker in VERIFY_TEXT_MARKERS)
+
+
+def _frame_has_verify_widget(frame) -> bool:
+    """frame 内是否存在尺寸像样的可见验证容器（过滤掉常驻的空壳 div）。"""
+    for selector in CONTAINER_SELECTORS:
         try:
-            body_text = frame.locator("body").inner_text(timeout=150)
+            locator = frame.locator(selector).first
+            if locator.count() <= 0 or not locator.is_visible():
+                continue
+            box = locator.bounding_box()
+            if box and box["width"] >= 120 and box["height"] >= 60:
+                return True
         except (PlaywrightError, PlaywrightTimeoutError):
             continue
-        if any(marker in body_text for marker in VERIFY_TEXT_MARKERS):
-            return (frame, "text", url)
-    return None
+    return False
 
 
 def _find_slider_parts(frame):
     """在 frame 内定位 背景图、滑块按钮、验证容器。
 
     返回 (bg_locator, handle_locator, container_locator)；任一关键元素缺失返回 None。
+    返回 None 的含义是「这题不是拼图滑块」——上层会如实转人工，不乱拖。
     """
     container = None
     for selector in CONTAINER_SELECTORS:
@@ -268,22 +345,92 @@ def _find_slider_parts(frame):
     bg_element = _first_visible(frame, BG_SELECTORS)
     if bg_element is None:
         return None
-
-    handle_element = _first_visible(frame, HANDLE_SELECTORS)
-    if handle_element is None:
+    try:
+        bg_box = bg_element.bounding_box()
+    except (PlaywrightError, PlaywrightTimeoutError):
+        bg_box = None
+    if not bg_box or bg_box["width"] < 60 or bg_box["height"] < 40:
         return None
 
-    # 滑块手柄应当是一个小尺寸元素；若匹配到的按钮过大，改为按容器启发式查找
-    try:
-        box = handle_element.bounding_box()
-        if box and box["width"] > 160:
-            handle_element = _find_small_handle(frame, container)
-    except (PlaywrightError, PlaywrightTimeoutError):
-        handle_element = _find_small_handle(frame, container)
+    # 轨道是滑块题的硬特征：背景图正下方那条横向长条。
+    # 点选/旋转/拖拽图片没有这条轨道，靠它把它们挡在自动流程之外。
+    track_box = _find_track_box(frame, container, bg_box)
+
+    handle_element = _first_visible(frame, HANDLE_SELECTORS)
+    if handle_element is not None:
+        try:
+            box = handle_element.bounding_box()
+        except (PlaywrightError, PlaywrightTimeoutError):
+            box = None
+        # 强选择器也可能命中「同类名但尺寸不对」的元素，一律走几何复核。
+        if box and not _handle_geometry_ok(box, bg_box):
+            handle_element = None
+
+    if handle_element is None:
+        # 只有确认存在横向轨道时，才允许按尺寸去猜滑块；
+        # 没有轨道的验证题（点选/旋转/拖图）到这里就停下。
+        if track_box is None:
+            return None
+        handle_element = _find_small_handle(frame, container, bg_box)
     if handle_element is None:
         return None
 
     return bg_element, handle_element, container
+
+
+def _handle_geometry_ok(handle_box, bg_box) -> bool:
+    """滑块在几何上是否说得通：小方块、位于背景图下沿、水平方向不越界。"""
+    if not handle_box or not bg_box:
+        return False
+    width = handle_box.get("width") or 0
+    height = handle_box.get("height") or 0
+    if not (14 <= width <= 90 and 14 <= height <= 90):
+        return False
+    # 滑块要比背景窄得多，否则是把整张图/整个容器当成了滑块
+    if width > bg_box["width"] * 0.55:
+        return False
+    # 滑轨在背景图下方，滑块纵向必须落在下沿一带
+    lower_edge = bg_box["y"] + bg_box["height"] * 0.7
+    if handle_box["y"] + height < lower_edge:
+        return False
+    # 滑块不能跑到背景图左右之外
+    if handle_box["x"] + width < bg_box["x"] - 4:
+        return False
+    if handle_box["x"] > bg_box["x"] + bg_box["width"] + 4:
+        return False
+    return True
+
+
+def _find_track_box(frame, container, bg_box):
+    """找背景图下方那条横向轨道，返回它的 bounding_box；找不到返回 None。
+
+    轨道特征：宽度接近背景图（>=70%）、高度不大（<=90px）、顶边在背景图中线以下。
+    找不到轨道的验证题一律按「非滑块」处理，不猜、不拖。
+    """
+    root = container or frame.locator("body")
+    try:
+        candidates = root.locator("div, [class*='slide'], [class*='drag'], [class*='track']")
+        count = min(candidates.count(), 120)
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return None
+    for index in range(count):
+        node = candidates.nth(index)
+        try:
+            if not node.is_visible():
+                continue
+            box = node.bounding_box()
+        except (PlaywrightError, PlaywrightTimeoutError):
+            continue
+        if not box:
+            continue
+        if box["width"] < bg_box["width"] * 0.7:
+            continue
+        if box["height"] > 90:
+            continue
+        if box["y"] < bg_box["y"] + bg_box["height"] * 0.5:
+            continue
+        return box
+    return None
 
 
 def _first_visible(frame, selectors: Tuple[str, ...]):
@@ -297,8 +444,8 @@ def _first_visible(frame, selectors: Tuple[str, ...]):
     return None
 
 
-def _find_small_handle(frame, container) -> Optional[object]:
-    """退化方案：在容器内找 20-110px 左右、位于下半区的小块元素。"""
+def _find_small_handle(frame, container, bg_box=None) -> Optional[object]:
+    """退化方案：在容器内找 20-110px 左右、位于背景图下沿的小块元素。"""
     root = container or frame.locator("body")
     try:
         candidates = root.locator("div, button, img, span, i")
@@ -312,6 +459,8 @@ def _find_small_handle(frame, container) -> Optional[object]:
                 if not box:
                     continue
                 if 20 <= box["width"] <= 110 and 20 <= box["height"] <= 110:
+                    if bg_box is not None and not _handle_geometry_ok(box, bg_box):
+                        continue
                     return candidate
             except (PlaywrightError, PlaywrightTimeoutError):
                 continue
@@ -321,7 +470,12 @@ def _find_small_handle(frame, container) -> Optional[object]:
 
 
 def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog]) -> Optional[float]:
-    """匹配缺口，返回在页面坐标下需要拖动的水平距离。"""
+    """匹配缺口，返回**滑块需要拖动的水平距离**（不是缺口坐标）。
+
+    这里曾经直接返回缺口在背景图里的中心 x，于是 end_x = 滑块中心 + 缺口中心，
+    每次都多拖了「滑块中心相对背景左边缘的偏移」（抖音是半个滑块宽，约 34px）。
+    实测 A/B：多拖 2/6 通过，扣掉偏移 3/6 通过。所以现在统一换算成位移量。
+    """
     if not _IMAGE_DEPS_AVAILABLE:
         return None
     try:
@@ -341,17 +495,13 @@ def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog])
 
         bg_gray = _decode_gray(bg_bytes)
         piece_gray = _decode_gray(piece_bytes)
-        if bg_gray is None or piece_gray is None:
+        piece_rgb = _decode_rgb(piece_bytes)
+        if bg_gray is None or piece_gray is None or piece_rgb is None:
             return None
         bg_h, bg_w = bg_gray.shape
         piece_h, piece_w = piece_gray.shape
         if piece_h >= bg_h or piece_w >= bg_w:
             return None
-
-        matched = _match_coarse_fine(bg_gray, piece_gray)
-        if matched is None:
-            return None
-        gap_center_img, score = matched
 
         scale = 1.0
         try:
@@ -359,12 +509,46 @@ def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog])
                 scale = float(bg_box["width"]) / float(bg_w)
         except (TypeError, ValueError, ZeroDivisionError):
             scale = 1.0
+
+        # 关键：把滑块自己所占的那块从背景截图里抹掉。
+        # 只把 handle 设成 visibility:hidden 是不够的——拼图块很多时候并不在
+        # handle 元素里，截图上还留着它，模板于是命中「自己」，算出来的位移接近 0
+        # （实测失败样本里 gap 全是 0.1~6px）。
+        _erase_region(
+            bg_gray,
+            (handle_box["x"] - bg_box["x"]) / scale,
+            (handle_box["y"] - bg_box["y"]) / scale,
+            handle_box["width"] / scale,
+            handle_box["height"] / scale,
+        )
+
+        # 滑块截图是白底（不是透明），白底会在匹配里占掉一半权重，把结果拉到
+        # 亮区/平滑区去。这里把块外的像素填成块内均值：不贡献方差，也就不再干扰。
+        body = _body_mask(piece_rgb)
+        if int(body.sum()) < 600:
+            if on_log:
+                on_log("自动验证：滑块图里没找到有效图形，跳过本次尝试。")
+            return None
+        piece_filled = np.where(body, piece_gray, float(piece_gray[body].mean()))
+
+        matched = _match_coarse_fine(bg_gray, piece_filled)
+        if matched is None:
+            return None
+        gap_center_img, score = matched
+
+        gap_center_css = gap_center_img * scale
+        # 滑块中心相对背景左边缘的偏移（CSS 像素）
+        start_offset = (handle_box["x"] + handle_box["width"] / 2.0) - bg_box["x"]
+        distance = gap_center_css - start_offset
         if on_log:
             confidence = "较高" if score >= 0.5 else "较低"
             on_log(
-                "自动验证：缺口匹配置信度{}（{:.2f}）。".format(confidence, score)
+                "自动验证：缺口匹配置信度{}（{:.2f}），定位缺口 x≈{:.0f}px，"
+                "需拖动 {:.0f}px。".format(
+                    confidence, score, gap_center_css, distance
+                )
             )
-        return gap_center_img * scale
+        return distance
     except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError, RuntimeError):
         return None
 
@@ -377,6 +561,71 @@ def _decode_gray(data: bytes):
             return np.asarray(gray, dtype=np.float32)
     except Exception:
         return None
+
+
+def _decode_rgb(data: bytes):
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return np.asarray(image.convert("RGB"), dtype=np.uint8)
+    except Exception:
+        return None
+
+
+def _erase_region(gray, x: float, y: float, width: float, height: float) -> None:
+    """把背景截图里的一块按左右两侧的颜色插值抹平（原地改写）。
+
+    用来消掉「滑块自身」：否则模板匹配会命中它自己，算出的位移接近 0。
+    """
+    h, w = gray.shape
+    x0 = int(max(0, min(w - 1, round(x))))
+    y0 = int(max(0, min(h - 1, round(y))))
+    x1 = int(max(x0 + 1, min(w, round(x + width))))
+    y1 = int(max(y0 + 1, min(h, round(y + height))))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return
+    left = gray[y0:y1, max(0, x0 - 2) : min(w, x0 + 1)]
+    right = gray[y0:y1, max(0, x1 - 1) : min(w, x1 + 2)]
+    if left.size == 0 and right.size == 0:
+        return
+    if left.size == 0:
+        left = right
+    if right.size == 0:
+        right = left
+    left_col = left.mean(axis=1, keepdims=True)
+    right_col = right.mean(axis=1, keepdims=True)
+    ramp = np.linspace(0.0, 1.0, x1 - x0).reshape(1, -1)
+    gray[y0:y1, x0:x1] = left_col * (1.0 - ramp) + right_col * ramp
+
+
+def _body_mask(rgb, white_threshold: int = 244):
+    """把白底 flood fill 掉，返回拼图块本体的布尔 mask。
+
+    Playwright 的元素截图会把透明背景合成成白色，So 模板里会有一大块 255。
+    """
+    if rgb is None or rgb.size == 0:
+        return None
+    near_white = (rgb >= white_threshold).all(axis=2)
+    h, w = near_white.shape
+    background = np.zeros((h, w), dtype=bool)
+    queue = deque()
+    for x in range(w):
+        for y in (0, h - 1):
+            if near_white[y, x] and not background[y, x]:
+                background[y, x] = True
+                queue.append((y, x))
+    for y in range(h):
+        for x in (0, w - 1):
+            if near_white[y, x] and not background[y, x]:
+                background[y, x] = True
+                queue.append((y, x))
+    while queue:
+        y, x = queue.popleft()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ny, nx = y + dy, x + dx
+            if 0 <= ny < h and 0 <= nx < w and near_white[ny, nx] and not background[ny, nx]:
+                background[ny, nx] = True
+                queue.append((ny, nx))
+    return ~background
 
 
 def _ncc_map(array, template):

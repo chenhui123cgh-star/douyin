@@ -18,6 +18,14 @@ from __future__ import annotations
 import random
 from typing import Dict, List
 
+from .account_quota import (
+    DEFAULT_NURTURE_WINDOW,
+    NURTURE_RUN,
+    describe_release,
+    describe_wait,
+    seconds_until,
+    window_from_config,
+)
 from .models import SessionStatus
 from .nurture_store import parse_nurture_keywords
 from .private_message_runtime import MessageCancelled, PauseControl
@@ -34,7 +42,7 @@ class NurtureRunner:
     # ------------------------------------------------------------------ 主循环
 
     def run(self, jobs: List[Dict[str, object]], stop_event, progress) -> Dict[str, object]:
-        summary = {"accounts": 0, "videos": 0, "likes": 0, "state": "completed"}
+        summary = {"accounts": 0, "videos": 0, "likes": 0, "skipped": 0, "state": "completed"}
         try:
             with self.transport:
                 for job in jobs:
@@ -45,6 +53,8 @@ class NurtureRunner:
                     summary["accounts"] += 1
                     summary["videos"] += stats.get("videos", 0)
                     summary["likes"] += stats.get("likes", 0)
+                    if stats.get("state") == "skipped":
+                        summary["skipped"] += 1
                     if stats.get("state") == "failed":
                         summary["state"] = "partial"
         except MessageCancelled as error:
@@ -78,6 +88,11 @@ class NurtureRunner:
         except Exception:
             progress("[{}] 账号会话解密失败，跳过".format(account_name))
             return dict(counters, state="failed")
+
+        # 账号级频率配额：每次「启动一次养号」算一次动作，跨任务累计。
+        # 超限就跳过这个账号（不排队：养号本来是一次长动作，等一轮窗口没意义）。
+        if not self._reserve_quota(account_id, account_name, config, progress):
+            return dict(counters, state="skipped")
 
         session = self.transport.ensure_session(account, storage, stop_event, self.pause, progress)
         if not session.get("ok"):
@@ -234,6 +249,35 @@ class NurtureRunner:
         return dict(counters, state=state)
 
     # ------------------------------------------------------------------ 细节
+
+    def _reserve_quota(self, account_id, account_name, config, progress) -> bool:
+        """占一个「养号一次」的配额位；返回 False 表示本次跳过。
+
+        与视频采集一致：超限直接跳过，不排队 —— 养号一次十几分钟起，「等窗口」
+        不如换账号或换时间。配额表读写异常时不阻断（只留痕），否则一次偶发
+        数据库错误就会让养号彻底动不了。
+        """
+        maximum, minutes = window_from_config(config, DEFAULT_NURTURE_WINDOW)
+        if maximum <= 0 or minutes <= 0:
+            return True
+        try:
+            available_at = self.database.reserve_account_usage(
+                account_id, NURTURE_RUN, maximum, minutes,
+            )
+        except Exception as error:  # noqa: BLE001 - 偶发 DB 异常不阻断任务
+            detail = str(error).splitlines()[0][:120] if str(error) else error.__class__.__name__
+            progress("[{}] 频率配额检查失败（{}），本次不限额继续".format(account_name, detail))
+            self._log(account_id, account_name, "error", "频率配额检查失败：{}".format(detail))
+            return True
+        if not available_at:
+            return True
+        message = "该账号 {} 分钟内已养号 {} 次，本次跳过（{} 后可继续）".format(
+            minutes, maximum,
+            describe_release(available_at) or describe_wait(seconds_until(available_at)),
+        )
+        progress("[{}] {}".format(account_name, message))
+        self._log(account_id, account_name, "skip", message)
+        return False
 
     def _open_source(self, account_id, account_name, mode, keywords, cursor, stop_event, progress):
         if mode == "keyword" and keywords:

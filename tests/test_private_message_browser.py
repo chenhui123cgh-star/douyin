@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from playwright.sync_api import Error as PlaywrightError
+
 from dyops.browser import EdgeBrowserService
 from dyops.config import AppConfig
 from dyops.database import Database
@@ -689,6 +691,231 @@ class ReceiptRequestBodyTests(unittest.TestCase):
         wrong = json.dumps({"receiver_uid": "999", "content": "你好"}, ensure_ascii=False)
         self.assertTrue(request_matches(self._request(b"", good), self.target, "你好"))
         self.assertFalse(request_matches(self._request(b"", wrong), self.target, "你好"))
+
+
+class _Editor:
+    """面板里输入框的最小替身（只用于「排除正文」这条逻辑）。"""
+
+    def __init__(self, text):
+        self._text = text
+
+    def count(self):
+        return 1 if self._text else 0
+
+    @property
+    def first(self):
+        return self
+
+    def inner_text(self, timeout=0):
+        return self._text
+
+
+class PanelDeliveryVerdictTests(unittest.TestCase):
+    """发送回执说成功，不等于真送到了。
+
+    抖音遇到「对方关闭私信 / 内容被判违规 / 该号被限制」时，接口有时照样返回
+    200，只有在会话面板上给这条消息挂一个「重新发送」。旧实现只看回执，
+    这种情况会被记成已发送，运营以为发出去了，实际对方一条没收到。
+    """
+
+    def _transport(self):
+        # 被测方法只用 dialog，不碰实例状态
+        return PrivateMessageBrowserTransport.__new__(PrivateMessageBrowserTransport)
+
+    class _Dialog:
+        def __init__(self, text):
+            self._text = text
+
+        def inner_text(self, timeout=0):
+            return self._text
+
+    def test_resend_marker_is_detected(self):
+        dialog = self._Dialog("你好\n在吗\n重新发送")
+        self.assertEqual(self._transport()._panel_send_failed(dialog), "重新发送")
+
+    def test_marker_split_across_lines_is_detected(self):
+        """面板里图标和文字经常被拆成多个节点，换行不能影响判断。"""
+        dialog = self._Dialog("消息\n发送\n失败")
+        self.assertEqual(self._transport()._panel_send_failed(dialog), "发送失败")
+
+    def test_normal_chat_is_not_flagged(self):
+        dialog = self._Dialog("你好\n在吗\n我重试了一下登录")
+        self.assertEqual(self._transport()._panel_send_failed(dialog), "")
+
+    def test_unreadable_panel_does_not_change_verdict(self):
+        """读不到面板就返回空串 —— 不能因为回读失败把已发送改成失败。"""
+
+        class Broken:
+            def inner_text(self, timeout=0):
+                raise RuntimeError("panel closed")
+
+        self.assertEqual(self._transport()._panel_send_failed(Broken()), "")
+
+    class _PanelDialog:
+        """带输入框的最小面板：inner_text 会把输入框正文一起吐出来。"""
+
+        def __init__(self, text, editor=""):
+            self._text = text
+            self._editor = editor
+
+        def inner_text(self, timeout=0):
+            return self._text
+
+        def locator(self, selector):
+            return _Editor(self._editor)
+
+    def test_own_message_text_is_excluded(self):
+        """正文里出现「发送失败」四个字，不能被当成面板失败标记。
+
+        运营很可能就是发一句「刚才发送失败了吗？」。不排除输入框的话，这条刚发
+        成功的消息会被自己判成失败，而且失败不自动重发 —— 等于白丢一条。
+        """
+        dialog = self._PanelDialog("你好\n刚才发送失败了吗？", "刚才发送失败了吗？")
+        self.assertEqual(self._transport()._panel_send_failed(dialog), "")
+
+    def test_own_bubble_text_is_excluded_after_editor_cleared(self):
+        """提交后编辑框会被清空，正文变成气泡——只盯输入框堵不住这个误报。
+
+        2026-10-30 真机：发了一条正文含「发送失败」的自测消息，回执成功、消息
+        真发出去了，却被自己的气泡正文判成 failed。
+        """
+        dialog = self._PanelDialog("刚才发送失败了吗？", "")
+        self.assertEqual(
+            self._transport()._panel_send_failed(dialog, 0, "刚才发送失败了吗？"), ""
+        )
+
+    def test_real_marker_outside_editor_still_flags(self):
+        """排除正文后，历史消息里真正的失败标记仍要抓到。"""
+        dialog = self._PanelDialog("你好\n消息未发送\n在吗", "在吗")
+        self.assertEqual(self._transport()._panel_send_failed(dialog), "消息未发送")
+
+    def test_old_marker_does_not_flag_new_send(self):
+        """同一会话里历史消息挂着「重新发送」，不能让后面每条都判失败。"""
+        dialog = self._PanelDialog("你好\n重新发送")
+        self.assertEqual(self._transport()._panel_send_failed(dialog, baseline=1), "")
+
+    def test_marker_count_growth_flags_failure(self):
+        dialog = self._PanelDialog("你好\n重新发送")
+        self.assertEqual(self._transport()._panel_send_failed(dialog, baseline=0), "重新发送")
+
+    def test_repeated_identical_text_is_fully_excluded(self):
+        """同一目标连发两次相同正文：面板里有两份，只剔一份会误判成失败。
+
+        2026-10-30 复盘发现的假失败路径：`replace(..., 1)` 只删掉第一份，
+        剩下那份又被当成失败标记，于是一条真送达的消息被判 failed。
+        """
+        text = "刚才发送失败了吗？"
+        dialog = self._PanelDialog("你好\n{0}\n{0}".format(text), text)
+        self.assertEqual(self._transport()._panel_send_failed(dialog, 0, text), "")
+
+    def test_mixed_markers_still_flag_when_each_appears_once(self):
+        """历史挂 1 个「重新发送」，本次新挂 1 个「发送失败」：总数涨了，必须判失败。
+
+        旧实现只比较「单个标记的最大次数」（1 vs 1），真失败会被判成功且永不重发。
+        返回哪一句标记不重要（面板上两个都在），关键是判定不能是成功。
+        """
+        dialog = self._PanelDialog("你好\n重新发送\n发送失败")
+        self.assertIn(
+            self._transport()._panel_send_failed(dialog, baseline=1),
+            ("发送失败", "重新发送"),
+        )
+
+    def test_settle_wait_returns_marker_as_soon_as_it_appears(self):
+        """回执成功后要再看一眼面板：标记晚到也不能漏（漏了就是假成功、永不重发）。"""
+
+        class LateDialog:
+            def __init__(self):
+                self.calls = 0
+
+            def inner_text(self, timeout=0):
+                self.calls += 1
+                # 前两次（发送前后的 baseline 与第一次回读）还没有标记
+                return "你好" if self.calls < 3 else "你好\n重新发送"
+
+        class Page:
+            def wait_for_timeout(self, _ms):
+                return None
+
+        transport = self._transport()
+        transport.panel_settle_seconds = 2.0
+        marker = transport._wait_panel_failure(LateDialog(), 0, "", Page(), None)
+        self.assertEqual(marker, "重新发送")
+
+    def test_settle_wait_skipped_when_zero(self):
+        """panel_settle_seconds=0 时不额外等待（测试与「不等」场景）。"""
+        transport = self._transport()
+        transport.panel_settle_seconds = 0
+        dialog = self._PanelDialog("你好")
+        self.assertEqual(transport._wait_panel_failure(dialog, 0, "", None, None), "")
+
+
+class NavigationRaceResilienceTests(unittest.TestCase):
+    """刚 commit 就操作 DOM 会撞上「execution context 被销毁」，必须当成「还看不到」。"""
+
+    def _transport(self):
+        transport = PrivateMessageBrowserTransport.__new__(PrivateMessageBrowserTransport)
+        transport.timeout_ms = 200
+        transport._active_gate = None
+        return transport
+
+    class _RaisingLocator:
+        def count(self):
+            raise PlaywrightError(
+                "Locator.count: Execution context was destroyed, most likely because of a navigation"
+            )
+
+    class _FlakyLocator:
+        """第 0 个元素报错（节点刚被替换），第 1 个正常可见。"""
+
+        def count(self):
+            return 2
+
+        def nth(self, index):
+            if index == 0:
+                raise PlaywrightError("Element is not attached to the DOM")
+            return self._Node()
+
+        class _Node:
+            def is_visible(self):
+                return True
+
+    def test_destroyed_context_is_treated_as_not_visible(self):
+        self.assertEqual(self._transport()._visible(self._RaisingLocator()), [])
+
+    def test_one_broken_node_does_not_hide_the_rest(self):
+        self.assertEqual(len(self._transport()._visible(self._FlakyLocator())), 1)
+
+    def test_wait_document_ready_handles_navigation(self):
+        class Page:
+            def __init__(self, states):
+                self.states = list(states)
+                self.calls = 0
+
+            def evaluate(self, _script):
+                self.calls += 1
+                value = self.states.pop(0) if self.states else "complete"
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            def wait_for_timeout(self, _ms):
+                return None
+
+        transport = self._transport()
+        page = Page([PlaywrightError("Execution context was destroyed"), "loading", "complete"])
+        self.assertTrue(transport._wait_document_ready(page, threading.Event(), None))
+        self.assertEqual(page.calls, 3)
+
+    def test_wait_document_ready_gives_up_after_timeout(self):
+        class Page:
+            def evaluate(self, _script):
+                raise PlaywrightError("Execution context was destroyed")
+
+            def wait_for_timeout(self, _ms):
+                return None
+
+        transport = self._transport()
+        self.assertFalse(transport._wait_document_ready(Page(), threading.Event(), None))
 
 
 if __name__ == "__main__":

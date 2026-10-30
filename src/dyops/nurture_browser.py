@@ -1,4 +1,4 @@
-"""无头 Edge 版养号传输层。
+"""无头浏览器版养号传输层。
 
 只负责浏览器动作：打开推荐流 / 按关键词搜索并打开第一个作品 / 停留观看 / 点赞 /
 收藏 / 看评论 / 进主页 / 下滑下一条 / 跳过直播。什么时候做这些、做多少次，由
@@ -40,7 +40,7 @@ from .private_message_verification import (
 )
 
 
-# 实测（2026-10-28 无头 Edge）：`/` 与 `/jingxuan` 只出框架不出视频，
+# 实测（2026-10-28 无头浏览器）：`/` 与 `/jingxuan` 只出框架不出视频，
 # `/?recommend=1` 与 `/recommend` 都会跳到 /jingxuan 并真正开始播放，故以这两个为准。
 HOME_URL = DOUYIN_ORIGIN + "/?recommend=1"
 RECOMMEND_URL = DOUYIN_ORIGIN + "/?recommend=1"
@@ -141,18 +141,27 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 self._playwright.stop()
 
     def close_account(self, account_id: str) -> None:
+        # 先取接管浏览器：即使 _contexts 里已经没有这个账号（会话被重建/清过），
+        # 也不能漏关那个独立可见窗口，否则桌面会留一个没人认领的空白 Chromium。
+        adopted = self._adopted.pop(account_id, None)
         session = self._contexts.pop(account_id, None)
-        if not session:
-            return
-        context, _page = session
-        try:
-            self.saved_states[account_id] = context.storage_state()
-        except Exception:
-            pass
-        try:
-            context.close()
-        except Exception:
-            pass
+        if session:
+            context, _page = session
+            try:
+                self.saved_states[account_id] = context.storage_state()
+            except Exception:
+                pass
+            try:
+                context.close()
+            except Exception:
+                pass
+        # 人工验证接管的是一个**独立的可见浏览器进程**：只关 context 会留下一个
+        # 空白窗口挡在桌面上，用户既不知道它是什么、也关不掉（"窗口搬不回来"）。
+        if adopted:
+            try:
+                adopted["browser"].close()
+            except Exception:
+                pass
 
     def _page(self, account, storage) -> Page:
         session = self._contexts.get(account.id)
@@ -165,7 +174,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             except Exception:
                 pass
             self._contexts.pop(account.id, None)
-        context = self.service._new_context(self._browser, self.saved_states.get(account.id, storage))
+        context = self.service._new_context(
+            self._browser, self.saved_states.get(account.id, storage), account_id=account.id
+        )
         context.set_default_timeout(min(self.timeout_ms, 8000))
         hide_trust_login(context)
         page = context.new_page()
@@ -324,6 +335,14 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 old[0].close()
             except Exception:
                 pass
+        # 同一账号第二次转人工会再起一个可见浏览器：先把上一个关掉，不然桌面上
+        # 会多留一个「没人认领」的 Chromium 窗口（关也关不掉、任务结束后也没人管）。
+        previous = self._adopted.get(account_id)
+        if previous and previous.get("browser") is not adopted.get("browser"):
+            try:
+                previous["browser"].close()
+            except Exception:
+                pass
         self._adopted[account_id] = adopted
         self._contexts[account_id] = (adopted["context"], adopted["page"])
         self._verified.add(account_id)
@@ -411,7 +430,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
 
         probe_context = None
         try:
-            probe_context = self.service._new_context(self._browser, state)
+            probe_context = self.service._new_context(
+                self._browser, state, account_id=account_id
+            )
             probe_context.set_default_timeout(min(self.timeout_ms, 8000))
             hide_trust_login(probe_context)
             probe_page = probe_context.new_page()

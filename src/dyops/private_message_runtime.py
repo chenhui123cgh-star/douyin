@@ -8,6 +8,14 @@ import threading
 import time
 from typing import Dict
 
+from .account_quota import (
+    DEFAULT_PRIVATE_MESSAGE_WINDOW,
+    PRIVATE_MESSAGE_SEND,
+    describe_release,
+    describe_wait,
+    seconds_until,
+    window_from_config,
+)
 from .models import AccountProfile, SessionStatus
 from .sensitive_words import strip_zero_width
 
@@ -33,6 +41,10 @@ def validate_message(message: str) -> None:
 
 class MessageCancelled(RuntimeError):
     pass
+
+
+class QuotaStalled(RuntimeError):
+    """账号频率配额长时间不放行（例如数据库里的时间被改坏），宁可停下也不越过限额。"""
 
 
 class PauseControl:
@@ -107,6 +119,9 @@ class PrivateMessageRunner:
         retry_delay = max(0.0, float(config.get("retry_delay_seconds") or 30))
         breaker_failures = max(0, int(config.get("breaker_failures") or 0))
         breaker_pause = max(0.0, float(config.get("breaker_pause_seconds") or 600))
+        # 账号级频率配额：跨任务累计（按 account_usage_events 滚动窗口），
+        # 上限 0 表示不限。这里只读配置，真正的占用在每次发送前。
+        quota = window_from_config(config, DEFAULT_PRIVATE_MESSAGE_WINDOW)
         consecutive_failures = 0
         try:
             with self.transport:
@@ -117,7 +132,7 @@ class PrivateMessageRunner:
                     progress("准备发送 {}/{}：{}".format(index + 1, len(entries), label))
                     outcome, account = self._deliver(
                         entry, snapshot, stop_event, progress,
-                        retry_times, retry_delay, label,
+                        retry_times, retry_delay, label, quota,
                     )
                     if outcome is None:
                         continue
@@ -151,6 +166,9 @@ class PrivateMessageRunner:
                         self.pause.wait(seconds, stop_event)
         except MessageCancelled as error:
             final_state, reason = "stopped", str(error)
+        except QuotaStalled as error:
+            final_state, reason = "attention", str(error)
+            progress("已停止：{}".format(error))
         except Exception as error:
             detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__
             final_state, reason = "failed", "任务中断（{}）；已提交项请核实，未提交项保留".format(detail)
@@ -181,11 +199,48 @@ class PrivateMessageRunner:
             progress("私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}。{reason}".format(reason=reason, **counts))
         return dict(counts, state=final_state, reason=reason)
 
-    def _deliver(self, entry, snapshot, stop_event, progress, retry_times, retry_delay, label):
+    def _await_quota(self, account_id, quota, stop_event, progress, label):
+        """发送前先占一个配额位；占不到就等到窗口释放（可暂停、可停止）。
+
+        放在认领发送项之前：等待期间不持有任何发送项，停止后不会留下「发送中」的假状态。
+        等待不是失败：这是「按人的节奏发」，等完照常发。
+        """
+        if not account_id or not quota:
+            return
+        maximum, minutes = quota
+        if maximum <= 0 or minutes <= 0:
+            return
+        for _ in range(30):
+            available_at = self._write(
+                self.database.reserve_account_usage,
+                str(account_id), PRIVATE_MESSAGE_SEND, maximum, minutes,
+            )
+            if not available_at:
+                return
+            seconds = seconds_until(available_at)
+            if seconds <= 0:
+                # 边界情况：最早那条记录正好卡在窗口起点（`started_at >= window_start`
+                # 算在窗口内），此刻它还没过期，但算出来的释放时间已经过去了。
+                # 这里必须真的过一秒让时钟越过边界，否则会在毫秒内空转烧光重试次数。
+                self.pause.wait(1.2, stop_event)
+                continue
+            progress("{}：该账号 {} 分钟内已发满 {} 条，等待 {} 后继续（预计 {} 释放，可暂停或停止）".format(
+                label, minutes, maximum, describe_wait(seconds), describe_release(available_at),
+            ))
+            self.pause.wait(seconds + 0.5, stop_event)
+        raise QuotaStalled(
+            "账号 {} 的频率配额等待超过 30 轮仍未释放，已停止发送（未越过限额）".format(account_id)
+        )
+
+    def _deliver(self, entry, snapshot, stop_event, progress, retry_times, retry_delay, label, quota=None):
         """认领一条并发送；未提交的失败按配置重试。返回 (outcome, account)，认领失败返回 (None, None)。"""
         attempt_no = 0
         while True:
             attempt_no += 1
+            # 每次真正尝试发送（含重试）都算一次账号动作，重试前也要重新占配额位。
+            self._await_quota(
+                snapshot.get("sender_account_id"), quota, stop_event, progress, label,
+            )
             if not self._write(self.database.claim_private_message_attempt, entry["id"]):
                 return None, None
             dispatched = False

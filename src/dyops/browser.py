@@ -15,6 +15,8 @@ from playwright.sync_api import Browser, BrowserContext, Error as PlaywrightErro
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+from . import fingerprint
+from . import window_layout
 from .config import AppConfig
 from .models import (
     AccountProfile,
@@ -27,6 +29,7 @@ from .models import (
     VideoCollectionResult,
     VideoRecord,
 )
+from .profile_manager import ProfileManager, executable_version, user_agent_for
 
 
 ProgressCallback = Callable[[str], None]
@@ -34,15 +37,38 @@ ProgressCallback = Callable[[str], None]
 SESSION_COOKIE_NAMES = {
     "sessionid",
     "sessionid_ss",
+    # sid_guard 是抖音登录态的兜底凭证：有的导出只带它、不带 sessionid。
+    # 漏了它会把「其实能登」的 Cookie 判成未登录（对标挖客云的判定口径）。
+    "sid_guard",
     "sid_tt",
 }
 
+# 「关键 Cookie」白名单，对标挖客云导出时的「关键项」视图：
+# 这 6 项足以在新环境恢复登录，串长比全部项短一个数量级，
+# 手工粘贴、跨工具导入时不容易被截断。
+COOKIE_ESSENTIAL_NAMES = (
+    "sessionid",
+    "sessionid_ss",
+    "sid_guard",
+    "sid_tt",
+    "uid_tt",
+    "uid_tt_ss",
+)
+
+# 只保留「一定是在要求人机验证」的整句文案。
+# 曾经这里有裸的「验证码」：登录页的「验证码登录」tab、帮助页的说明都会命中，
+# 导致正常页面被判定成验证码页、任务被无谓打断（2026-10-29 实测踩到）。
 VERIFICATION_TEXT_MARKERS = (
     "安全验证",
     "请完成验证",
+    "请完成下列验证",
+    "完成下列验证后继续",
     "拖动滑块",
-    "验证码",
+    "拖动下方滑块",
+    "拖动滑块完成拼图",
+    "向右拖动滑块",
     "身份验证",
+    "验证未通过",
 )
 
 # Only endpoints that answer "who am I". /im/user/info/ deliberately stays out:
@@ -927,6 +953,9 @@ class SearchResponseCollector:
         self.verification_detected = False
         self.verification_confirmed = False
         self.search_response_seen = False
+        # 接口明确 401/403：会话被服务端踢了（与「网络失败」不是一回事，
+        # 必须报成 expired，否则账号会被当成有效继续派单）
+        self.auth_rejected = False
         self.decode_failed = False
         self.empty_response = False
         self.rate_limit_detected = False
@@ -945,6 +974,8 @@ class SearchResponseCollector:
             status = 0
         if status:
             self.http_statuses.append(status)
+        if status in (401, 403):
+            self.auth_rejected = True
         if status == 429:
             self.rate_limit_detected = True
         if not response.ok:
@@ -988,6 +1019,11 @@ def search_page_needs_human(page: Page, collector: SearchResponseCollector) -> b
 class ProfileCollector:
     def __init__(self, expected_sec_uid: str = "") -> None:
         self.profile = AccountProfile()
+        # 本次页面真的从接口抓到的身份。**不含**本地存档里的旧值：
+        # 存档只能用来补全显示，不能当作「这一刻还登录着」的证据
+        # （2026-10-30 实测：一个已失效会话的存档里照样有 sec_uid，
+        #  用它判身份会让过期账号一直显示 valid，所有任务白跑）。
+        self.observed = AccountProfile()
         # Known sec_uid from the stored session: any response naming a different
         # account is ignored instead of overwriting the real identity.
         self.expected_sec_uid = expected_sec_uid
@@ -1004,6 +1040,7 @@ class ProfileCollector:
             return
         candidate = profile_from_payload(payload, self.expected_sec_uid)
         if candidate.has_identity:
+            self.observed = merge_profiles(self.observed, candidate)
             self.profile = merge_profiles(self.profile, candidate)
 
     def merge(self, profile: AccountProfile) -> None:
@@ -1029,6 +1066,179 @@ def has_authenticated_session(cookies: Iterable[Dict[str, Any]]) -> bool:
     return False
 
 
+COOKIE_ATTRIBUTE_NAMES = {
+    "path",
+    "domain",
+    "expires",
+    "max-age",
+    "httponly",
+    "secure",
+    "samesite",
+    "priority",
+    "partitioned",
+}
+
+
+def parse_cookie_string(text: str) -> List[Dict[str, str]]:
+    """把从浏览器复制出来的 Cookie 文本解析成 name/value 列表。
+
+    兼容这几种实际拿到的写法：
+    - `sessionid=xxx; sid_tt=yyy`（DevTools 里 Network → Cookie 头的值）
+    - 每行一条
+    - 整行带 `Cookie:` 前缀
+    - 带 Path/Domain 等属性（这些会被丢掉）
+    值里可能有 `=`（base64），所以只按第一个 `=` 切分。
+    """
+    pairs: List[Dict[str, str]] = []
+    seen = set()
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.lower().startswith("cookie:"):
+            line = line.split(":", 1)[1]
+        for chunk in line.split(";"):
+            chunk = chunk.strip()
+            if not chunk or "=" not in chunk:
+                continue
+            name, _, value = chunk.partition("=")
+            name = name.strip()
+            value = value.strip().strip('"').strip("'")
+            if not name or name.lower() in COOKIE_ATTRIBUTE_NAMES:
+                continue
+            if name in seen:
+                continue
+            seen.add(name)
+            pairs.append({"name": name, "value": value})
+    return pairs
+
+
+def storage_state_from_cookie_string(text: str) -> Dict[str, Any]:
+    """把 Cookie 文本转成 Playwright 的 storage_state。
+
+    统一按 .douyin.com 下发，这样 www / v 子域都能带上。
+    """
+    cookies = [
+        {
+            "name": pair["name"],
+            "value": pair["value"],
+            "domain": ".douyin.com",
+            "path": "/",
+            "expires": -1,
+            "httpOnly": False,
+            "secure": True,
+            "sameSite": "Lax",
+        }
+        for pair in parse_cookie_string(text)
+    ]
+    return {"cookies": cookies, "origins": []}
+
+
+def cookie_string_from_storage_state(state: Optional[Dict[str, Any]]) -> str:
+    """把 storage_state 里的 Cookie 拼回 `k=v; k2=v2`，供复制。"""
+    parts: List[str] = []
+    for cookie in (state or {}).get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "")
+        if not name:
+            continue
+        parts.append("{}={}".format(name, cookie.get("value") or ""))
+    return "; ".join(parts)
+
+
+def essential_cookie_string_from_storage_state(state: Optional[Dict[str, Any]]) -> str:
+    """只拼关键 Cookie（sessionid / sid_guard 一类），对标挖客云的「关键项」视图。
+
+    顺序固定按 COOKIE_ESSENTIAL_NAMES，方便人工核对；缺的项直接跳过。
+    """
+    values: Dict[str, str] = {}
+    for cookie in (state or {}).get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "")
+        if name and name not in values:
+            values[name] = str(cookie.get("value") or "")
+    parts = [
+        "{}={}".format(name, values[name])
+        for name in COOKIE_ESSENTIAL_NAMES
+        if values.get(name)
+    ]
+    return "; ".join(parts)
+
+
+def describe_cookie_string(text: str) -> Dict[str, Any]:
+    """给一份 Cookie 文本做体检，供导入前提示用。
+
+    返回 {count, essential, missing, has_login}：
+    - count：解析出的 Cookie 条数
+    - essential：命中的关键项名字（按白名单顺序）
+    - missing：白名单里缺的项
+    - has_login：是否含能证明登录态的凭证
+    """
+    pairs = parse_cookie_string(text)
+    names = [pair["name"] for pair in pairs]
+    present = [name for name in COOKIE_ESSENTIAL_NAMES if name in names]
+    missing = [name for name in COOKIE_ESSENTIAL_NAMES if name not in names]
+    has_login = any(name in SESSION_COOKIE_NAMES for name in names)
+    return {
+        "count": len(pairs),
+        "essential": present,
+        "missing": missing,
+        "has_login": has_login,
+    }
+
+
+def page_shows_logged_out(page: Page) -> bool:
+    """页面上还挂着「登录」入口 = 当前确定未登录。
+
+    2026-10-30 实测：匿名会话和「随便编一个 sessionid」的会话，抖音首页表现完全一样 ——
+    右上角都是「登录」按钮、头像元素数量为 0。所以「登录」按钮是正向的未登录证据。
+
+    只在**明确看到**登录按钮时返回 True；看不到一律返回 False。
+    页面没渲染完就下"未登录"结论，会把有效会话误判成失效，那比如实放过更糟。
+    """
+    if page.is_closed():
+        return False
+    try:
+        candidates = (
+            page.get_by_role("button", name="登录", exact=True),
+            page.locator("[data-e2e='login-button']"),
+        )
+    except Exception:
+        # 探测本身失败（页面已关、导航中、渲染进程崩）不构成「未登录」证据
+        return False
+    for candidate in candidates:
+        try:
+            for index in range(min(candidate.count(), 3)):
+                node = candidate.nth(index)
+                if node.is_visible():
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def page_looks_like_login_wall(page: Page) -> bool:
+    """页面是不是抖音的「登录后即可搜索 / 查看更多」墙。
+
+    不能只看「登录」按钮：采集用的是 600x600 的小窗，抖音会把右侧那一排按钮
+    收起来 —— 实测同一次会话里，第 8 秒按钮还在，第 10 秒按钮数量变 0，
+    正文只剩导航 + 登录墙文案。只认按钮就会把「未登录」漏成「未收到搜索数据」。
+    """
+    if page.is_closed():
+        return False
+    if page_shows_logged_out(page):
+        return True
+    try:
+        text = "".join(page.locator("body").inner_text(timeout=1000).split())
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return False
+    if not text or len(text) > 800:
+        return False
+    return any(marker in text for marker in ("登录后即可", "扫码登录", "请先登录", "登录后查看"))
+
+
 def page_needs_human(page: Page) -> bool:
     if page.is_closed():
         return False
@@ -1037,7 +1247,10 @@ def page_needs_human(page: Page) -> bool:
         return True
     try:
         title = page.title().lower()
-        if any(marker in title for marker in ("验证码", "验证", "captcha", "verify")):
+        # 只认「验证码 / 安全验证」这类明确标题。
+        # 早期这里写的是 "验证" 与 "verify"，普通页面的标题只要沾上这两个词
+        # （帮助页、账号安全说明页）就会被当成验证码页。
+        if any(marker in title for marker in ("验证码", "安全验证", "captcha", "verify center")):
             return True
         body_text = page.locator("body").inner_text(timeout=800)
     except (PlaywrightError, PlaywrightTimeoutError):
@@ -1107,55 +1320,67 @@ class EdgeBrowserService:
         self.config = config
         self.mute_browser_audio = True
         self.auto_solve_captcha = False
+        # 每账号屏幕环境档案（分辨率/DPR），_new_context 里按账号取用
+        self.profile_manager = ProfileManager()
 
     def set_mute_audio(self, enabled: bool) -> None:
         """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""
         self.mute_browser_audio = bool(enabled)
 
-    # 反自动化特征：抖音会检查 navigator.webdriver / 插件 / 语言 / WebGL 等，
-    # 缺一项就容易被打成「自动化」进而出验证码。
+    # 反自动化特征。
+    #
+    # 2026-10-29 实测结论（docs/浏览器指纹环境方案.md 第 2.4 节有完整数据）：
+    # 换用「Playwright 自带完整 Chromium + 新无头」之后，navigator.plugins（5）、
+    # mimeTypes（2）、WebGL（ANGLE + 真实显卡）、permissions 全是真实值；
+    # 再往上叠假的插件列表 / 「Intel Inc. + Intel Iris OpenGL Engine」这类经典伪装串，
+    # 反而是最容易被识别的破绽。所以这里只保留 webdriver 一项兜底，
+    # 其余一律交给真实浏览器。
     STEALTH_SCRIPT = """
-    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-    Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh', 'en']});
-    Object.defineProperty(navigator, 'language', {get: () => 'zh-CN'});
-    Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
-    Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
-    Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
-    Object.defineProperty(navigator, 'plugins', {
-      get: () => [
-        {name: 'PDF Viewer', filename: 'internal-pdf-viewer'},
-        {name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer'},
-        {name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer'},
-      ],
-    });
-    Object.defineProperty(navigator, 'mimeTypes', {get: () => [{type: 'application/pdf'}]});
-    window.chrome = window.chrome || {runtime: {}, loadTimes: function () {}, csi: function () {}};
-    const originalQuery = navigator.permissions && navigator.permissions.query;
-    if (originalQuery) {
-      navigator.permissions.query = (parameters) =>
-        parameters.name === 'notifications'
-          ? Promise.resolve({state: Notification.permission})
-          : originalQuery(parameters);
-    }
-    const getParameter = WebGLRenderingContext.prototype.getParameter;
-    WebGLRenderingContext.prototype.getParameter = function (parameter) {
-      if (parameter === 37445) return 'Intel Inc.';
-      if (parameter === 37446) return 'Intel Iris OpenGL Engine';
-      return getParameter.apply(this, [parameter]);
-    };
+    Object.defineProperty(navigator, 'webdriver', {get: () => false});
     """
 
-    def launch_options(self, edge_path, headless: bool):
+    def browser_executable(self) -> Path:
+        """当前使用的浏览器内核（完整 Chromium / 系统 Chrome / 系统 Edge）。"""
+        executable = self.config.resolved_browser_executable()
+        if not executable:
+            raise FileNotFoundError(
+                "未找到可用的浏览器内核。请安装 Chrome，或运行 "
+                "`python -m playwright install chromium` 下载自带 Chromium。"
+            )
+        return executable
+
+    # 兼容旧调用点与测试：历史上这个方法只找 Edge。
+    def require_edge(self) -> Path:
+        return self.browser_executable()
+
+    def browser_version(self) -> str:
+        """内核真实版本号（读 exe 版本资源，不启动浏览器）。"""
+        return executable_version(self.browser_executable())
+
+    def launch_options(self, executable, headless: bool):
         """统一的启动参数。
 
-        实测：用 `channel="msedge"` 启动时 Playwright 走的是**新版无头**，
-        抖音的搜索页/推荐页能正常加载内容（老无头只给空壳）。
+        两个关键点（都是实测踩出来的）：
+        1. **不要传 `channel="msedge"`**：channel 走系统 Edge，版本随用户升级而变，
+           且 UA/UA-CH 品牌会和真实内核不一致。改用 `executable_path` 指向
+           Playwright 自带的完整 Chromium，版本由依赖锁定。
+        2. **无头必须靠 `--headless=new` 自己传**：Playwright 1.48（本项目锁定版本）
+           对自带 Chromium 传的是 `--headless=old`，而 Chrome 143 已经删掉旧无头，
+           直接启动会报 "Old Headless mode has been removed"。所以这里用
+           `headless=False` + `--headless=new`，既走新无头、也没有窗口。
         """
+        args = self.launch_args()
+        if headless:
+            args.append("--headless=new")
+        else:
+            # 可见窗口（扫码登录 / 人工验证）必须一开始就落在屏幕内：
+            # Chromium 会记住上次窗口位置，副屏拔掉或改分辨率后新窗口会出现在
+            # 屏幕外，用户看不到也拖不回来（"窗口搬不回来"）。
+            args.extend(window_layout.visible_window_args())
         return {
-            "executable_path": str(edge_path),
-            "headless": headless,
-            "channel": "msedge",
-            "args": self.launch_args(),
+            "executable_path": str(executable),
+            "headless": False,
+            "args": args,
         }
 
     def launch_args(self):
@@ -1165,6 +1390,7 @@ class EdgeBrowserService:
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-features=Translate,MediaRouter",
+            "--disable-backgrounding-occluded-windows",
         ]
         if getattr(self, "mute_browser_audio", True):
             args.append("--mute-audio")
@@ -1228,14 +1454,6 @@ class EdgeBrowserService:
             )
             return False
 
-    def require_edge(self) -> Path:
-        edge_path = self.config.resolved_edge_executable()
-        if not edge_path:
-            raise FileNotFoundError(
-                "未找到 Microsoft Edge。请安装 Edge，或在配置中指定 msedge.exe 路径。"
-            )
-        return edge_path
-
     def interactive_login(
         self,
         stop_event: threading.Event,
@@ -1243,7 +1461,7 @@ class EdgeBrowserService:
         existing_state: Optional[Dict[str, Any]] = None,
     ) -> CapturedSession:
         edge_path = self.require_edge()
-        progress("正在启动 Microsoft Edge...")
+        progress("正在启动浏览器...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, False))
             try:
@@ -1251,12 +1469,14 @@ class EdgeBrowserService:
                 profile_collector = ProfileCollector()
                 context.on("response", profile_collector.observe)
                 page = context.new_page()
-                progress("Edge 已打开，请在浏览器中完成登录。")
+                progress("浏览器已打开，请在窗口中完成登录。")
                 page.goto(
                     self.config.home_url,
                     wait_until="domcontentloaded",
                     timeout=self.config.validation_timeout_seconds * 1000,
                 )
+                # 窗口可能被 Chromium 记忆的旧坐标丢到屏幕外/最小化：强制摆回主屏并置前
+                window_layout.focus_verification_window(wait_seconds=1.5)
                 return self._wait_for_session(
                     browser=browser,
                     context=context,
@@ -1274,13 +1494,16 @@ class EdgeBrowserService:
         storage_state: Dict[str, Any],
         stop_event: threading.Event,
         progress: ProgressCallback,
+        account_id: Optional[str] = None,
     ) -> SessionCheckResult:
         edge_path = self.require_edge()
-        progress("正在使用无头 Edge 校验会话...")
+        progress("正在使用无头浏览器校验会话...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
-                context = self._new_context(browser, storage_state)
+                # 传 account_id：校验时用的设备档案必须和真正跑任务时是同一套，
+                # 否则同一个账号在「校验」和「发私信」里表现为两台不同的电脑。
+                context = self._new_context(browser, storage_state, account_id=account_id)
                 stored_identity = profile_from_storage_state(storage_state or {})
                 profile_collector = ProfileCollector(stored_identity.sec_uid)
                 context.on("response", profile_collector.observe)
@@ -1292,25 +1515,69 @@ class EdgeBrowserService:
                     wait_until="domcontentloaded",
                     timeout=self.config.validation_timeout_seconds * 1000,
                 )
+                # 验证 UI 常常比首页晚 1~2 秒才挂出来；立刻判定会漏检，
+                # 于是「其实被拦住」的会话被当成有效。
+                try:
+                    page.wait_for_timeout(1200)
+                except PlaywrightError:
+                    pass
                 if page_needs_human(page):
                     if self._try_auto_solve(page, progress, "会话校验", stop_event):
                         progress("验证已通过，继续校验会话。")
                     else:
                         return SessionCheckResult(
                             status=SessionStatus.NEEDS_HUMAN,
-                            message="检测到验证，请使用可见 Edge 手动处理。",
+                            message="检测到验证，请使用可见浏览器手动处理。",
                             current_url=page.url,
                         )
                 cookies = context.cookies()
                 if has_authenticated_session(cookies):
+                    profile = self._finish_profile_capture(
+                        context, page, profile_collector, stop_event, progress
+                    )
+                    # 先看页面，再谈身份。顺序不能反：
+                    # `profile` 里含着本地存档的旧 sec_uid，has_identity 因此恒为真；
+                    # 一旦先看它，过期会话就会一路被判「有效」（实测「云旅国际机票」
+                    # 就是这样假 valid，搜索页其实挂着「登录后即可搜索」的扫码框，
+                    # 采集接口一个都没发出去）。
+                    #
+                    # 判据只用 `observed`（本次页面真的从接口读到的身份）。
+                    observed = profile_collector.observed
+                    if not observed.has_identity and not page_shows_logged_out(page) \
+                            and not page_looks_like_login_wall(page):
+                        # 页面刚 domcontentloaded，身份接口可能还没回来：给一次观察窗口，
+                        # 避免「有效账号被误判失效」（档案齐全时尤其容易一秒定生死）。
+                        try:
+                            page.wait_for_timeout(1500)
+                        except PlaywrightError:
+                            pass
+                        observed = profile_collector.observed
+                    if observed.has_identity:
+                        # 能读到自己的 uid/sec_uid，这是最硬的证据，直接判有效
+                        return SessionCheckResult(
+                            status=SessionStatus.VALID,
+                            message="会话有效。",
+                            storage_state=context.storage_state(),
+                            current_url=page.url,
+                            profile=profile,
+                        )
+                    if page_shows_logged_out(page) or page_looks_like_login_wall(page):
+                        # Cookie 里有 sessionid 这个名字，但页面明摆着还是登录入口：
+                        # 说明这份 Cookie 是失效的/伪造的（实测随便编一个 sessionid
+                        # 也能过旧判定，于是被存成「有效账号」，之后全部任务都白跑）。
+                        return SessionCheckResult(
+                            status=SessionStatus.EXPIRED,
+                            message="Cookie 已失效：页面仍是登录入口（如「登录后即可搜索」），请重新登录。",
+                            current_url=page.url,
+                        )
+                    # 读不到资料、页面也没显示登录入口：可能是接口慢或页面没渲染完，
+                    # 沿用 Cookie 判定，不当成失效（但要把话说清楚，别让运营以为读到过身份）。
                     return SessionCheckResult(
                         status=SessionStatus.VALID,
-                        message="会话有效。",
+                        message="会话有效（本次未读到账号资料，如后续任务异常请重新登录）。",
                         storage_state=context.storage_state(),
                         current_url=page.url,
-                        profile=self._finish_profile_capture(
-                            context, page, profile_collector, stop_event, progress
-                        ),
+                        profile=profile,
                     )
                 return SessionCheckResult(
                     status=SessionStatus.EXPIRED,
@@ -1327,11 +1594,96 @@ class EdgeBrowserService:
             except PlaywrightError as error:
                 return SessionCheckResult(
                     status=SessionStatus.ERROR,
-                    message="Edge 会话校验失败：{}".format(self._safe_error(error)),
+                    message="浏览器会话校验失败：{}".format(self._safe_error(error)),
                 )
             finally:
                 if browser.is_connected():
                     browser.close()
+
+    def import_cookie_session(
+        self,
+        cookie_text: str,
+        stop_event: threading.Event,
+        progress: ProgressCallback,
+        expect: Optional[object] = None,
+    ) -> CapturedSession:
+        """用粘贴进来的 Cookie 建立会话：解析 → 注入 → 校验登录态 → 回填资料。
+
+        校验直接复用 validate_session（无头打开抖音，看有没有 sessionid 一类的
+        登录 Cookie、能否拿到自己的资料）。这样「导入的 Cookie 到底能不能用」
+        在保存前就有结论，不会存进一条看似成功、实际已失效的账号。
+
+        expect 传入已有账号时按「CK 重登」处理：必须确认这份 Cookie 属于同一个号，
+        否则会把这个账号的会话换成别人的，后面所有发送都会用错身份。
+        """
+        state = storage_state_from_cookie_string(cookie_text)
+        cookies = state.get("cookies") or []
+        info = describe_cookie_string(cookie_text)
+        if not cookies:
+            raise ValueError(
+                "没有解析到 Cookie。请粘贴形如 sessionid=xxx; sid_tt=yyy 的内容。"
+            )
+        if not info["has_login"]:
+            # 先给结论再花时间开浏览器：这两个名字就是抖音的登录凭证，
+            # 一个都没有时无头校验必然判未登录（挖客云的提示口径也是这两个）。
+            progress(
+                "这份 Cookie 里没有 sessionid / sid_guard 这类登录凭证，"
+                "基本可以确定是未登录状态的 Cookie。"
+            )
+        progress(
+            "已解析 {} 个 Cookie（关键项 {} 个：{}），正在校验登录态...".format(
+                info["count"],
+                len(info["essential"]),
+                "、".join(info["essential"]) or "无",
+            )
+        )
+        # 重登已有账号时，用该账号自己的设备档案去校验（新导入的账号还没 id，
+        # 走默认档案；保存后立即用同一份档案跑任务，不会换机）。
+        result = self.validate_session(
+            state, stop_event, progress, account_id=getattr(expect, "id", None)
+        )
+        if result.status == SessionStatus.NEEDS_HUMAN:
+            raise RuntimeError(
+                "校验时被要求人机验证，无法确认 Cookie 是否有效；请稍后重试，或改用「登录账号」。"
+            )
+        if result.status != SessionStatus.VALID:
+            raise RuntimeError("Cookie 不可用：{}".format(result.message))
+        merged = result.storage_state or state
+        profile = result.profile
+        if expect is not None:
+            expected_sec = str(getattr(expect, "sec_uid", "") or "")
+            expected_uid = str(getattr(expect, "uid", "") or "")
+            got_sec = str(getattr(profile, "sec_uid", "") or "")
+            got_uid = str(getattr(profile, "uid", "") or "")
+            same = (
+                (expected_sec and got_sec and expected_sec == got_sec)
+                or (expected_uid and got_uid and expected_uid == got_uid)
+            )
+            if (expected_sec or expected_uid) and (got_sec or got_uid) and not same:
+                raise RuntimeError(
+                    "这份 Cookie 属于另一个账号（{}），不能覆盖到「{}」。"
+                    "请确认没有粘错，或改用「导入 Cookie」新建账号。".format(
+                        getattr(profile, "nickname", "") or got_sec or got_uid,
+                        getattr(expect, "display_name", "") or getattr(expect, "nickname", "") or "该账号",
+                    )
+                )
+        if profile.has_identity:
+            progress(
+                "Cookie 有效，账号：{}".format(profile.nickname or profile.sec_uid or "已识别")
+            )
+        else:
+            # 身份读不到时仍然允许保存（人是真登录了，拒绝反而逼用户反复粘贴），
+            # 但必须说清后果：这类号无法按 sec_uid 去重，重复导入会多出几条记录。
+            progress(
+                "Cookie 有效，但这次没读到昵称/sec_uid。保存后会显示为「资料待完善」，"
+                "重复导入同一份 Cookie 可能产生多条记录；建议保存后点「校验选中」补全资料。"
+            )
+        return CapturedSession(
+            storage_state=merged,
+            cookie_count=len(merged.get("cookies") or []),
+            captured_url=result.current_url,
+            profile=profile,
+        )
 
     def collect_keyword_videos(
         self,
@@ -1342,6 +1694,7 @@ class EdgeBrowserService:
         progress: ProgressCallback,
         on_batch: Callable[[str, Sequence[VideoRecord]], Tuple[int, int]],
         on_keyword_status: Optional[Callable[[str, str, str], None]] = None,
+        account_id: Optional[str] = None,
     ) -> VideoCollectionResult:
         edge_path = self.require_edge()
         max_count = max(0, _safe_int(config.get("max_count")))
@@ -1351,7 +1704,7 @@ class EdgeBrowserService:
             raise ValueError("采集间隔必须同时填写，且最大值不能小于最小值")
         total_inserted = total_duplicate = 0
         headless = True
-        progress("正在启动无头 Edge...")
+        progress("正在启动无头浏览器...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
@@ -1359,6 +1712,7 @@ class EdgeBrowserService:
                     browser,
                     storage_state,
                     viewport={"width": 600, "height": 600},
+                    account_id=account_id,
                 )
                 context.route(
                     "**/*",
@@ -1381,7 +1735,7 @@ class EdgeBrowserService:
                             )
                             return VideoCollectionResult(
                                 status="needs_human",
-                                message="无头模式检测到验证，请点击继续验证并在 Edge 中完成。",
+                                message="无头模式检测到验证，请点击继续验证并在浏览器中完成。",
                                 collected_count=total_inserted,
                                 duplicate_count=total_duplicate,
                                 storage_state=context.storage_state(),
@@ -1400,7 +1754,7 @@ class EdgeBrowserService:
                             if not browser.is_connected() or page.is_closed():
                                 return VideoCollectionResult(
                                     status="needs_human",
-                                    message="自动验证后 Edge 窗口已关闭，采集记录已暂停。",
+                                    message="自动验证后浏览器窗口已关闭，采集记录已暂停。",
                                     collected_count=total_inserted,
                                     duplicate_count=total_duplicate,
                                     storage_state=context.storage_state(),
@@ -1432,7 +1786,7 @@ class EdgeBrowserService:
                             storage_state=context.storage_state(),
                         )
                     progress(
-                        "检测到抖音验证，请在 Edge 中手动完成；通过后将自动继续采集。"
+                        "检测到抖音验证，请在浏览器中手动完成；通过后将自动继续采集。"
                     )
                     deadline = time.monotonic() + self.config.login_timeout_seconds
                     while time.monotonic() < deadline:
@@ -1609,9 +1963,46 @@ class EdgeBrowserService:
                         keyword_received,
                         max_count,
                     )
+                    if collector.auth_rejected and not has_collected_video_data(
+                        keyword_inserted, keyword_duplicate
+                    ):
+                        # 接口明确 401/403：服务端已经把这个会话踢了。这条必须比
+                        # 「HTTP 状态异常」更早判，否则 UI 只会显示一条网络口气的
+                        # 失败，账号继续被当成有效派单（永远采 0 条）。
+                        context.remove_listener("response", collector.observe)
+                        message = "搜索接口返回 HTTP {}：会话已被服务端拒绝，请重新登录该账号后再采集。".format(
+                            collector.http_statuses[-1] if collector.http_statuses else 401
+                        )
+                        progress("关键词结束：{}；原因：{}".format(keyword, message))
+                        if on_keyword_status:
+                            on_keyword_status(keyword, "expired", message)
+                        return VideoCollectionResult(
+                            status="expired",
+                            message=message,
+                            collected_count=total_inserted,
+                            duplicate_count=total_duplicate,
+                            storage_state=context.storage_state(),
+                        )
+                    if (not collector.search_response_seen or collector.auth_rejected) \
+                            and page_looks_like_login_wall(page):
+                        # 搜索页直接挂登录框 = 这个号的会话已经失效，根本没有发出搜索请求。
+                        # 不能报「未收到搜索数据」那种含糊结论：那会让人以为是网络抖动，
+                        # 实际是账号要重登（实测「云旅国际机票」就是这样，采集 0 条还一直显示有效）。
+                        context.remove_listener("response", collector.observe)
+                        message = "账号会话已失效：搜索页显示登录入口，未发出搜索请求。请重新登录该账号后再采集。"
+                        progress("关键词结束：{}；原因：{}".format(keyword, message))
+                        if on_keyword_status:
+                            on_keyword_status(keyword, "expired", message)
+                        return VideoCollectionResult(
+                            status="expired",
+                            message=message,
+                            collected_count=total_inserted,
+                            duplicate_count=total_duplicate,
+                            storage_state=context.storage_state(),
+                        )
                     if not collector.search_response_seen:
                         context.remove_listener("response", collector.observe)
-                        message = "未收到搜索数据，请检查 Edge 页面或稍后重试。"
+                        message = "未收到搜索数据，请检查浏览器页面或稍后重试。"
                         progress(
                             "关键词结束：{}；原因：{}；新增 {}，去重 {}。".format(
                                 keyword, message, keyword_inserted, keyword_duplicate
@@ -1703,14 +2094,16 @@ class EdgeBrowserService:
         extract_phone: bool = False,
         extract_wechat: bool = False,
         include_replies: bool = True,
+        account_id: Optional[str] = None,
     ) -> CommentCollectionResult:
         edge_path = self.require_edge()
         limit = max(1, _safe_int(max_count))
-        progress("正在启动无头 Edge 并打开视频评论页...")
+        progress("正在启动无头浏览器并打开视频评论页...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
-                context = self._new_context(browser, storage_state)
+                # 用采集账号自己的设备档案：同一个号在「采集」和「私信」里必须是同一台电脑
+                context = self._new_context(browser, storage_state, account_id=account_id)
                 context.route(
                     "**/*",
                     lambda route: route.abort()
@@ -2021,6 +2414,14 @@ class EdgeBrowserService:
                     _wait_interruptible(page, stop_event, 1200)
 
                 context.remove_listener("response", collector.observe)
+                if not collector.response_seen and page_looks_like_login_wall(page):
+                    # 视频页挂着登录框 = 会话已失效，评论接口根本没发出去。
+                    # 报「未触发评论列表请求」会让人去查页面结构，实际只需重登。
+                    return CommentCollectionResult(
+                        "expired",
+                        "账号会话已失效：视频页显示登录入口，评论接口未发出。请重新登录该账号后再采集。",
+                        inserted, duplicate, context.storage_state(),
+                    )
                 if not collector.response_seen:
                     progress(
                         "评论接口诊断：未捕获评论列表响应；HTTP 状态记录 {}；解析失败 {} 次。".format(
@@ -2049,6 +2450,16 @@ class EdgeBrowserService:
                         )
                     )
                     status_text = ",".join(str(status) for status in failed_statuses[-3:])
+                    if any(status in (401, 403) for status in failed_statuses):
+                        # 会话被服务端拒绝：报 expired 而不是 failed，否则账号会一直被
+                        # 当成有效继续派单（采集层最容易被误读成「网络抖动」的一种）。
+                        return CommentCollectionResult(
+                            "expired",
+                            "评论接口返回 HTTP {}：会话已被服务端拒绝，请重新登录该账号后再采集。".format(
+                                status_text
+                            ),
+                            inserted, duplicate, context.storage_state(),
+                        )
                     return CommentCollectionResult(
                         "failed", "评论接口请求失败，HTTP 状态：{}。".format(status_text),
                         inserted, duplicate, context.storage_state(),
@@ -2123,7 +2534,7 @@ class EdgeBrowserService:
         if not unique_ids:
             return PhoneCollectionResult("success", "没有待采集手机号的用户。")
 
-        progress("正在启动无头 Edge，按已有用户 ID 读取手机号...")
+        progress("正在启动无头浏览器，按已有用户 ID 读取手机号...")
         processed = matched = updated = 0
         failures = 0
         with sync_playwright() as playwright:
@@ -2240,13 +2651,14 @@ class EdgeBrowserService:
         keyword: str,
         stop_event: threading.Event,
         progress: ProgressCallback,
+        account_id: Optional[str] = None,
     ) -> SessionCheckResult:
         edge_path = self.require_edge()
-        progress("正在打开可见 Edge...")
+        progress("正在打开可见浏览器...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, False))
             try:
-                context = self._new_context(browser, storage_state)
+                context = self._new_context(browser, storage_state, account_id=account_id)
                 collector = SearchResponseCollector()
                 context.on("response", collector.observe)
                 page = context.new_page()
@@ -2255,23 +2667,28 @@ class EdgeBrowserService:
                     wait_until="domcontentloaded",
                     timeout=self.config.validation_timeout_seconds * 1000,
                 )
-                progress("请在 Edge 中完成人工验证，完成后程序会自动重新检测。")
+                window_layout.focus_verification_window(wait_seconds=1.5)
+                progress("请在浏览器中完成人工验证，完成后程序会自动重新检测。")
                 deadline = time.monotonic() + self.config.login_timeout_seconds
                 healthy_rounds = 0
                 while time.monotonic() < deadline:
                     if stop_event.is_set():
                         raise BrowserTaskCancelled("验证已取消")
                     if not browser.is_connected() or page.is_closed():
-                        raise BrowserTaskCancelled("Edge 窗口已关闭，验证未完成")
+                        raise BrowserTaskCancelled("浏览器窗口已关闭，验证未完成")
                     try:
                         body_text = page.locator("body").inner_text(timeout=1000).strip()
                     except (PlaywrightError, PlaywrightTimeoutError):
                         body_text = ""
+                    # 不要求「看到搜索接口响应」：接口被限流或关键词本来就 0 结果时，
+                    # 人已经过了验证却永远判不通过，白等到超时（那是误报）。
+                    # 判据改成「验证消失 + 正文有内容 + 不是登录框」。
                     healthy = (
-                        collector.search_response_seen
-                        and not collector.verification_confirmed
+                        not collector.verification_confirmed
                         and len(body_text) > 20
                         and not page_needs_human(page)
+                        and "verify" not in page.url.lower()
+                        and not page_shows_logged_out(page)
                     )
                     if healthy:
                         healthy_rounds += 1
@@ -2300,52 +2717,89 @@ class EdgeBrowserService:
                 if browser.is_connected():
                     browser.close()
 
-    @staticmethod
-    def headless_safe_user_agent(browser) -> str:
-        """用浏览器真实版本号拼 UA，去掉 Chromium 无头自带的 "Headless" 字样。
+    def headless_safe_user_agent(self, browser=None, executable=None) -> str:
+        """按真实内核版本派生 UA，去掉无头自带的 `HeadlessChrome` 字样。
 
-        实测：`headless=True` 时 navigator.userAgent 是
-        `...HeadlessChrome/156.0.0.0...`，这是被判自动化最直接的证据；
-        而写死一个版本号又会和 JS 里的浏览器版本自相矛盾。所以按真实版本派生。
+        实测（2026-10-29）：
+        - 新无头（完整 Chrome 143）的 navigator.userAgent 仍然是
+          `HeadlessChrome/143.0.0.0`，所以 UA 必须显式覆盖；
+        - 但真实 Chrome/Edge 的 UA 经过 UA Reduction，只有主版本
+          （`Chrome/143.0.0.0`），把 `143.0.7499.4` 整段写进去反而不像真浏览器。
+
+        因此版本号从 exe 的版本资源里读，再按 UA Reduction 规则截成 `主版本.0.0.0`。
         """
-        version = "130.0.0.0"
-        try:
-            version = str(getattr(browser, "version", "") or version)
-        except Exception:
-            pass
+        path = executable
+        if path is None:
+            config = getattr(self, "config", None)
+            path = config.resolved_browser_executable() if config is not None else None
+        if path is None:
+            path = getattr(browser, "_dyops_executable", None)
+        text = user_agent_for(path)
+        if text:
+            return text
+        # 兜底：拿不到 exe 版本时用浏览器自报版本，同样截成主版本
+        version = getattr(browser, "version", "") or "130.0.0.0"
+        major = str(version).split(".")[0]
         return (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/{v} Safari/537.36 Edg/{v}".format(v=version)
+            "(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36".format(major=major)
         )
 
-    @staticmethod
     def _new_context(
+        self,
         browser: Browser,
         storage_state: Optional[Dict[str, Any]],
         viewport: Optional[Dict[str, int]] = None,
+        account_id: Optional[str] = None,
     ) -> BrowserContext:
+        # 每账号一套完整设备档案（屏幕/DPR/CPU/内存/语言）+ UA-CH 品牌对齐。
+        # 只动环境元数据，不碰 canvas/WebGL/audio（原因见 fingerprint 模块说明）。
+        device = self.profile_manager.device(account_id or "default", self.browser_version())
         options: Dict[str, Any] = {
-            "viewport": viewport or {"width": 1440, "height": 900},
-            "screen": {"width": 1920, "height": 1080},
+            "viewport": viewport or {
+                "width": int(device["viewport"][0]),
+                "height": int(device["viewport"][1]),
+            },
+            "screen": {
+                "width": int(device["screen"][0]),
+                "height": int(device["screen"][1]),
+            },
+            "device_scale_factor": device.get("device_scale_factor", 1),
             "locale": "zh-CN",
-            "timezone_id": "Asia/Shanghai",
+            "timezone_id": str(device.get("timezone") or "Asia/Shanghai"),
             "color_scheme": "light",
-            "device_scale_factor": 1,
             "has_touch": False,
             "is_mobile": False,
-            # 关键：无头模式下 Chromium 的默认 UA 里带 "HeadlessChrome"，这是最致命的暴露点。
-            # 这里用「浏览器真实版本号」拼 UA（去掉 Headless 字样），既不自相矛盾也不暴露无头。
-            "user_agent": EdgeBrowserService.headless_safe_user_agent(browser),
-            "extra_http_headers": {"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+            # 关键：无头下 UA 里带 "HeadlessChrome"，这是最致命的暴露点。
+            # 用「真实内核版本 + UA Reduction」拼 UA，既不自相矛盾也不暴露无头。
+            "user_agent": self.headless_safe_user_agent(browser),
+            # Sec-CH-UA 必须与 UA / JS 三处同一个品牌版本，否则「UA 说 Chrome、
+            # 请求头说 Chromium」就是一眼假（本项目之前就是这个状态）。
+            "extra_http_headers": fingerprint.extra_headers(device),
         }
         if storage_state:
             options["storage_state"] = storage_state
         context = browser.new_context(**options)
-        try:
-            context.add_init_script(EdgeBrowserService.STEALTH_SCRIPT)
-        except Exception:
-            pass
+        self._apply_stealth(context, device)
         return context
+
+    @classmethod
+    def _apply_stealth(cls, context: BrowserContext, device: Optional[Dict[str, Any]] = None) -> None:
+        """注入反自动化脚本。
+
+        顺序很重要：先是项目原有的 webdriver 兜底，再按设备档案注入硬件/品牌
+        一致性脚本；后者整段 try/catch，任何一步失败都不影响页面。
+        """
+        scripts = [(cls.STEALTH_SCRIPT or "").strip()]
+        if device:
+            scripts.append(fingerprint.init_script(device))
+        for script in scripts:
+            if not script:
+                continue
+            try:
+                context.add_init_script(script)
+            except Exception:
+                pass
 
     def _wait_for_session(
         self,
@@ -2363,7 +2817,7 @@ class EdgeBrowserService:
             if stop_event.is_set():
                 raise BrowserTaskCancelled("登录已取消")
             if not browser.is_connected() or page.is_closed():
-                raise BrowserTaskCancelled("Edge 窗口已关闭，登录未完成")
+                raise BrowserTaskCancelled("浏览器窗口已关闭，登录未完成")
             needs_human = page_needs_human(page)
             if needs_human:
                 if not verification_reported:
@@ -2375,7 +2829,7 @@ class EdgeBrowserService:
                             progress("自动验证已通过，继续等待登录状态...")
                             stop_event.wait(self.config.cookie_poll_interval_seconds)
                             continue
-                    progress("检测到验证，请在当前 Edge 窗口中手动完成。")
+                    progress("检测到验证，请在当前浏览器窗口中手动完成。")
             else:
                 cookies = context.cookies()
                 if has_authenticated_session(cookies):
@@ -2423,6 +2877,7 @@ class EdgeBrowserService:
                 return collector.profile
 
         deadline = time.monotonic() + 10
+        rounds = 0
         while time.monotonic() < deadline and not stop_event.is_set():
             profile = collector.profile
             # A session check is a deliberate, user-initiated wait, so it is the
@@ -2436,6 +2891,12 @@ class EdgeBrowserService:
             ):
                 progress("账号信息读取完成。")
                 return profile
+            rounds += 1
+            # 页面已经挂着登录框、而且本次连一个自己的 uid 都没抓到：再等也不会等到。
+            # 提前收工（原来要白等 10 秒），由上层据此判「会话已失效」。
+            if rounds % 4 == 0 and not collector.observed.uid and page_shows_logged_out(page):
+                progress("页面仍是未登录状态，停止补全资料。")
+                break
             stop_event.wait(0.25)
         try:
             collector.merge(profile_from_storage_state(context.storage_state()))

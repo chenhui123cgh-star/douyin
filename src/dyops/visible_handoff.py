@@ -1,4 +1,4 @@
-"""验证码人工接管：弹出一个可见 Edge 让操作员过验证，再把新会话交回后台流程。
+"""验证码人工接管：弹出一个可见浏览器让操作员过验证，再把新会话交回后台流程。
 
 为什么需要：无头环境遇到「点选图」类验证时，本项目的本地滑块求解无能为力，
 后台只能一直等或静默失败。这里的做法是——检测到验证 → 开一个可见窗口 → 由人完成 →
@@ -19,6 +19,8 @@ from typing import Callable, Dict, Optional
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
+
+from . import window_layout
 
 
 STABLE_SECONDS = 2.0
@@ -65,8 +67,11 @@ def handoff_verification(
             page.goto(url, wait_until="commit", timeout=45000)
         except (PlaywrightError, PlaywrightTimeoutError):
             pass
+        # 窗口可能被 Chromium 记忆的旧坐标丢到屏幕外／被最小化：摆回主屏并置前，
+        # 否则用户看不到验证码，也就无从「人工验证」（表现为窗口搬不回来）。
+        window_layout.focus_verification_window(wait_seconds=1.5)
         progress(
-            "{}：已打开可见 Edge 窗口，请在窗口里完成验证（最多 {:.0f} 秒），"
+            "{}：已打开可见浏览器窗口，请在窗口里完成验证（最多 {:.0f} 秒），"
             "通过后会自动继续；关闭窗口或停止任务即可放弃。".format(label, timeout_seconds)
         )
         deadline = time.monotonic() + max(15.0, float(timeout_seconds))

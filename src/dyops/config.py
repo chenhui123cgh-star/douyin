@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import re
 import sys
 from typing import Iterable, Optional
 
@@ -25,12 +27,126 @@ EDGE_CANDIDATES = (
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
 )
 
+# 系统安装的 Chrome（用户自己装的）。作为内置 Chromium 不可用时的第二选择。
+CHROME_CANDIDATES = (
+    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+)
+
+PLAYWRIGHT_BROWSER_DIR_NAME = "ms-playwright"
+
+# 随包内核目录（相对程序目录）。打包后形如：
+#   dist/抖鲸私信助手/runtime/browser/chrome-win64/chrome.exe
+# 独立于 %LOCALAPPDATA%\ms-playwright，也独立于用户自己装的 Chrome/Edge，
+# 三条路径互不影响——这是「内置一份但不跟已有环境冲突」的实现方式。
+BUNDLED_BROWSER_DIR = "runtime/browser"
+
 
 def find_edge_executable(candidates: Iterable[Path] = EDGE_CANDIDATES) -> Optional[Path]:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
+
+
+def playwright_browser_root() -> Path:
+    """Playwright 下载浏览器的根目录（Windows 默认在 %LOCALAPPDATA%\\ms-playwright）。"""
+    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or ""
+    if base:
+        return Path(base)
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / PLAYWRIGHT_BROWSER_DIR_NAME
+
+
+def bundle_browser_root() -> Path:
+    """随包内核根目录：<程序目录>/runtime/browser。
+
+    源码运行时是项目根下的 `runtime/browser`（构建脚本会把内核拷进来），
+    打包后是 exe 旁边的 `runtime/browser`。
+    """
+    return PROJECT_ROOT / BUNDLED_BROWSER_DIR
+
+
+def find_packaged_chromium() -> Optional[Path]:
+    """找**随包**的完整 Chromium（优先于本机 ms-playwright 缓存）。
+
+    兼容两种布局，构建脚本按第一种放：
+    1. `runtime/browser/chrome-win64/chrome.exe`（直接拷 chrome-win64 目录）
+    2. `runtime/browser/chromium-<rev>/chrome-win64/chrome.exe`（整个 revision 目录）
+
+    注意排除 `chrome-headless-shell.exe` / `chromium_headless_shell-*`：
+    旧无头壳的 UA 天生带 Headless，且渲染路径与真实浏览器不同。
+    """
+    root = bundle_browser_root()
+    if not root.is_dir():
+        return None
+    # 布局 1
+    for subdir in ("chrome-win64", "chrome-win"):
+        executable = root / subdir / "chrome.exe"
+        if executable.is_file():
+            return executable
+    # 布局 2：挑 revision 最大的
+    best_revision = -1
+    best_path: Optional[Path] = None
+    for entry in root.iterdir():
+        if not entry.is_dir():
+            continue
+        match = re.fullmatch(r"chromium-(\d+)", entry.name)
+        if not match:
+            continue
+        revision = int(match.group(1))
+        for subdir in ("chrome-win64", "chrome-win"):
+            executable = entry / subdir / "chrome.exe"
+            if executable.is_file() and revision > best_revision:
+                best_revision = revision
+                best_path = executable
+    return best_path
+
+
+def find_bundled_chromium() -> Optional[Path]:
+    """取 Playwright 自带的**完整** Chromium（chrome.exe），不是 headless_shell。
+
+    目录形如 `chromium-<rev>\\chrome-win64\\chrome.exe`（新版）或
+    `chromium-<rev>\\chrome-win\\chrome.exe`（旧版）；`chromium_headless_shell-*`
+    是旧无头壳，UA 天生带 Headless，必须排除。
+    同一个机器上可能装着多个 revision（不同 Playwright 版本装的），取 revision 最大的。
+    """
+    root = playwright_browser_root()
+    if not root.is_dir():
+        return None
+    best_revision = -1
+    best_path: Optional[Path] = None
+    for entry in root.iterdir():
+        if not entry.is_dir():
+            continue
+        match = re.fullmatch(r"chromium-(\d+)", entry.name)
+        if not match:
+            continue
+        revision = int(match.group(1))
+        for subdir in ("chrome-win64", "chrome-win"):
+            executable = entry / subdir / "chrome.exe"
+            if executable.is_file() and revision > best_revision:
+                best_revision = revision
+                best_path = executable
+    return best_path
+
+
+def find_chrome_executable() -> Optional[Path]:
+    return find_packaged_chromium() or find_bundled_chromium() or _first_existing(CHROME_CANDIDATES)
+
+
+def _first_existing(candidates: Iterable[Path]) -> Optional[Path]:
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def browser_kind(executable: Optional[Path]) -> str:
+    """返回 `chrome` / `edge`，用于决定 UA 的品牌后缀与 UA-CH 期望值。"""
+    if not executable:
+        return "chrome"
+    return "edge" if executable.name.lower() == "msedge.exe" else "chrome"
 
 
 @dataclass(frozen=True)
@@ -41,6 +157,8 @@ class AppConfig:
     validation_timeout_seconds: int = 45
     cookie_poll_interval_seconds: float = 1.5
     edge_executable: Optional[Path] = None
+    # 显式指定浏览器内核（留空则按「内置 Chromium → 系统 Chrome → 系统 Edge」自动找）
+    browser_executable: Optional[Path] = None
 
     # Kauth 网络验证配置（从商户后台获取后填入）
     kauth_api_domain: str = "https://api.kauth.cn"
@@ -54,4 +172,32 @@ class AppConfig:
         if self.edge_executable and self.edge_executable.is_file():
             return self.edge_executable
         return find_edge_executable()
+
+    def resolved_browser_executable(self) -> Optional[Path]:
+        """当前实际使用的浏览器内核。
+
+        顺序：显式配置 → 随包内核 → 本机 Playwright 缓存 → 系统 Chrome → 系统 Edge。
+        用完整 Chromium 而不是 `channel="msedge"`：channel 走系统 Edge，版本随用户升级
+        而变且与 UA/UA-CH 品牌不一致；自带包的版本由依赖锁定，可控。
+        """
+        if self.browser_executable and self.browser_executable.is_file():
+            return self.browser_executable
+        return find_chrome_executable() or self.resolved_edge_executable()
+
+    def browser_source(self) -> str:
+        """内核来源，用于设置页展示与排障（不是硬编码猜测，逐个真实探测）。"""
+        if self.browser_executable and self.browser_executable.is_file():
+            return "配置指定"
+        if find_packaged_chromium():
+            return "随包内核"
+        if find_bundled_chromium():
+            return "本机 Playwright 缓存"
+        if _first_existing(CHROME_CANDIDATES):
+            return "系统 Chrome"
+        if self.resolved_edge_executable():
+            return "系统 Edge"
+        return "未找到"
+
+    def resolved_browser_kind(self) -> str:
+        return browser_kind(self.resolved_browser_executable() or self.resolved_edge_executable())
 

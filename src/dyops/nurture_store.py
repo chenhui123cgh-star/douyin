@@ -45,6 +45,10 @@ NURTURE_DEFAULTS: Dict[str, object] = {
     "profile_scroll_max": 4,
     "profile_stay_min": 2,       # 主页停留（秒）
     "profile_stay_max": 6,
+    # 账号级频率配额：每账号每窗口最多「启动一次养号」几次（0=不限）。
+    # 与参考实现「3 次 / 11 分钟、并发 1」同思路，只拦「反复重启打转」。
+    "account_window_max": 4,
+    "account_window_minutes": 60,
 }
 
 NURTURE_INT_RANGES: Dict[str, tuple] = {
@@ -65,6 +69,8 @@ NURTURE_INT_RANGES: Dict[str, tuple] = {
     "profile_scroll_max": (0, 20),
     "profile_stay_min": (1, 60),
     "profile_stay_max": (1, 120),
+    "account_window_max": (0, 99),
+    "account_window_minutes": (1, 1440),
 }
 
 NURTURE_EVENT_KINDS = {
@@ -162,6 +168,8 @@ class NurtureStoreMixin:
                 profile_scroll_max INTEGER NOT NULL DEFAULT 4,
                 profile_stay_min INTEGER NOT NULL DEFAULT 2,
                 profile_stay_max INTEGER NOT NULL DEFAULT 6,
+                account_window_max INTEGER NOT NULL DEFAULT 4,
+                account_window_minutes INTEGER NOT NULL DEFAULT 60,
                 updated_at TEXT NOT NULL
             );
 
@@ -210,6 +218,8 @@ class NurtureStoreMixin:
         }
         additions = {
             "checked": "ALTER TABLE nurture_configs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0",
+            "account_window_max": "ALTER TABLE nurture_configs ADD COLUMN account_window_max INTEGER NOT NULL DEFAULT 4",
+            "account_window_minutes": "ALTER TABLE nurture_configs ADD COLUMN account_window_minutes INTEGER NOT NULL DEFAULT 60",
         }
         for column, statement in additions.items():
             if column not in existing:

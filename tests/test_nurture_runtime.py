@@ -209,5 +209,67 @@ class NurtureRunnerTests(unittest.TestCase):
         self.assertTrue(any("按推荐页养号继续" in line for line in self.logs))
 
 
+class _FakeContext:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def storage_state(self):
+        return {"cookies": [], "origins": []}
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeBrowser:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class AdoptedSessionCleanupTests(unittest.TestCase):
+    """人工验证接管的可见浏览器必须能被 close_account 一起关掉。
+
+    实测踩坑：只关 context 会留下一个空白 Chromium 窗口挡在桌面上，
+    用户既不知道它是什么、也关不掉（现象就是「窗口搬不回来」）。
+    """
+
+    def test_close_account_closes_adopted_browser(self):
+        from dyops.nurture_browser import NurtureBrowserTransport
+
+        transport = NurtureBrowserTransport(browser_service=object())
+        context = _FakeContext()
+        browser = _FakeBrowser()
+        transport._contexts["acc-1"] = (context, object())
+        transport._adopted["acc-1"] = {"browser": browser, "context": context, "page": object()}
+
+        transport.close_account("acc-1")
+
+        self.assertTrue(context.closed)
+        self.assertTrue(browser.closed)
+        self.assertNotIn("acc-1", transport._adopted)
+        self.assertNotIn("acc-1", transport._contexts)
+
+    def test_close_account_without_adoption_does_not_crash(self):
+        from dyops.nurture_browser import NurtureBrowserTransport
+
+        transport = NurtureBrowserTransport(browser_service=object())
+        context = _FakeContext()
+        transport._contexts["acc-2"] = (context, object())
+
+        transport.close_account("acc-2")
+
+        self.assertTrue(context.closed)
+        self.assertNotIn("acc-2", transport._contexts)
+
+    def test_close_account_on_unknown_account_is_noop(self):
+        from dyops.nurture_browser import NurtureBrowserTransport
+
+        transport = NurtureBrowserTransport(browser_service=object())
+        transport.close_account("missing")
+        self.assertEqual(transport._adopted, {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError
 
 from .browser import (
     DOUYIN_ORIGIN, has_authenticated_session, profile_from_payload, profile_from_storage_state,
@@ -43,6 +44,18 @@ def identity_matches(payload, target):
 
 
 ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
+
+# 会话面板里「这条消息没发出去」的可见证据。
+# 抖音遇到拒收（对方关闭私信、内容被判违规、账号被限制）时，接口可能返回 200，
+# 但面板上会给这条消息挂一个可点的「重新发送 / 发送失败」。
+# 只认这几个整句，避免把普通聊天内容里的「重试」当证据。
+SEND_FAILURE_PANEL_MARKERS = (
+    "重新发送",
+    "发送失败",
+    "消息未发送",
+    "发送未成功",
+    "对方开启了朋友验证",
+)
 
 
 def normalize_message(text):
@@ -231,6 +244,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self.follow_cooldown_seconds = follow_cooldown_seconds or (45.0, 75.0)
         self._follow_cooldown_used = False
         self._manual_prompts = 0
+        # 回执为成功后再观察面板多久（平台挂「重新发送」比 HTTP 回执晚几百毫秒到 2 秒）。
+        # 0 表示不做二次确认（测试里用）。
+        self.panel_settle_seconds = 1.5
         self.manual_timeout_seconds = (
             self.service.config.login_timeout_seconds if manual_timeout_seconds is None else manual_timeout_seconds
         )
@@ -262,7 +278,41 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
     @staticmethod
     def _visible(locator):
-        return [locator.nth(i) for i in range(min(locator.count(), 100)) if locator.nth(i).is_visible()]
+        """可见元素列表；页面正在导航时返回空，而不是把异常抛上去。
+
+        实测（2026-10-30）真机发私信偶发失败在 `Locator.count: Execution context
+        was destroyed, most likely because of a navigation`：`goto(wait_until=
+        "commit")` 只保证「开始收到响应」，此时抖音还在做整页替换，任何定位器调用
+        都可能落在一个刚被销毁的 execution context 上。这类异常是瞬时的（下一次
+        轮询就好了），当成「暂时看不到」才对；当成失败会把一条本来能发出去的消息
+        判死。
+        """
+        try:
+            count = min(locator.count(), 100)
+        except PlaywrightError:
+            return []
+        visible = []
+        for index in range(count):
+            try:
+                node = locator.nth(index)
+                if node.is_visible():
+                    visible.append(node)
+            except PlaywrightError:
+                continue
+        return visible
+
+    def _wait_document_ready(self, page, stop, pause, timeout_ms=None):
+        """等文档真的可交互（readyState >= interactive），避免刚 commit 就操作 DOM。"""
+        window = self.timeout_ms if timeout_ms is None else min(self.timeout_ms, timeout_ms)
+        deadline = time.monotonic() + window / 1000
+
+        def ready():
+            try:
+                return page.evaluate("() => document.readyState") in ("interactive", "complete")
+            except PlaywrightError:
+                return False
+
+        return bool(self._poll(page, ready, stop, pause, timeout_ms=int(window)))
 
     def _one(self, locator, description):
         visible = self._visible(locator)
@@ -294,6 +344,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
     def _restricted(self, page):
         if self._has_challenge(page):
+            # 验证码是页面渲染出来的，可能在 gate 刚检查完的瞬间才变可见
+            # （换内核后页面渲染更快，实测踩到过这个窗口）。这里再走一次统一处置：
+            # 自动滑块 → 失败转人工接管；真正处理不了才判 needs_human。
+            self._check_gate(page)
+            if not self._has_challenge(page):
+                return None
             return SendOutcome("needs_human", "页面要求验证，请在账号管理中人工处理", halt=True, session_status="needs_human")
         if self._login_visible(page):
             return SendOutcome("needs_human", "登录已失效，请重新登录", halt=True, session_status="expired")
@@ -310,7 +366,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 # Target identity is still re-proved per target in _send_once.
                 return (context, page), None
         else:
-            context = self.service._new_context(self._browser, self.saved_states.get(account.id, storage))
+            context = self.service._new_context(
+                self._browser, self.saved_states.get(account.id, storage), account_id=account.id
+            )
             session_values = self._verified_session_storage.get(account.id)
             if session_values:
                 context.add_init_script(
@@ -385,6 +443,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     page.goto(self.origin + path, wait_until="commit", timeout=self.timeout_ms)
                 except Exception:
                     continue
+                self._wait_document_ready(page, stop, pause)
                 self._check_gate(page)
                 restriction = self._restricted(page)
                 if restriction:
@@ -581,6 +640,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             try:
                 path = "/user/" if target.get("sec_uid") else "/user/profile/"
                 page.goto(self.origin + path + quote(identifier, safe=""), wait_until="commit", timeout=self.timeout_ms)
+                # commit 只代表开始收到响应；抖音是 SPA，整页替换期间任何定位器调用
+                # 都可能撞上已销毁的 execution context。先等文档可交互再判断。
+                self._wait_document_ready(page, stop, pause)
                 self._check_gate(page)
                 restriction = self._restricted(page)
                 if restriction:
@@ -597,14 +659,29 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 return SendOutcome("failed", "目标未开放私信或未找到私信按钮")
             self._one(buttons, "私信按钮").click()
             dialogs = page.locator("[data-e2e='im-dialog']")
-            if not self._poll(page, lambda: self._visible(dialogs), stop, pause):
-                return SendOutcome("failed", "私信会话窗口未出现")
+            if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):
+                # 真机实测约 1/3 次「点了没反应」：点击被页面渲染或浮层吃掉。
+                # 只在面板**完全没出现**时才补点一次；面板已存在（只是不可见）
+                # 说明其实已经打开了，再点会把面板切关掉。
+                if dialogs.count() == 0:
+                    progress("私信入口第一次点击后没有出现会话窗口，补点一次；未输入或发送")
+                    self._check_gate(page)
+                    if self._poll(page, lambda: self._visible(buttons), stop, pause, timeout_ms=8000):
+                        try:
+                            self._one(buttons, "私信按钮").click()
+                        except PlaywrightError:
+                            pass
+                if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):
+                    return SendOutcome("failed", "私信会话窗口未出现（已补点一次，仍未打开）")
             dialog = self._prepare_dialog(page, stop, pause, progress)
             if not self._poll(page, lambda: self._verify_dialog(dialog, target, page), stop, pause):
                 return self._dialog_failure(dialog, target, progress)
             editor = self._one(dialog.locator("[data-e2e='msg-input'] [contenteditable='true']"), "消息输入框")
             self._check_gate(page)
             expected = normalize_message(snapshot["message"])
+            # 记下「发之前面板上本来就有几处失败标记」：历史消息里挂着的
+            # 「重新发送」不能算到这一条头上。正文本身也从标记统计里剔掉。
+            failure_baseline = self._panel_failure_state(dialog, expected)[2]
             editor.fill(snapshot["message"])
             if normalize_message(editor.inner_text()) != expected:
                 # Rich-text editors occasionally swallow fill(). Retype once through
@@ -700,10 +777,32 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             finally:
                 page.remove_listener("response", capture)
             if outcome.state == "sent":
-                # Close the conversation first, like the reference tool: the next
-                # target then starts from a clean panel instead of a stale chat.
-                self._close_chat_panel(page, dialog)
-                self._run_actions(page, target, snapshot.get("actions", {}), outcome, stop, pause, progress, account)
+                # 平台把「重新发送」挂到面板上比 HTTP 回执晚几百毫秒到 2 秒：
+                # 回执一到就读面板，等于在面板还没渲染完时下结论，会把「其实没送达」
+                # 判成 sent；而 sent 不再重发，客户就永远收不到。所以这里给一小段
+                # 观察窗口（有标记立刻返回，没标记才等满）。
+                failure_marker = self._wait_panel_failure(
+                    dialog, failure_baseline, expected, page, stop
+                )
+                if failure_marker:
+                    # 接口说成功、面板却挂了「重新发送」：以面板为准，这条没送达。
+                    # 不自动重发（容易连着发两条一样的），交给人工重置判断。
+                    progress(
+                        "发送回执为成功，但会话面板出现「{}」，判定为未送达。".format(
+                            failure_marker
+                        )
+                    )
+                    outcome = SendOutcome(
+                        "failed", "面板显示「{}」，消息未送达".format(failure_marker)
+                    )
+                else:
+                    # Close the conversation first, like the reference tool: the next
+                    # target then starts from a clean panel instead of a stale chat.
+                    self._close_chat_panel(page, dialog)
+                    self._run_actions(
+                        page, target, snapshot.get("actions", {}), outcome, stop, pause,
+                        progress, account,
+                    )
             return outcome
         except (MessageCancelled, VerificationRestart, VerificationRequired):
             raise
@@ -900,6 +999,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     page.reload(wait_until="commit", timeout=self.timeout_ms)
             except Exception:
                 return None, "", "用户主页打开失败"
+            self._wait_document_ready(page, stop, pause)
             self._check_gate(page)
             restriction = self._restricted(page)
             if restriction:
@@ -1057,6 +1157,93 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         page.wait_for_timeout(int(self.rng.uniform(*seconds) * 1000))
         pause.checkpoint(stop)
 
+    def _panel_failure_state(self, dialog, ignore_text=""):
+        """数一数面板上出现了几次失败标记，返回 (marker, 该标记次数, 所有标记总次数)。
+
+        必须**排除本次发送的正文**：运营完全可能发一句「刚才发送失败了吗？」，
+        那串字就躺在面板 DOM 里。而且它有两种位置——提交前在输入框里，提交后
+        变成气泡——只盯输入框是堵不住的（2026-10-30 真机：发送后编辑框已清空，
+        正文变成气泡，于是回执成功、消息真发出去了，却被自己的正文判成失败）。
+        所以按「我们要发的这段文字」**全部**剔除：同一个号给同一个目标发两次
+        相同正文时，面板里会有两份该文本，只剔一份还会剩一份误判成失败。
+
+        第三个返回值是「所有标记出现次数之和」。baseline 必须用总数比较：
+        只看单个标记的最大次数，会让「历史挂 1 个重新发送 + 本次新挂 1 个发送失败」
+        被算成没变化（两者各 1 次），真失败被判成功、永不重发。
+        """
+        try:
+            text = dialog.inner_text(timeout=1200)
+        except Exception:
+            return "", 0, 0
+        packed = "".join(str(text or "").split())
+        ignored = "".join(str(ignore_text or "").split())
+        if ignored:
+            packed = packed.replace(ignored, "")
+        try:
+            editor = dialog.locator("[data-e2e='msg-input']")
+            if editor.count():
+                editor_text = "".join(str(editor.first.inner_text(timeout=500) or "").split())
+                if editor_text:
+                    packed = packed.replace(editor_text, "")
+        except Exception:
+            pass
+        best, best_count, total = "", 0, 0
+        for marker in SEND_FAILURE_PANEL_MARKERS:
+            count = packed.count(marker)
+            total += count
+            if count > best_count:
+                best, best_count = marker, count
+        return best, best_count, total
+
+    def _wait_panel_failure(self, dialog, baseline=None, ignore_text="", page=None, stop=None):
+        """回执成功后，再给面板一点时间把「重新发送」挂出来。
+
+        为什么必须有这一步：平台把失败标记挂到气泡上是在 HTTP 回执之后（实测
+        几百毫秒到 2 秒）。回执一到就读面板，等于在面板没渲染完时下结论 ——
+        会把「接口 200、实际没送达」判成 sent，而 sent 不再重发，客户永远收不到。
+        有标记立刻返回（不白等）；没有才等满 `panel_settle_seconds`。
+        """
+        marker = self._panel_send_failed(dialog, baseline, ignore_text)
+        if marker:
+            return marker
+        settle = float(getattr(self, "panel_settle_seconds", 0) or 0)
+        if settle <= 0 or page is None:
+            return ""
+        deadline = time.monotonic() + settle
+        while time.monotonic() < deadline:
+            if stop is not None and stop.is_set():
+                break
+            try:
+                page.wait_for_timeout(300)
+            except Exception:
+                break
+            marker = self._panel_send_failed(dialog, baseline, ignore_text)
+            if marker:
+                return marker
+        return ""
+
+    def _panel_send_failed(self, dialog, baseline=None, ignore_text=""):
+        """发送后回读会话面板，返回**新增的**失败标记（空串表示没有）。
+
+        抖音遇到「对方关闭私信 / 内容被判违规 / 该号被限制私信」时，接口有时照样
+        返回 200，但会在面板上给这条消息挂一个可点的「重新发送」。
+        这里只认整句标记，不猜；没读到就返回空串，不改原有结论
+        （面板没渲染完就回读，误判成品会比漏判更糟）。
+
+        `baseline` 是发送前同一个面板上的失败标记数量：只有数量**变多**才算这次
+        发送失败。否则同一会话里历史消息挂着的一枚「重新发送」，会让后面每次发送
+        都被判失败（那些消息其实都送达了）。
+
+        边界：真·静默丢弃（接口 200、面板也显示正常、只有对方收不到）在客户端侧
+        无法可靠检测，这一层抓不到 —— 那种情况只能靠控频和内容治理去避免。
+        """
+        marker, _count, total = self._panel_failure_state(dialog, ignore_text)
+        if not marker:
+            return ""
+        if baseline is not None and total <= int(baseline):
+            return ""
+        return marker
+
     @staticmethod
     def _page_notice(page):
         """Douyin often explains a refused follow only through a toast.
@@ -1105,6 +1292,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                       wait_until="commit", timeout=self.timeout_ms)
         except Exception:
             return "missing", "用户主页打开失败"
+        self._wait_document_ready(page, stop, pause)
         self._check_gate(page)
         restriction = self._restricted(page)
         if restriction:

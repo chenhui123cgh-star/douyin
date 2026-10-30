@@ -153,10 +153,10 @@ class MessageVerificationMixin:
                 progress("自动验证已通过，继续无头私信；未打开可见浏览器")
                 return None
             progress("自动验证未通过，正在显示原会话的验证码画面..." if getattr(self, "manual_view_factory", None)
-                     else "自动验证未通过，正在打开可见 Edge 供人工处理...")
+                     else "自动验证未通过，正在打开可见浏览器供人工处理...")
         else:
             progress("验证码自动处理未开启，正在显示原会话的验证码画面..." if getattr(self, "manual_view_factory", None)
-                     else "验证码自动处理未开启，正在打开可见 Edge 供人工处理...")
+                     else "验证码自动处理未开启，正在打开可见浏览器供人工处理...")
         if getattr(self, "manual_view_factory", None):
             self._manual_same_page(account, page, stop, pause, progress)
             return None
@@ -296,8 +296,10 @@ class MessageVerificationMixin:
         }""", clip)
 
     def _launch_manual_browser(self):
+        # 人工验证必须可见：走统一 launch_options 的 headless=False 分支，
+        # 这样反自动化参数与 UA 派生和其它启动点保持一致。
         return self._playwright.chromium.launch(
-            executable_path=str(self.service.require_edge()), headless=False,
+            **self.service.launch_options(self.service.require_edge(), False)
         )
 
     def _manual_verification(self, account, original_page, stop, pause, progress):
@@ -337,7 +339,7 @@ class MessageVerificationMixin:
                     buttons[0].click()
             page.bring_to_front()
             saw_challenge = self._has_challenge(page)
-            progress("请在弹出的 Edge 中完成验证码；验证通过后会关闭此窗口并恢复无头运行，可随时点停止")
+            progress("请在弹出的浏览器窗口中完成验证码；验证通过后会关闭此窗口并恢复无头运行，可随时点停止")
             if not saw_challenge:
                 progress("当前人工窗口未显示验证码，尚未确认验证成功；窗口保持打开，不会自动报告通过，请检查页面或点停止")
             timeout = self.manual_timeout_seconds

@@ -13,7 +13,7 @@ data/*.png
 screenshots/
 
 
-# ����ʱ���ɵļ���ƾ�ݣ������ύ
+# ����ʱ���ɵļ���ƾ�ݣ������ύ
 .kauth_cred
 */.kauth_cred
 
@@ -23,6 +23,9 @@ data/diagnostics/
 data/
 .workbuddy/
 .tmp_*
+
+# 随包浏览器内核（约 340 MB，由 tools/bundle_browser.py 生成，不入库）
+runtime/
 
 # 设计/命名产物（本地保留，不入库）
 .creative-design/

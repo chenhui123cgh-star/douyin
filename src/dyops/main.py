@@ -30,12 +30,14 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_path)))
 
     config = AppConfig()
-    edge_path = config.resolved_edge_executable()
-    if not edge_path:
+    browser_path = config.resolved_browser_executable()
+    if not browser_path:
         QMessageBox.critical(
             None,
-            "未找到 Microsoft Edge",
-            "请安装 Microsoft Edge 后重新启动程序。",
+            "未找到可用的浏览器内核",
+            "请安装 Chrome，或在项目环境里执行\n"
+            "python -m playwright install chromium\n"
+            "下载随程序使用的 Chromium 后重新启动。",
         )
         return 2
 
@@ -101,7 +103,7 @@ def main() -> int:
         database=database,
         credentials=credentials,
         browser_service=browser_service,
-        edge_path=str(edge_path),
+        edge_path=str(browser_path),
     )
     _style_all_comboboxes(window)
     window.show()

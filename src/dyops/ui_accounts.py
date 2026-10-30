@@ -7,11 +7,12 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
     AccountRecord,
 )
+from . import window_layout
 from .ui_common import (
     STATUS_COLORS,
     STATUS_LABELS,
@@ -22,6 +23,9 @@ from .ui_common import (
 
 class AccountsPage(QWidget):
     login_requested = Signal()
+    cookie_import_requested = Signal(str)
+    cookie_copy_requested = Signal(str, str)  # (账号ID, essential|all)
+    cookie_relogin_requested = Signal(str, str)  # (账号ID, Cookie 文本)
     validate_requested = Signal(str)
     validate_all_requested = Signal()
     verification_requested = Signal(str)
@@ -46,7 +50,7 @@ class AccountsPage(QWidget):
 
         heading = QLabel("账号管理")
         heading.setObjectName("pageTitle")
-        subtitle = QLabel("使用 Microsoft Edge 登录、校验会话并处理人工验证。")
+        subtitle = QLabel("使用内置 Chrome 内核登录、校验会话并处理人工验证。")
         subtitle.setObjectName("pageSubtitle")
         root.addWidget(heading)
         root.addWidget(subtitle)
@@ -62,11 +66,15 @@ class AccountsPage(QWidget):
         self.login_button = QPushButton("登录账号")
         self.login_button.setObjectName("primaryButton")
         self.login_button.clicked.connect(self._request_login)
+        self.cookie_button = QPushButton("导入 Cookie")
+        self.cookie_button.setToolTip("粘贴浏览器里复制出来的 Cookie，免扫码登录")
+        self.cookie_button.clicked.connect(self._request_cookie_import)
         self.validate_button = QPushButton("校验选中")
         self.validate_button.clicked.connect(self._request_validation)
         self.validate_all_button = QPushButton("校验全部")
         self.validate_all_button.clicked.connect(self.validate_all_requested)
-        self.verify_button = QPushButton("打开验证窗口")
+        self.verify_button = QPushButton("验证窗口")
+        self.verify_button.setToolTip("用可见浏览器窗口处理验证码")
         self.verify_button.clicked.connect(self._request_verification)
         self.delete_button = QPushButton("删除账号")
         self.delete_button.clicked.connect(self._request_delete)
@@ -87,24 +95,19 @@ class AccountsPage(QWidget):
         self.check_ip_button.setObjectName("secondaryButton")
         self.check_ip_button.setToolTip("查询当前网络出口 IP 及归属地")
         self.check_ip_button.clicked.connect(self._check_exit_ip)
-
-        button_widths = (
-            (self.login_button, 96),
-            (self.validate_button, 92),
-            (self.validate_all_button, 92),
-            (self.verify_button, 116),
-            (self.delete_button, 92),
-            (self.enable_all_button, 84),
-            (self.disable_all_button, 84),
-            (self.stop_button, 116),
-            (self.refresh_button, 68),
-            (self.check_ip_button, 100),
+        self.find_window_button = QPushButton("找回窗口")
+        self.find_window_button.setObjectName("secondaryButton")
+        self.find_window_button.setToolTip(
+            "登录/验证窗口跑到屏幕外或被最小化时，把它搬回屏幕并置前"
         )
-        for button, width in button_widths:
-            button.setFixedSize(width, 34)
+        self.find_window_button.setAccessibleName("找回验证窗口")
+        self.find_window_button.clicked.connect(self._bring_windows_back)
 
+        # 宽度按文字实际需要来，不再手写死数字：固定宽度一旦小于文字宽度，
+        # 布局又放不下时 Qt 会让按钮互相压盖，表现为「导入 Cook」「打开验证窗」这种截断。
         for button in (
             self.login_button,
+            self.cookie_button,
             self.validate_button,
             self.validate_all_button,
             self.verify_button,
@@ -112,19 +115,45 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
+            self.check_ip_button,
+            self.find_window_button,
+            self.refresh_button,
+        ):
+            button.setFixedSize(button.sizeHint().width() + 12, 34)
+
+        # 分两行：一行放不下时按钮会重叠，宁可占一行高度也不能压盖。
+        for button in (
+            self.login_button,
+            self.cookie_button,
+            self.validate_button,
+            self.validate_all_button,
+            self.verify_button,
+            self.delete_button,
         ):
             action_row.addWidget(button)
         action_row.addStretch(1)
-        action_row.addWidget(self.check_ip_button)
-        action_row.addWidget(self.refresh_button)
+
+        action_row2 = QHBoxLayout()
+        action_row2.setSpacing(8)
+        for button in (
+            self.enable_all_button,
+            self.disable_all_button,
+            self.stop_button,
+        ):
+            action_row2.addWidget(button)
+        action_row2.addStretch(1)
+        action_row2.addWidget(self.check_ip_button)
+        action_row2.addWidget(self.find_window_button)
+        action_row2.addWidget(self.refresh_button)
         toolbar_layout.addLayout(action_row)
+        toolbar_layout.addLayout(action_row2)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(10)
         self.operation_status = QLabel("空闲")
         self.operation_status.setObjectName("mutedLabel")
         self.operation_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        edge_label = QLabel("Edge：{}".format(edge_path))
+        edge_label = QLabel("浏览器内核：{}".format(edge_path))
         edge_label.setObjectName("mutedLabel")
         edge_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         status_row.addWidget(self.operation_status)
@@ -284,6 +313,26 @@ class AccountsPage(QWidget):
             return
         self.enabled_changed.emit(str(account_id), item.checkState() == Qt.CheckState.Checked)
 
+    def _bring_windows_back(self) -> None:
+        """把跑出屏幕/被最小化的登录、验证窗口搬回主屏并置前。
+
+        为什么手动：登录窗口是独立进程，Playwright 对象绑定在工作线程，GUI 线程
+        碰不了；这里直接走系统窗口接口，任何时刻都能救回来。
+        """
+        try:
+            handled = window_layout.bring_windows_back()
+        except Exception as error:  # noqa: BLE001 - 窗口 API 失败不该崩界面
+            show_floating_toast(self, "找回窗口失败：{}".format(error), "error")
+            return
+        if handled:
+            message = "已把 {} 个浏览器窗口搬回屏幕并置前".format(handled)
+            show_floating_toast(self, message, "success")
+            self.operation_status.setText(message)
+        else:
+            message = "没有找到抖音浏览器窗口；如果窗口已被关闭，请重新点「登录账号」或「验证窗口」"
+            show_floating_toast(self, message, "warning")
+            self.operation_status.setText(message)
+
     def _check_exit_ip(self) -> None:
         self.check_ip_button.setEnabled(False)
         self.check_ip_button.setText("查询中…")
@@ -319,6 +368,36 @@ class AccountsPage(QWidget):
 
     def _request_login(self) -> None:
         self.login_requested.emit()
+
+    def _prompt_cookie_text(self, title: str, hint: str) -> str:
+        """弹出多行粘贴框，返回去空白后的文本；取消或空内容返回空串。"""
+        text, accepted = QInputDialog.getMultiLineText(self, title, hint, "")
+        if not accepted:
+            return ""
+        text = (text or "").strip()
+        if not text:
+            show_floating_toast(self, "没有粘贴任何内容", toast_type="warning")
+            return ""
+        return text
+
+    def _request_cookie_import(self) -> None:
+        """导入 Cookie：弹一个多行输入框，拿到文本后交给主窗口校验并保存。"""
+        text = self._prompt_cookie_text(
+            "导入 Cookie",
+            "把浏览器里复制的 Cookie 粘到这里（支持 name=value; name2=value2，"
+            "也支持每行一条）：",
+        )
+        if text:
+            self.cookie_import_requested.emit(text)
+
+    def _request_cookie_relogin(self, account_id: str) -> None:
+        text = self._prompt_cookie_text(
+            "用 Cookie 重登",
+            "粘贴这个账号之前导出的 Cookie。程序会先确认它属于同一个账号，"
+            "再替换登录态，不会动到别的账号：",
+        )
+        if text:
+            self.cookie_relogin_requested.emit(account_id, text)
 
     def _request_validation(self) -> None:
         account_id = self.selected_account_id()
@@ -363,9 +442,29 @@ class AccountsPage(QWidget):
         act_delete_all = menu.addAction("删除全部账号")
         act_delete_all.setEnabled(bool(self._accounts))
         menu.addSeparator()
+        act_relogin = menu.addAction("用 Cookie 重登该账号")
+        act_relogin.setToolTip("掉登录了不用扫码：粘贴之前导出的 Cookie 即可找回")
+        act_relogin.setEnabled(len(rows) == 1)
+        act_copy_essential = menu.addAction("复制关键 Cookie（推荐）")
+        act_copy_essential.setToolTip("只复制 sessionid / sid_guard 等 6 项，够用且不易被截断")
+        act_copy_essential.setEnabled(len(rows) == 1)
+        act_copy_cookie = menu.addAction("复制全部 Cookie")
+        act_copy_cookie.setEnabled(len(rows) == 1)
+        menu.addSeparator()
         act_refresh = menu.addAction("刷新列表")
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
-        if chosen == act_delete and rows:
+        if chosen == act_relogin and len(rows) == 1:
+            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            if account_id:
+                self._request_cookie_relogin(str(account_id))
+        elif chosen in (act_copy_essential, act_copy_cookie) and len(rows) == 1:
+            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            if account_id:
+                self.cookie_copy_requested.emit(
+                    str(account_id),
+                    "essential" if chosen == act_copy_essential else "all",
+                )
+        elif chosen == act_delete and rows:
             names = [self.table.item(r, 0).text() for r in rows]
             confirm = ConfirmDialog(
                 self, title="删除所选账号",

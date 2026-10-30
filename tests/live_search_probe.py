@@ -13,7 +13,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from playwright.sync_api import sync_playwright
 
-from dyops.browser import response_json_payload, video_records_from_payload
+from dyops.browser import EdgeBrowserService, response_json_payload, video_records_from_payload
 from dyops.config import AppConfig
 from dyops.database import Database
 from dyops.models import SessionStatus
@@ -48,10 +48,10 @@ def main() -> int:
         else:
             print("{}={}".format(path, type(value).__name__))
 
+    service = EdgeBrowserService(config)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=str(config.resolved_edge_executable()),
-            headless=True,
+            **service.launch_options(service.browser_executable(), True)
         )
         context = browser.new_context(
             storage_state=state,
