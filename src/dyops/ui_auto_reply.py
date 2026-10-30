@@ -35,7 +35,6 @@ from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show
 
 
 RECORD_COLUMNS = ("序号", "时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
-CONVERSATION_COLUMNS = ("序号", "勾选", "账号", "会话用户", "最后摘要", "未读", "本轮已回", "最后回复")
 
 
 
@@ -124,9 +123,6 @@ class AutoReplyConfigDialog(QDialog):
         self.keywords_input.setPlainText(str(config["keywords"] or ""))
         conditions_layout.addWidget(self.keywords_input)
 
-        self.only_checked_box = QCheckBox("仅回复已勾选（关闭后新扫到的会话也纳入自动回复）")
-        self.only_checked_box.setChecked(bool(int(config["only_checked"] or 0)))
-        conditions_layout.addWidget(self.only_checked_box)
         self.skip_self_box = QCheckBox("跳过自己话术（摘要与自己发过的话术相同则不再回复，防循环）")
         self.skip_self_box.setChecked(bool(int(config["skip_self_snippet"] or 0)))
         conditions_layout.addWidget(self.skip_self_box)
@@ -187,7 +183,8 @@ class AutoReplyConfigDialog(QDialog):
                 "scan_limit": self.scan_spin.value(),
                 "max_replies_per_conversation": self.max_replies_spin.value(),
                 "keywords": self.keywords_input.toPlainText(),
-                "only_checked": 1 if self.only_checked_box.isChecked() else 0,
+                # 「回复对象」页签已移除，没有勾选入口，固定 0 = 所有会话都回复
+                "only_checked": 0,
                 "skip_self_snippet": 1 if self.skip_self_box.isChecked() else 0,
                 "skip_first_scan": 1 if self.skip_first_box.isChecked() else 0,
                 "send_card": 1 if self.send_card_box.isChecked() else 0,
@@ -315,66 +312,32 @@ class AutoReplyPage(QWidget):
         form.addLayout(action_row)
         root.addWidget(controls)
 
-        self.tabs = QTabWidget()
-        records_tab = QWidget()
-        records_layout = QVBoxLayout(records_tab)
-        records_layout.setContentsMargins(0, 6, 0, 0)
-        # 「共 N 条 / 清空记录」放在页签栏同一行右侧（右上角），不再挤在表格上方
-        corner = QWidget()
-        corner_row = QHBoxLayout(corner)
-        corner_row.setContentsMargins(0, 0, 6, 0)
-        corner_row.setSpacing(8)
+        # 「回复记录」直接铺满。
+        # 原「回复对象」页签已按需求移除：勾选控制回复范围的入口去掉后，
+        # 配置里的 only_checked 一律按 0 保存——扫到的会话全部纳入自动回复，
+        # 不再需要人工勾人（否则勾选框没了、库里还留着 1，会导致一个人都不回）。
+        records_head = QHBoxLayout()
+        records_head.setContentsMargins(0, 6, 0, 0)
+        records_hint = QLabel("每次回复的结果：对方说了什么、回了什么、成功还是失败。")
+        records_hint.setObjectName("mutedLabel")
+        records_head.addWidget(records_hint)
+        records_head.addStretch(1)
         self.record_count_label = QLabel("共 0 条")
         self.record_count_label.setObjectName("resultCountLabel")
-        corner_row.addWidget(self.record_count_label)
+        records_head.addWidget(self.record_count_label)
         self.clear_records_button = QPushButton("清空记录")
         self.clear_records_button.setObjectName("secondaryButton")
         self.clear_records_button.setFixedHeight(26)
         self.clear_records_button.clicked.connect(self._clear_records)
-        corner_row.addWidget(self.clear_records_button)
-        self._records_corner = corner
+        records_head.addWidget(self.clear_records_button)
+        root.addLayout(records_head)
+
         self.record_table = QTableWidget(0, len(RECORD_COLUMNS))
         self.record_table.setObjectName("denseResultTable")
         self.record_table.setHorizontalHeaderLabels(list(RECORD_COLUMNS))
         _configure_table(self.record_table, (56, 140, 130, 150, 260, 260, 80, 160))
-        records_layout.addWidget(self.record_table)
-        self.tabs.addTab(records_tab, "回复记录")
-
-        conversations_tab = QWidget()
-        conversations_layout = QVBoxLayout(conversations_tab)
-        conversations_layout.setContentsMargins(0, 6, 0, 0)
-        conv_head = QHBoxLayout()
-        conv_hint = QLabel("「仅回复已勾选」开启时，只回复这里勾上的会话；新会话默认不勾。")
-        conv_hint.setObjectName("mutedLabel")
-        conv_head.addWidget(conv_hint)
-        conv_head.addStretch(1)
-        self.refresh_conversations_button = QPushButton("刷新")
-        self.refresh_conversations_button.setObjectName("secondaryButton")
-        self.refresh_conversations_button.clicked.connect(self.refresh_conversations)
-        conv_head.addWidget(self.refresh_conversations_button)
-        conversations_layout.addLayout(conv_head)
-        self.conversation_table = QTableWidget(0, len(CONVERSATION_COLUMNS))
-        self.conversation_table.setObjectName("denseResultTable")
-        self.conversation_table.setHorizontalHeaderLabels(list(CONVERSATION_COLUMNS))
-        _configure_table(self.conversation_table, (56, 56, 130, 160, 320, 60, 80, 180))
         _install_context_menu(self.record_table, self._record_table_menu)
-        _install_context_menu(self.conversation_table, self._conversation_table_menu)
-        self.conversation_table.itemChanged.connect(self._conversation_item_changed)
-        conversations_layout.addWidget(self.conversation_table)
-        self.tabs.addTab(conversations_tab, "回复对象")
-        self.tabs.setTabToolTip(
-            0, "每次回复的结果：对方说了什么、回了什么、成功还是失败。"
-        )
-        self.tabs.setTabToolTip(
-            1, "控制要回复哪些人：勾上才会自动回复（配合配置里的「仅回复已勾选」）。"
-        )
-        # 右上角控件只属于「回复记录」页签，切到「会话用户」时隐藏
-        self.tabs.setCornerWidget(self._records_corner, Qt.Corner.TopRightCorner)
-        self.tabs.currentChanged.connect(
-            lambda index: self._records_corner.setVisible(index == 0)
-        )
-        self._records_corner.setVisible(True)
-        root.addWidget(self.tabs, 1)
+        root.addWidget(self.record_table, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致），
         # 不浮动、不遮挡表格，也不会因为切页丢失上下文。
@@ -390,7 +353,6 @@ class AutoReplyPage(QWidget):
     def set_database(self, database) -> None:
         self.database = database
         self.refresh_records()
-        self.refresh_conversations()
 
     def set_content_page(self, _page) -> None:
         """保持与其他页面一致：模板来源在「私信内容」，这里只读。"""
@@ -517,7 +479,6 @@ class AutoReplyPage(QWidget):
         self.set_busy(False)
         self.status_label.setText("已停止")
         self.refresh_records()
-        self.refresh_conversations()
 
     def pause_toggle_label(self, paused: bool) -> None:
         self.pause_button.setText("继续" if paused else "暂停")
@@ -551,72 +512,11 @@ class AutoReplyPage(QWidget):
         except Exception:
             pass
 
-    def refresh_conversations(self) -> None:
-        if self.database is None:
-            return
-        rows: List[Dict[str, object]] = []
-        for account in self._accounts:
-            states = self.database.list_auto_reply_conversations(account.id)
-            for key, state in states.items():
-                rows.append(
-                    {
-                        "account_id": account.id,
-                        "account_name": account.nickname or account.display_name or account.id,
-                        "key": key,
-                        "peer": state.get("peer_name") or key,
-                        "snippet": state.get("last_fingerprint") or "",
-                        "checked": int(state.get("checked", 1) or 0),
-                        "reply_count": int(state.get("reply_count") or 0),
-                        "unread": int(state.get("last_unread") or 0),
-                        "last_reply_at": state.get("last_reply_at") or "",
-                        "conversation_id": state.get("conversation_id") or "",
-                    }
-                )
-        rows.sort(key=lambda item: (item["account_name"], item["peer"]))
-        self.conversation_table.blockSignals(True)
-        self.conversation_table.setRowCount(len(rows))
-        for index, row in enumerate(rows):
-            # 第 0 列：序号
-            self.conversation_table.setItem(index, 0, QTableWidgetItem(str(index + 1)))
-            # 第 1 列：勾选
-            check_item = QTableWidgetItem()
-            check_item.setFlags(
-                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
-            )
-            check_item.setCheckState(
-                Qt.CheckState.Checked if row["checked"] else Qt.CheckState.Unchecked
-            )
-            check_item.setData(Qt.ItemDataRole.UserRole, (row["account_id"], row["key"]))
-            self.conversation_table.setItem(index, 1, check_item)
-            snippet = str(row["snippet"])
-            if "::" in snippet:
-                snippet = snippet.split("::", 1)[-1]
-            values = (
-                str(row["account_name"]),
-                str(row["peer"]),
-                snippet,
-                str(row["unread"] or "—"),
-                str(row["reply_count"]),
-                _format_time(row["last_reply_at"]) if row["last_reply_at"] else "—",
-            )
-            name_item = QTableWidgetItem(values[0])
-            name_item.setData(Qt.ItemDataRole.UserRole, values[0])
-            self.conversation_table.setItem(index, 2, name_item)
-            self.conversation_table.setItem(index, 3, QTableWidgetItem(values[1]))
-            snippet_item = QTableWidgetItem(values[2])
-            snippet_item.setToolTip(values[2])
-            self.conversation_table.setItem(index, 4, snippet_item)
-            self.conversation_table.setItem(index, 5, QTableWidgetItem(values[3]))
-            self.conversation_table.setItem(index, 6, QTableWidgetItem(values[4]))
-            self.conversation_table.setItem(index, 7, QTableWidgetItem(values[5]))
-        self.conversation_table.blockSignals(False)
-
     def _auto_refresh(self) -> None:
         """定时回调：只在运行中重读数据，避免空转刷库。"""
         if not self._running or self.database is None:
             return
         self.refresh_records()
-        self.refresh_conversations()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -793,45 +693,11 @@ class AutoReplyPage(QWidget):
             self.append_collection_log("已清空回复记录（{} 条）".format(removed))
             self.refresh_records()
 
-    def _conversation_table_menu(self, position) -> None:
-        if self.database is None:
-            return
-        menu = QMenu(self)
-        delete_action = menu.addAction("删除选中会话")
-        menu.addSeparator()
-        clear_action = menu.addAction("清空全部会话用户")
-        delete_action.setEnabled(bool(self.conversation_table.selectionModel().selectedRows()))
-        chosen = menu.exec(self.conversation_table.viewport().mapToGlobal(position))
-        if chosen is delete_action:
-            # 第 1 列（勾选列）UserRole 存的是 (account_id, conversation_key)，避免同名会话误删
-            keys = [value for value in _selected_keys(self.conversation_table, 1)
-                    if isinstance(value, (tuple, list))]
-            removed = self.database.delete_auto_reply_conversations_for(keys)
-            self.append_collection_log("已删除 {} 个会话".format(removed))
-            self.refresh_records()
-        elif chosen is clear_action:
-            removed = self.database.clear_auto_reply_conversations()
-            self.append_collection_log("已清空会话用户（{} 个）".format(removed))
-            self.refresh_records()
-
     def _clear_records(self) -> None:
         if self.database is None:
             return
         self.database.clear_auto_reply_records()
         self.refresh_records()
-
-    def _conversation_item_changed(self, item: QTableWidgetItem) -> None:
-        if item.column() != 1 or self.database is None:
-            return
-        data = item.data(Qt.ItemDataRole.UserRole)
-        if not data:
-            return
-        account_id, key = data
-        checked = item.checkState() == Qt.CheckState.Checked
-        try:
-            self.database.set_auto_reply_conversation_checked(account_id, key, checked)
-        except Exception:
-            pass
 
 
 def _configure_table(table: QTableWidget, widths) -> None:

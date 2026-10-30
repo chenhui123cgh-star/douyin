@@ -394,11 +394,60 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.refresh_video_page()
         self.refresh_comment_page()
-        # 只同步主题按钮状态，不在这里 setStyleSheet——样式表由 main.py 启动时
-        # 统一应用。若在 __init__ 里 setStyleSheet 会覆盖测试环境/其它入口的样式，
-        # 破坏依赖默认布局的几何断言。
+        # 启动时也要把「组件级」颜色刷一遍（侧边栏用户卡、概览页卡片、下拉弹窗）。
+        # 之前启动只刷了侧边栏，概览页保留构造时的颜色，于是夜间模式下会出现
+        # 「概览页/侧边栏底部发白，手动切一次主题才正常」。
+        # 这里不动全局 QSS（全局样式由 main.py 启动时统一应用，避免覆盖测试环境样式）。
+        self._apply_component_theme()
+        self._theme_bootstrapped = False
+
+    def showEvent(self, event) -> None:
+        """首次显示后再刷一次组件级配色。
+
+        QSS 是在窗口 show 之前设置的，个别子控件要等真正上屏后才会重新计算样式，
+        启动瞬间可能残留旧主题的颜色。这里补一次，保证第一次看到的就是对的。
+        """
+        super().showEvent(event)
+        if not getattr(self, "_theme_bootstrapped", False):
+            self._theme_bootstrapped = True
+            self._apply_component_theme()
+
+    def _apply_component_theme(self) -> None:
+        """刷新所有「组件级」颜色（内联 stylesheet 的那部分，全局 QSS 管不到）。
+
+        启动与切换主题必须走同一个入口，否则两条路径刷新范围不一致，
+        就会出现「切一下才正常」的观感问题。
+        """
         self._sync_theme_button()
         self._apply_sidebar_styles()
+        self.overview_page.refresh_theme()
+        # 下拉列表是独立弹窗，全局 QSS 覆盖不到，要单独按主题上色
+        theme.style_comboboxes(self)
+        self._repolish_all()
+
+    def _repolish_all(self) -> None:
+        """强制所有控件按新样式重新计算并重绘。
+
+        setStyleSheet 之后，部分子控件不会立刻重绘（尤其带 palette 依赖的），
+        表现为「切换了主题但某些区域还是旧颜色，再切一次才对」。
+        unpolish/polish 是 Qt 里让样式重新生效的标准做法。
+        """
+        app = QApplication.instance()
+        if app is None:
+            return
+        for widget in app.allWidgets():
+            try:
+                style = widget.style()
+                style.unpolish(widget)
+                style.polish(widget)
+                # QHeaderView 之类重写了 update() 且要求参数，这里兜住
+                try:
+                    widget.update()
+                except TypeError:
+                    pass
+            except RuntimeError:
+                # 控件可能在遍历过程中被销毁，跳过即可
+                continue
 
     def _sync_theme_button(self) -> None:
         """按当前主题更新切换按钮的图标与提示（仅图标，不带文字）。"""
@@ -499,12 +548,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(build_stylesheet(mode))
-        self._sync_theme_button()
-        self._apply_sidebar_styles()
-        # 刷新概览页组件级颜色（其它页面主要靠全局 QSS）
-        self.overview_page.refresh_theme()
-        # 下拉列表是独立弹窗，全局 QSS 覆盖不到，切换主题后要重新上色
-        theme.style_comboboxes(self)
+        # 组件级颜色统一入口（侧边栏/概览页/下拉弹窗），与启动路径共用
+        self._apply_component_theme()
 
     def _toggle_theme(self, _checked: bool = False) -> None:
         mode = theme.LIGHT if theme.is_dark() else theme.DARK
@@ -525,7 +570,6 @@ class MainWindow(QMainWindow):
             self.private_message_page.load_targets()
         elif self.stack.widget(index) is self.auto_reply_page:
             self.auto_reply_page.refresh_records()
-            self.auto_reply_page.refresh_conversations()
             self.auto_reply_page.refresh_template_choices()
         elif self.stack.widget(index) is self.nurture_page:
             self.nurture_page.refresh_records()
@@ -689,7 +733,6 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.auto_reply_page.refresh_template_choices()
         self.auto_reply_page.refresh_records()
-        self.auto_reply_page.refresh_conversations()
 
     def _reject_busy(self, page, label: str) -> None:
         """浏览器任务同一时间只能跑一个：拦下来并把原因说清楚。"""
