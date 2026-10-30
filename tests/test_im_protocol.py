@@ -120,6 +120,19 @@ class ResponseParseTests(unittest.TestCase):
         self.assertEqual(proto.conversation_sort_key("0:1:111:222"), ("111", "222"))
         self.assertEqual(proto.conversation_sort_key("bad"), ("", ""))
 
+    def test_looks_like_nickname_filters_protocol_noise(self):
+        # 协议常量/浏览器信息不能被当成昵称（否则会追加成幽灵会话行）
+        self.assertFalse(proto._looks_like_nickname("Mozilla"))
+        self.assertFalse(proto._looks_like_nickname("Win32"))
+        self.assertFalse(proto._looks_like_nickname("6383"))
+        self.assertFalse(proto._looks_like_nickname("true"))
+        self.assertFalse(proto._looks_like_nickname("douyin_pc"))
+        self.assertFalse(proto._looks_like_nickname("123456"))
+        self.assertFalse(proto._looks_like_nickname(":111:222"))
+        self.assertFalse(proto._looks_like_nickname("0:1:111:222"))
+        self.assertTrue(proto._looks_like_nickname("云旅国际机票"))
+        self.assertTrue(proto._looks_like_nickname("张三"))
+
 
 if __name__ == "__main__":
     unittest.main()

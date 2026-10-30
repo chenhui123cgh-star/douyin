@@ -540,7 +540,13 @@ def _parse_conversation_entry(buf: bytes) -> Optional[Dict[str, object]]:
         if text != conversation_id and 1 < len(text) <= 60 and not text.startswith("MS4wLjABAAAA")
     ]
     snippet = next((text for text in reversed(candidates) if len(text) > 6), "")
-    name = candidates[0] if candidates else ""
+    # 昵称不取「第一条候选文本」：报文里前面往往躺着 "Mozilla"、"Win32"、"6383"、
+    # "true"、"douyin_pc" 这类协议常量/浏览器信息，取 candidates[0] 会把这些当昵称，
+    # 进而被 scan_conversations 追加成幽灵会话行（每一轮多一条假失败）。
+    name = next((text for text in candidates if _looks_like_nickname(text)), "")
+    if not name:
+        # 没有像昵称的字段，就整个丢弃，别靠工具串硬凑一个 name 去污染会话列表。
+        return None
     # 未读不再从协议报文里猜：字段号会挪，任何 0~99 的整数（时间戳片段、
     # 排序权重、字段号）都会被误当成未读数，让未读虚高。未读交给 DOM 角标
     # （`ConversationItemUnReadCount`）识别，那个是真机验证过可靠的。
@@ -550,6 +556,34 @@ def _parse_conversation_entry(buf: bytes) -> Optional[Dict[str, object]]:
         "snippet": snippet,
         "unread": 0,
     }
+
+
+_PROTOCOL_NOISE = {
+    "mozilla", "win32", "windows", "chrome", "safari", "webkit", "gecko",
+    "true", "false", "null", "none", "undefined", "ok", "web", "web_sdk",
+    "douyin_pc", "douyin_web", "android", "ios", "zh-cn", "cn", "http", "https",
+}
+
+
+def _looks_like_nickname(text: str) -> bool:
+    """粗略判断一段文本像不像用户昵称（而非协议常量/浏览器信息）。"""
+    t = (text or "").strip()
+    if not t or len(t) < 1 or len(t) > 40:
+        return False
+    low = t.lower()
+    if low in _PROTOCOL_NOISE:
+        return False
+    if t.isdigit():
+        return False
+    if low in ("0", "1", "6383", "360000", "0.1.8"):
+        return False
+    # 含冒号/空格的片段通常是会话 id 尾巴、KV 键或状态串，不是昵称
+    if ":" in t or t.startswith(":") or " " in t:
+        return False
+    # 全是 ASCII 且明显是技术串（含 / \ 组合或版本号）不认
+    if t.isascii() and ("/" in t or "\\" in t or ".0." in t or t.count(".") >= 2):
+        return False
+    return True
 
 
 def parse_conversation_list(response: bytes) -> List[Dict[str, object]]:

@@ -865,7 +865,8 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 clicked = self._click_first_result(page, stop, pause)
                 if not clicked and not self.has_playable_video(account_id):
                     return {"ok": False, "error": "搜索接口与页面都没拿到可打开的作品"}
-                aweme_id, via = clicked, "dom"
+                if clicked:
+                    aweme_id, via = clicked, "dom"
                 # 点完后可能还在加载、或有「我知道了」弹窗：给它最多 10 秒变成可播放
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
@@ -877,6 +878,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                     if self._dismiss_dialogs(page):
                         continue
                     page.wait_for_timeout(600)
+            if not aweme_id:
+                # 点开卡片后视频已在播放，但拿不到 aweme_id（卡片 DOM 里没有 href/id）。
+                # 这种情况**保持当前播放页不动**直接返回成功：绝不能 goto 一个
+                # `modal_id=` 的空 URL 把正在播的视频切走（会让本轮白跑、反复空转）。
+                return {"ok": True, "aweme_id": "", "is_note": False, "via": "dom"}
             target = (
                 "{}/note/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe=""))
                 if is_note else video_page_url(aweme_id)

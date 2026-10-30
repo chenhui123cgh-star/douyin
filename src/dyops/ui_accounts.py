@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import json
-import urllib.request
 from datetime import datetime
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -31,13 +29,14 @@ class AccountsPage(QWidget):
     verification_requested = Signal(str)
     note_requested = Signal(str)
     delete_requested = Signal(str)
+    delete_selected_confirmed = Signal(list)
     delete_all_requested = Signal()
     enabled_changed = Signal(str, bool)
     enable_all_requested = Signal(bool)
     refresh_requested = Signal()
     stop_requested = Signal()
 
-    def __init__(self, edge_path: str, parent=None) -> None:
+    def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._accounts: List[AccountRecord] = []
         self._proxy_options: List[str] = []
@@ -88,10 +87,6 @@ class AccountsPage(QWidget):
         self.refresh_button.setToolTip("刷新账号列表")
         self.refresh_button.setAccessibleName("刷新账号列表")
         self.refresh_button.clicked.connect(self._request_refresh)
-        self.check_ip_button = QPushButton("检测出口IP")
-        self.check_ip_button.setObjectName("secondaryButton")
-        self.check_ip_button.setToolTip("查询当前网络出口 IP 及归属地")
-        self.check_ip_button.clicked.connect(self._check_exit_ip)
         self.find_window_button = QPushButton("找回窗口")
         self.find_window_button.setObjectName("secondaryButton")
         self.find_window_button.setToolTip(
@@ -112,7 +107,6 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
-            self.check_ip_button,
             self.find_window_button,
             self.refresh_button,
         ):
@@ -136,7 +130,6 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
-            self.check_ip_button,
             self.find_window_button,
             self.refresh_button,
         ):
@@ -151,11 +144,7 @@ class AccountsPage(QWidget):
         self.operation_status = QLabel("空闲")
         self.operation_status.setObjectName("mutedLabel")
         self.operation_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        edge_label = QLabel("浏览器内核：{}".format(edge_path))
-        edge_label.setObjectName("mutedLabel")
-        edge_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         status_row.addWidget(self.operation_status)
-        status_row.addWidget(edge_label)
         toolbar_layout.addLayout(status_row)
         root.addWidget(toolbar)
 
@@ -163,9 +152,9 @@ class AccountsPage(QWidget):
         panel.setObjectName("panel")
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(1, 1, 1, 1)
-        self.table = QTableWidget(0, 10)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
-            ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "出口 IP", "备注", "启用"]
+            ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "备注", "启用"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -181,9 +170,8 @@ class AccountsPage(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
         header.resizeSection(0, 120)
         header.resizeSection(1, 90)
         header.resizeSection(2, 110)
@@ -250,11 +238,8 @@ class AccountsPage(QWidget):
                     self._on_proxy_changed(aid, name, c)
             )
             self.table.setCellWidget(row, 6, proxy_combo)
-            ip_item = QTableWidgetItem("—")
-            ip_item.setToolTip("实际出口 IP（待接入）")
-            self.table.setItem(row, 7, ip_item)
-            self.table.setItem(row, 8, note_item)
-            # 列9：启用开关（默认启用）。停用的账号不参与私信轮询与采集。
+            self.table.setItem(row, 7, note_item)
+            # 列8：启用开关（默认启用）。停用的账号不参与私信轮询与采集。
             enabled_item = QTableWidgetItem("启用" if account.enabled else "已停用")
             enabled_item.setFlags(
                 Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable
@@ -269,7 +254,7 @@ class AccountsPage(QWidget):
                 muted = QColor("#94a3b8")
                 name_item.setForeground(muted)
                 enabled_item.setForeground(muted)
-            self.table.setItem(row, 9, enabled_item)
+            self.table.setItem(row, 8, enabled_item)
             if account.id == selected_id:
                 row_to_select = row
         if row_to_select >= 0:
@@ -304,7 +289,7 @@ class AccountsPage(QWidget):
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         """Only the 启用 column writes back; repopulation sets _loading first."""
-        if self._loading or item.column() != 9:
+        if self._loading or item.column() != 8:
             return
         account_id = item.data(Qt.ItemDataRole.UserRole)
         if not account_id:
@@ -330,24 +315,6 @@ class AccountsPage(QWidget):
             message = "没有找到抖音浏览器窗口；如果窗口已被关闭，请重新点「登录账号」或「验证窗口」"
             show_floating_toast(self, message, "warning")
             self.operation_status.setText(message)
-
-    def _check_exit_ip(self) -> None:
-        self.check_ip_button.setEnabled(False)
-        self.check_ip_button.setText("查询中…")
-        self._ip_thread = _IpCheckThread()
-        self._ip_thread.done.connect(self._on_ip_checked)
-        self._ip_thread.start()
-
-    def _on_ip_checked(self, ip: str, region: str) -> None:
-        self.check_ip_button.setEnabled(True)
-        self.check_ip_button.setText("检测出口IP")
-        text = "{}（{}）".format(ip, region) if region else ip
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 7)
-            if item:
-                item.setText(text)
-                item.setToolTip("当前出口 IP：{}".format(text))
-        show_floating_toast(self, "出口 IP：{}".format(text), "success")
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self.login_button.setEnabled(not busy)
@@ -423,7 +390,7 @@ class AccountsPage(QWidget):
             self.delete_requested.emit(account_id)
 
     def _handle_cell_double_click(self, row: int, column: int) -> None:
-        if column == 8 and row >= 0:
+        if column == 7 and row >= 0:
             self.table.selectRow(row)
             self._request_note_edit()
 
@@ -477,10 +444,14 @@ class AccountsPage(QWidget):
             )
             confirm.exec()
             if confirm.result_role() == "destructive":
-                for r in rows:
-                    aid = self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
-                    if aid:
-                        self.delete_requested.emit(aid)
+                # 批量已确认：走独立信号，避免再触发单账号 delete_account 的二次确认
+                account_ids = [
+                    str(self.table.item(r, 0).data(Qt.ItemDataRole.UserRole))
+                    for r in rows
+                    if self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+                ]
+                if account_ids:
+                    self.delete_selected_confirmed.emit(account_ids)
         elif chosen == act_delete_all:
             confirm = ConfirmDialog(
                 self, title="删除全部账号",
@@ -520,22 +491,3 @@ class AccountsPage(QWidget):
             return value
         return "{}...{}".format(value[:6], value[-4:])
 
-
-class _IpCheckThread(QThread):
-    done = Signal(str, str)
-
-    def run(self) -> None:
-        try:
-            req = urllib.request.Request(
-                "http://ip-api.com/json/?lang=zh-CN&fields=query,country,regionName,city",
-                headers={"User-Agent": "Mozilla/5.0"},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            ip = data.get("query", "")
-            region = " ".join(
-                p for p in [data.get("regionName", ""), data.get("city", "")] if p
-            )
-            self.done.emit(ip, region)
-        except Exception as e:
-            self.done.emit("查询失败", str(e))

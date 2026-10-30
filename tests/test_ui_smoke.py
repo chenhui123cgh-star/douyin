@@ -1091,20 +1091,20 @@ class AccountEnableToggleTests(unittest.TestCase):
         )
 
     def test_checkbox_shows_state_without_emitting_on_load(self) -> None:
-        page = AccountsPage(edge_path="C:/Edge/msedge.exe")
+        page = AccountsPage()
         seen = []
         page.enabled_changed.connect(lambda aid, state: seen.append((aid, state)))
         page.set_accounts([self._record("a1", "甲", True), self._record("a2", "乙", False)])
-        self.assertEqual(page.table.item(0, 9).checkState(), Qt.CheckState.Checked)
-        self.assertEqual(page.table.item(1, 9).checkState(), Qt.CheckState.Unchecked)
+        self.assertEqual(page.table.item(0, 8).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(page.table.item(1, 8).checkState(), Qt.CheckState.Unchecked)
         # 载入表格不能当成用户操作，否则每次刷新都会写库。
         self.assertEqual(seen, [])
 
-        page.table.item(1, 9).setCheckState(Qt.CheckState.Checked)
+        page.table.item(1, 8).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(seen, [("a2", True)])
 
     def test_all_buttons_emit_enable_and_disable(self) -> None:
-        page = AccountsPage(edge_path="C:/Edge/msedge.exe")
+        page = AccountsPage()
         seen = []
         page.enable_all_requested.connect(seen.append)
         page.set_accounts([self._record("a1", "甲", True)])

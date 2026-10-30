@@ -229,7 +229,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
-        self.accounts_page = AccountsPage(edge_path=edge_path)
+        self.accounts_page = AccountsPage()
         self.video_page = VideoCollectionPage()
         self.comment_page = CommentCollectionPage()
         self.comment_page.set_database(database)
@@ -376,6 +376,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.verification_requested.connect(self.start_verification)
         self.accounts_page.note_requested.connect(self.edit_account_note)
         self.accounts_page.delete_requested.connect(self.delete_account)
+        self.accounts_page.delete_selected_confirmed.connect(self.delete_accounts_confirmed)
         self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
         self.accounts_page.enabled_changed.connect(self.set_account_enabled)
         self.accounts_page.enable_all_requested.connect(self.set_all_accounts_enabled)
@@ -644,7 +645,25 @@ class MainWindow(QMainWindow):
             self.auto_reply_page.operation_status.setText("勾选的账号在库里已不存在，请刷新账号列表")
             self.auto_reply_page.operation_status.setVisible(True)
             return
-        empty = [job["account_name"] for job in jobs if not job.get("template_lines")]
+        # 启动前过滤失效账号：和养号一致，别为了失效账号白起一次浏览器。
+        invalid_names = []
+        valid_jobs = []
+        for job in jobs:
+            account = self.database.get_account(job["account_id"])
+            if account is not None and account.session_status == SessionStatus.VALID.value:
+                valid_jobs.append(job)
+            else:
+                invalid_names.append(job["account_name"])
+        if invalid_names:
+            self.auto_reply_page.append_collection_log(
+                "以下账号会话不是有效，已跳过：{}".format("、".join(invalid_names))
+            )
+        if not valid_jobs:
+            self.auto_reply_page.operation_status.setText("所选账号会话都已失效，请先在账号管理重新登录")
+            self.auto_reply_page.operation_status.setVisible(True)
+            show_floating_toast(self.auto_reply_page, "所选账号会话都已失效，无法自动回复", "warning")
+            return
+        empty = [job["account_name"] for job in valid_jobs if not job.get("template_lines")]
         if empty:
             message = "以下账号没有可用话术（模板为空或未选择）：" + "、".join(empty[:4])
             self.auto_reply_page.append_collection_log(message)
@@ -659,20 +678,20 @@ class MainWindow(QMainWindow):
             runner = AutoReplyRunner(
                 self.database, self.credentials, transport, pause=self._auto_reply_pause,
             )
-            return runner.run(jobs, stop_event, progress)
+            return runner.run(valid_jobs, stop_event, progress)
 
-        first = jobs[0]["config"]
+        first = valid_jobs[0]["config"]
         startup_summary = (
             "自动回复已启动：{} 个监控账号；账号间隔 {} 秒，每账号最多扫 {} 个会话，"
             "单会话上限 {} 次；首轮只建立基线，不回复历史消息。".format(
-                len(jobs), first.get("interval_seconds"), first.get("scan_limit"),
+                len(valid_jobs), first.get("interval_seconds"), first.get("scan_limit"),
                 first.get("max_replies_per_conversation"),
             )
         )
         self._start_worker(
             task,
             self.auto_reply_page.apply_run_result,
-            "正在启动无头浏览器扫描私信会话...",
+            "正在启动浏览器扫描私信会话…",
             surface=self.auto_reply_page,
         )
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写，才不会被冲掉。
@@ -715,8 +734,27 @@ class MainWindow(QMainWindow):
             self.nurture_page.operation_status.setText("勾选的账号在库里已不存在，请刷新账号列表")
             self.nurture_page.operation_status.setVisible(True)
             return
+        # 启动前把失效账号挑出来：它们在 runner 里会直接跳过，但浏览器已经白起了一次，
+        # 用户看到「一直显示正在启动浏览器」其实是等失效账号被逐个处理。
+        invalid_names = []
+        valid_jobs = []
+        for job in jobs:
+            account = self.database.get_account(job["account_id"])
+            if account is not None and account.session_status == SessionStatus.VALID.value:
+                valid_jobs.append(job)
+            else:
+                invalid_names.append(job["account_name"])
+        if invalid_names:
+            self.nurture_page.append_collection_log(
+                "以下账号会话不是有效，已跳过养号：{}".format("、".join(invalid_names))
+            )
+        if not valid_jobs:
+            self.nurture_page.operation_status.setText("所选账号会话都已失效，请先在账号管理重新登录")
+            self.nurture_page.operation_status.setVisible(True)
+            show_floating_toast(self.nurture_page, "所选账号会话都已失效，无法养号", "warning")
+            return
         keyword_jobs = [
-            job for job in jobs
+            job for job in valid_jobs
             if str(job["config"].get("mode")) == "keyword"
             and not str(job["config"].get("keywords") or "").strip()
         ]
@@ -735,16 +773,16 @@ class MainWindow(QMainWindow):
             runner = NurtureRunner(
                 self.database, self.credentials, transport, pause=self._nurture_pause,
             )
-            return runner.run(jobs, stop_event, progress)
+            return runner.run(valid_jobs, stop_event, progress)
 
         startup_summary = (
             "养号已启动：{} 个账号，串行执行"
-            "（参考实现为每账号并行专窗，本项目按序刷以降低机器压力）。".format(len(jobs))
+            "（参考实现为每账号并行专窗，本项目按序刷以降低机器压力）。".format(len(valid_jobs))
         )
         self._start_worker(
             task,
             self.nurture_page.apply_run_result,
-            "正在启动无头浏览器养号...",
+            "正在启动浏览器…",
             surface=self.nurture_page,
         )
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写。
@@ -1747,6 +1785,18 @@ class MainWindow(QMainWindow):
         self.accounts_page.operation_status.setText("已删除全部 {} 个账号".format(count))
         self.statusBar().showMessage("已删除全部账号", 5000)
 
+    def delete_accounts_confirmed(self, account_ids: object) -> None:
+        """右键批量删除：已在账号页弹过确认，这里直接删，不再二次弹窗。"""
+        if not isinstance(account_ids, (list, tuple)):
+            return
+        deleted = 0
+        for account_id in account_ids:
+            if self.database.delete_account(str(account_id)):
+                deleted += 1
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText("已删除 {} 个账号".format(deleted))
+        self.statusBar().showMessage("已删除 {} 个账号".format(deleted), 5000)
+
     def start_validation(self, account_id: str) -> None:
         account = self.database.get_account(account_id)
         if not account:
@@ -1895,6 +1945,34 @@ class MainWindow(QMainWindow):
                 self._active_surface.mark_stopping()
                 self._active_surface.append_collection_log("正在停止当前任务，请稍候...")
             self.statusBar().showMessage("正在停止当前浏览器操作...")
+            # 停止看门狗：worker 阻塞在不响应 stop 的调用（浏览器进程被杀、CDP 断连）
+            # 时 run() 永不返回，界面会永远停在「正在停止…」。超时后强制终止并恢复 UI。
+            self._arm_stop_watchdog()
+
+    def _arm_stop_watchdog(self, timeout_ms: int = 30_000) -> None:
+        """停止后若 worker 在超时内没退出，强制终止并恢复界面可操作。"""
+        if getattr(self, "_stop_watchdog", None) is not None:
+            self._stop_watchdog.stop()
+        self._stop_watchdog = QTimer(self)
+        self._stop_watchdog.setSingleShot(True)
+        self._stop_watchdog.setInterval(timeout_ms)
+        self._stop_watchdog.timeout.connect(self._on_stop_watchdog)
+        self._stop_watchdog.start()
+
+    def _on_stop_watchdog(self) -> None:
+        worker = self.worker
+        if worker is None or not worker.isRunning():
+            return
+        # 30 秒还停不下来，说明 worker 卡在某个不响应 stop 的底层调用里。
+        # 强制终止线程并手动恢复界面，避免永久「正在停止…」。
+        try:
+            worker.terminate()
+        except Exception:
+            pass
+        self.statusBar().showMessage("任务未能正常停止，已强制结束", 8000)
+        if self._active_surface is not None:
+            self._active_surface.append_collection_log("任务超时未响应，已强制结束")
+        self._on_worker_finished()
 
     def _start_worker(
         self,
@@ -1970,6 +2048,11 @@ class MainWindow(QMainWindow):
         elif self._active_surface is self.private_message_page:
             # append_task_log 已经是唯一出口，别再调一次会重复写一条。
             self.private_message_page.append_task_log(message or "私信任务已停止")
+        elif self._active_surface is self.accounts_page:
+            # 账号页（登录/校验/验证被取消）：operation_status 给「已取消」反馈，
+            # 否则一直停在「等待…」直到 finished 才清空，用户不知道已经停了。
+            self._active_surface.operation_status.setText(message or "操作已取消")
+            self._active_surface.operation_status.setVisible(True)
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _notify_private_task_finished(self, result: object) -> None:
@@ -2021,6 +2104,10 @@ class MainWindow(QMainWindow):
             self.activateWindow()
 
     def _on_worker_finished(self) -> None:
+        # worker 已结束：停掉停止看门狗，避免它误把下一个任务当「卡死」。
+        if getattr(self, "_stop_watchdog", None) is not None:
+            self._stop_watchdog.stop()
+            self._stop_watchdog = None
         surface = self._active_surface or self.accounts_page
         # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
         status_widget = getattr(surface, "operation_status", None)

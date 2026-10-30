@@ -472,7 +472,12 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return {"ok": False, "error": "打开会话失败：{}".format(str(error).splitlines()[0][:200])}
 
     def _current_conversation_id(self, page: Page) -> str:
-        """从页面 IM store 里取当前会话 id（形如 0:1:<自己uid>:<对方uid>）。"""
+        """从页面 IM store 里取当前会话 id（形如 0:1:<自己uid>:<对方uid>）。
+
+        只认明确的 `curConversationId`：它对应「当前点开的会话」。取不到就返回
+        空串，让发送走页面输入兜底。绝不能退回 `conversationMap` 的「第一个 key」——
+        那是任意一个会话，协议直发会把回复发到错误的人（误回复 / 隐私泄露）。
+        """
         try:
             value = page.evaluate(
                 """() => {
@@ -480,12 +485,6 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                   const cs = window.conversationStore;
                   if (!cs) return '';
                   if (cs.curConversationId) return String(cs.curConversationId);
-                  const map = cs.conversationMap;
-                  if (map && map.forEach) {
-                    let found = '';
-                    map.forEach((v, k) => { if (!found) found = String(k); });
-                    return found;
-                  }
                 } catch (e) {}
                 return ''; }"""
             )
@@ -641,11 +640,21 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return SendOutcome("failed", "协议请求异常：{}".format(str(error).splitlines()[0][:160]))
         raw = response.body()
         parsed = im_protocol.parse_send(raw)
-        status_text = str(parsed.get("status_text") or "")
-        if response.status == 200 and int(parsed.get("code") or 0) == 0 and status_text in ("OK", "ok", ""):
+        status_text = str(parsed.get("status_text") or "").strip()
+        message_id = str(parsed.get("message_id") or "")
+        # 成功判定收紧为「HTTP 200 + 业务码 0 + 有明确 message_id」。
+        # 之前 `status_text in ("OK","ok","")` 把「状态串为空」也算成功，配合
+        # parse_send 里 code 默认 0，接口被风控/拉黑却回 200 时会判 sent，客户
+        # 实际一条没收到还不重发（假发送）。message_id 是发送成功回执的硬证据，
+        # 有它才认成功；空状态串不再单独当成功凭据。
+        if (
+            response.status == 200
+            and int(parsed.get("code") or 0) == 0
+            and message_id
+        ):
             if progress:
                 progress("　└ 协议直发成功（HTTP 200，业务码 0）")
-            return SendOutcome("sent", message_id=str(parsed.get("message_id") or "im-protocol"))
+            return SendOutcome("sent", message_id=message_id)
         detail = str(parsed.get("detail") or "")[:120]
         return SendOutcome(
             "failed",
@@ -916,10 +925,15 @@ def _build_read_script() -> str:
         nodes.push({ text: text || '[非文本消息]', top: r.top, center: r.left + r.width / 2 });
       }
       nodes.sort((a, b) => a.top - b.top);
+      // 我方消息总数按「全部节点」统计，不能 slice(-14)：消息列表长时会截断，
+      // 导致发送回执里 self_count 停在 14，发新消息后 before==after 恒相等，
+      // 增长判据失效（同一条话术连发两次时会误判 unknown）。
+      let totalSelf = 0;
+      for (const n of nodes) { if (n.center > mid) totalSelf++; }
       const messages = nodes.slice(-14).map(n => ({ text: n.text, isSelf: n.center > mid }));
-      let lastPeer = '', lastSelf = '', selfCount = 0;
+      let lastPeer = '', lastSelf = '', selfCount = totalSelf;
       for (const m of messages) {
-        if (m.isSelf) { selfCount++; lastSelf = m.text; }
+        if (m.isSelf) { lastSelf = m.text; }
         else if (m.text !== '[非文本消息]') { lastPeer = m.text; }
       }
       return { messages, lastPeer, lastSelf, selfCount };

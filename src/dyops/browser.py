@@ -1381,6 +1381,9 @@ class EdgeBrowserService:
             "executable_path": str(executable),
             "headless": False,
             "args": args,
+            # 启动看门狗：CDP 握手失败/端口被占时 launch 会一直挂起，
+            # 界面永远停在「正在启动无头浏览器」。限时后抛异常，worker 能正常报错。
+            "timeout": 45_000,
         }
 
     def launch_args(self):

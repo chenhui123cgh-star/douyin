@@ -201,6 +201,9 @@ class AutoReplyRunner:
             last_fingerprint = str(state.get("last_fingerprint") or "")
 
             # --- 基线：第一次见到的会话只登记，不回复 ——
+            # 首轮把历史会话全部建基线、不回复，是为了防止对几十个历史消息挨个
+            # 自动回复（骚扰）。「对方有没有新消息」从第二轮起用未读角标 + 摘要
+            # 变化判断，而不是首轮就回复所有带未读角标的历史会话。
             if baseline or (not seen and skip_first_scan and unread <= 0):
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
@@ -216,7 +219,10 @@ class AutoReplyRunner:
             # 否则站点改版后整个监控会静默不回复。
             changed = seen and fingerprint != last_fingerprint
             fallback_new = unread <= 0 and changed
-            has_new = unread > 0 or (not seen) or changed
+            # has_new 只认「有未读」或「摘要有变化」：`not seen`（第一次扫到）本身
+            # 不等于有新消息——skip_first_scan 关闭时，若把 not seen 当成新消息，
+            # 会对一批零未读的历史会话挨个自动回复（骚扰历史消息）。
+            has_new = unread > 0 or changed
             if any(marker in name for marker in SYSTEM_NAME_MARKERS):
                 skip_reason = "系统会话"
             elif not has_new:
