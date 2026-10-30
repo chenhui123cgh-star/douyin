@@ -587,6 +587,35 @@ QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
     background: transparent;
 }
 
+/* 数字输入框的上下箭头：原来只清了按钮背景、没给图标，
+   结果是一个看不见箭头的空白条（用户以为输入框坏了，只能手打数字）。 */
+QSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    margin-top: 3px;
+    margin-right: 4px;
+    width: 16px;
+    height: 10px;
+}
+QSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    margin-bottom: 3px;
+    margin-right: 4px;
+    width: 16px;
+    height: 10px;
+}
+QSpinBox::up-arrow {
+    image: url(__ASSET_DIR__/arrow_up_gray.svg);
+    width: 10px;
+    height: 10px;
+}
+QSpinBox::down-arrow {
+    image: url(__ASSET_DIR__/arrow_down_gray.svg);
+    width: 10px;
+    height: 10px;
+}
+
 QComboBox::down-arrow {
     image: url(__ASSET_DIR__/arrow_down_gray.svg);
     width: 12px;
@@ -1082,6 +1111,10 @@ def _patch_dark(qss: str) -> str:
     qss = qss.replace(
         "image: url({}/arrow_down_gray.svg);".format(_ASSET_DIR),
         "image: url({}/arrow_down_light.svg);".format(_ASSET_DIR),
+    )
+    qss = qss.replace(
+        "image: url({}/arrow_up_gray.svg);".format(_ASSET_DIR),
+        "image: url({}/arrow_up_light.svg);".format(_ASSET_DIR),
     )
     # 白字兜底：浅色里「蓝底/选中态白字」用的 #ffffff 被全局映射误换成 #1a2337（深色），
     # 导致深色下蓝按钮上的白字变成深字、看不清。浅色源里没有 color:#1a2337 的文字，

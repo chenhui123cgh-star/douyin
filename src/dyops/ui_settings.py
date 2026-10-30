@@ -4,15 +4,18 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QTableWidget,
@@ -21,11 +24,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import proxy as proxy_module
 from .config import AppConfig
 from .database import Database
 from . import hardware
 from .profile_manager import ProfileManager, executable_version, profile_root
 from .ui_common import ConfirmDialog, show_confirm_dialog, show_floating_toast
+
+
+def _format_time_text(raw) -> str:
+    """把库里的 ISO 时间压成「YYYY-MM-DD HH:MM:SS」，空值显示破折号。"""
+    text = str(raw or "").strip()
+    if not text:
+        return "—"
+    return text.replace("T", " ")[:19]
 
 
 class SettingsPage(QWidget):
@@ -41,6 +53,8 @@ class SettingsPage(QWidget):
         super().__init__(parent)
         self._database: Optional[Database] = None
         self._proxies: List[str] = []
+        # 代理表格的原始行（地址/类型/状态/延迟/时间），刷新表格时直接用
+        self._proxy_rows: List[dict] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 24)
@@ -80,6 +94,7 @@ class SettingsPage(QWidget):
         self.proxy_timeout = QSpinBox()
         self.proxy_timeout.setRange(5, 60)
         self.proxy_timeout.setValue(15)
+        self.proxy_timeout.setMaximumWidth(110)
         form.addRow("提取链接", self.proxy_api_url)
         form.addRow("代理类型", self.proxy_type)
         form.addRow("超时（秒）", self.proxy_timeout)
@@ -158,9 +173,20 @@ class SettingsPage(QWidget):
 
         # ---------- Tab3: 自动验证 ----------
         tab3 = QWidget()
-        t3 = QVBoxLayout(tab3)
+        t3_outer = QVBoxLayout(tab3)
+        t3_outer.setContentsMargins(0, 0, 0, 0)
+        self._verify_scroll = QScrollArea()
+        self._verify_scroll.setWidgetResizable(True)
+        self._verify_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._verify_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        verify_body = QWidget()
+        t3 = QVBoxLayout(verify_body)
         t3.setContentsMargins(4, 16, 4, 4)
         t3.setSpacing(12)
+        self._verify_scroll.setWidget(verify_body)
+        t3_outer.addWidget(self._verify_scroll)
 
         auto_card = QFrame()
         auto_card.setObjectName("collectionControls")
@@ -239,6 +265,7 @@ class SettingsPage(QWidget):
         self.log_keep_spin.setRange(100, 20000)
         self.log_keep_spin.setSingleStep(100)
         self.log_keep_spin.setValue(2000)
+        self.log_keep_spin.setMaximumWidth(170)
         rform.addRow("每个列表保留（条）", self.log_keep_spin)
         r_lay.addLayout(rform)
         rtip = QLabel(
@@ -331,12 +358,15 @@ class SettingsPage(QWidget):
         self.auto_reply_channels_spin.setRange(0, 6)
         self.auto_reply_channels_spin.setSpecialValueText("自动（按本机推荐）")
         self.auto_reply_channels_spin.setSuffix(" 路")
+        # 不加限制会被 QFormLayout 拉成整行宽，看着像个坏掉的文本框
+        self.auto_reply_channels_spin.setMaximumWidth(260)
         pform.addRow("自动回复同时运行", self.auto_reply_channels_spin)
 
         self.nurture_channels_spin = QSpinBox()
         self.nurture_channels_spin.setRange(0, 4)
         self.nurture_channels_spin.setSpecialValueText("自动（按本机推荐）")
         self.nurture_channels_spin.setSuffix(" 路")
+        self.nurture_channels_spin.setMaximumWidth(260)
         pform.addRow("自动养号同时运行", self.nurture_channels_spin)
         p_lay.addLayout(pform)
 
@@ -384,6 +414,8 @@ class SettingsPage(QWidget):
     def set_database(self, database: Database) -> None:
         self._database = database
         self.load_settings()
+        # 代理列表也要从库里读出来（表格 + 全局下拉 + 账号页下拉都靠它）
+        self._load_proxies()
 
     def load_settings(self) -> None:
         if self._database is None:
@@ -453,7 +485,15 @@ class SettingsPage(QWidget):
         executable = config.resolved_browser_executable()
         if executable:
             source = config.browser_source()
-            self.browser_kernel_label.setText("[{}] {}".format(source, executable))
+            # 内核路径很长，直接铺在界面上会把这一行撑成好几行、卡片被挤瘪，
+            # 这里只显示「来源 + 内核名」，完整路径放 tooltip。
+            self.browser_kernel_label.setText(
+                "{} · {}".format(
+                    "Edge" if config.resolved_browser_kind() == "edge" else "Chromium",
+                    source,
+                )
+            )
+            self.browser_kernel_label.setToolTip(str(executable))
             version = executable_version(executable) or "未知"
             kind = config.resolved_browser_kind()
             self.browser_version_label.setText(
@@ -461,8 +501,14 @@ class SettingsPage(QWidget):
             )
         else:
             self.browser_kernel_label.setText("未找到可用浏览器内核")
+            self.browser_kernel_label.setToolTip("")
             self.browser_version_label.setText("—")
-        self.browser_profile_label.setText(str(profile_root()))
+        # 环境目录同理：只显示最后几级目录，完整路径放 tooltip
+        root_text = str(profile_root())
+        segments = root_text.replace("\\", "/").split("/")
+        short = root_text if len(root_text) <= 56 else "…/" + "/".join(segments[-3:])
+        self.browser_profile_label.setText(short)
+        self.browser_profile_label.setToolTip(root_text)
 
         current = self.browser_account_combo.currentData()
         self.browser_account_combo.blockSignals(True)
@@ -518,41 +564,165 @@ class SettingsPage(QWidget):
         self.global_proxy_combo.blockSignals(False)
         self.proxy_list_changed.emit(list(self._proxies))
 
+    # ------------------------------------------------------------------ 代理
+
+    def _proxy_kind(self) -> str:
+        return {
+            "HTTP": "http",
+            "HTTPS": "https",
+            "SOCKS5": "socks5",
+        }.get(self.proxy_type.currentText(), "http")
+
+    def _proxy_timeout(self) -> float:
+        return float(self.proxy_timeout.value())
+
+    def _load_proxies(self) -> None:
+        """从库里读代理列表，刷新表格、全局下拉和账号页的下拉选项。"""
+        if self._database is None:
+            self._proxy_rows = []
+            self._proxies = []
+            return
+        try:
+            rows = self._database.list_proxies()
+        except Exception:  # noqa: BLE001 - 读不到就显示空表，不该崩界面
+            rows = []
+        self._proxy_rows = rows
+        self._proxies = [str(row.get("address") or "") for row in rows]
+        self._refresh_proxy_table()
+        self._sync_global_combo()
+        try:
+            current_global = self._database.global_proxy()
+        except Exception:  # noqa: BLE001
+            current_global = ""
+        index = self.global_proxy_combo.findData(current_global)
+        if index < 0 and current_global:
+            # 兼容旧数据：库里可能是 host:port，下拉里是 http://host:port
+            normalized = proxy_module.normalize(current_global, "http")
+            index = self.global_proxy_combo.findData(normalized)
+        if index >= 0:
+            self.global_proxy_combo.setCurrentIndex(index)
+
+    def _refresh_proxy_table(self) -> None:
+        rows = getattr(self, "_proxy_rows", []) or []
+        status_text = {"alive": "可用", "dead": "失效", "unknown": "未验证"}
+        self.proxy_table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            latency = int(row.get("latency_ms") or 0)
+            values = (
+                str(row.get("address") or ""),
+                str(row.get("kind") or "http").upper(),
+                status_text.get(str(row.get("status") or "unknown"), "未验证"),
+                str(row.get("region") or "—"),
+                "{} ms".format(latency) if latency else "—",
+                _format_time_text(row.get("last_checked_at")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.proxy_table.setItem(index, column, item)
+
     def _on_fetch(self) -> None:
-        ConfirmDialog(
-            self, title="提取 IP",
-            message="将从 API 链接拉取代理列表。\n当前为 UI 预览。",
-            buttons=[("知道了", "accept")],
-        ).exec()
+        """按提取链接拉一批代理入库。"""
+        if self._database is None:
+            return
+        url = self.proxy_api_url.text().strip()
+        if not url:
+            show_floating_toast(self, "请先填服务商的提取链接。", "error")
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            addresses = proxy_module.fetch(url, self._proxy_kind(), self._proxy_timeout())
+        except Exception as error:  # noqa: BLE001 - 网络/解析失败都只是提示
+            message = str(error).splitlines()[0][:80] if str(error) else error.__class__.__name__
+            QApplication.restoreOverrideCursor()
+            show_floating_toast(self, "提取失败：{}".format(message), "error")
+            return
+        QApplication.restoreOverrideCursor()
+        if not addresses:
+            show_floating_toast(self, "返回内容里没找到代理地址。", "error")
+            return
+        added = self._database.add_proxies(addresses, self._proxy_kind())
+        self._load_proxies()
+        show_floating_toast(
+            self, "提取到 {} 个，新增 {} 个".format(len(addresses), added)
+        )
 
     def _on_add(self) -> None:
-        ConfirmDialog(
-            self, title="手动添加",
-            message="将弹出输入框填写 host:port。\n当前为 UI 预览。",
-            buttons=[("知道了", "accept")],
-        ).exec()
+        """手动加一个代理。"""
+        if self._database is None:
+            return
+        text, accepted = QInputDialog.getText(
+            self,
+            "手动添加代理",
+            "填 host:port，也可带账号密码（user:pass@host:port）：",
+        )
+        if not accepted or not str(text).strip():
+            return
+        added = self._database.add_proxies([str(text)], self._proxy_kind())
+        self._load_proxies()
+        if added:
+            show_floating_toast(self, "已添加代理")
+        else:
+            show_floating_toast(self, "地址不合法或已存在。", "error")
 
     def _on_verify(self) -> None:
-        ConfirmDialog(
-            self, title="验证全部",
-            message="将逐个测试代理连通性。\n当前为 UI 预览。",
-            buttons=[("知道了", "accept")],
-        ).exec()
+        """逐个测活：真发一次请求，结果写回库。"""
+        rows = getattr(self, "_proxy_rows", []) or []
+        if not rows or self._database is None:
+            show_floating_toast(self, "还没有代理可验证。", "error")
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        alive = dead = 0
+        try:
+            for row in rows:
+                address = str(row.get("address") or "")
+                kind = str(row.get("kind") or "http")
+                ok, latency, _reason = proxy_module.check(
+                    address, kind, self._proxy_timeout()
+                )
+                self._database.set_proxy_status(
+                    address, "alive" if ok else "dead", latency, ""
+                )
+                alive += 1 if ok else 0
+                dead += 0 if ok else 1
+                QApplication.processEvents()  # 让界面别卡成假死
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._load_proxies()
+        show_floating_toast(self, "验证完成：可用 {} 个，失效 {} 个".format(alive, dead))
 
     def _on_clear_dead(self) -> None:
-        ConfirmDialog(
-            self, title="清空失效",
-            message="将移除不可用代理。\n当前为 UI 预览。",
-            buttons=[("知道了", "accept")],
-        ).exec()
+        if self._database is None:
+            return
+        removed = self._database.clear_dead_proxies()
+        self._load_proxies()
+        show_floating_toast(
+            self,
+            "已移除 {} 个失效代理".format(removed) if removed else "没有标记为失效的代理",
+        )
+
+    def _sync_global_combo(self) -> None:
+        current = self.global_proxy_combo.currentData()
+        self.global_proxy_combo.blockSignals(True)
+        self.global_proxy_combo.clear()
+        self.global_proxy_combo.addItem("不使用代理", "")
+        for addr in self._proxies:
+            self.global_proxy_combo.addItem(addr, addr)
+        idx = self.global_proxy_combo.findData(current)
+        self.global_proxy_combo.setCurrentIndex(max(0, idx))
+        self.global_proxy_combo.blockSignals(False)
+        self.proxy_list_changed.emit(list(self._proxies))
 
     def _on_save_global(self) -> None:
-        text = self.global_proxy_combo.currentText()
-        ConfirmDialog(
-            self, title="保存成功",
-            message="全局默认代理已设为：{}\n所有「跟随全局」的账号将使用此 IP。".format(text),
-            buttons=[("确定", "accept")],
-        ).exec()
+        """保存全局默认代理：写入 app_settings，浏览器开新窗口时按它生效。"""
+        if self._database is None:
+            return
+        address = str(self.global_proxy_combo.currentData() or "")
+        self._database.set_global_proxy(address)
+        show_floating_toast(
+            self,
+            "全局默认代理已设为：{}".format(address or "不使用代理"),
+        )
 
     def _on_save_mute_audio(self) -> None:
         if self._database is None:
