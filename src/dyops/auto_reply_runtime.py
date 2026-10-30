@@ -184,7 +184,9 @@ class AutoReplyRunner:
         replied_texts: Dict[str, str] = {}
         max_replies = int(config.get("max_replies_per_conversation") or 30)
         skip_self = bool(int(config.get("skip_self_snippet") or 0))
-        only_checked = bool(int(config.get("only_checked") or 0))
+        # 「回复对象」页签已移除，没有勾选入口，这里不再按勾选过滤：
+        # 否则老配置里残留的 only_checked=1 会让新会话全被跳过、一条都不回。
+        only_checked = False
         skip_first_scan = bool(int(config.get("skip_first_scan") or 0))
 
         for item in items:

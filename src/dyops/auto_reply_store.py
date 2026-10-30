@@ -26,7 +26,7 @@ AUTO_REPLY_DEFAULTS: Dict[str, object] = {
     "interval_seconds": 5,
     "scan_limit": 50,
     "max_replies_per_conversation": 30,
-    "only_checked": 1,
+    "only_checked": 0,
     "skip_self_snippet": 1,
     "skip_first_scan": 1,
     "keywords": "",
@@ -100,33 +100,62 @@ class AutoReplyStoreMixin:
     """持久化自动回复的账号配置、会话状态与回复记录。"""
 
     @contextmanager
-    def _auto_commit(self):
+    def _auto_commit(self, immediate: bool = False):
         """写操作统一走这里：``Database.connect()`` 关闭连接时不会隐式提交。
 
         读操作用它也没有副作用（无写入时 commit 是空操作）。
-        对「只读/被锁/忙」这类瞬时错误重试几次：失败时语句尚未提交，
-        重试不会造成重复写入。
+
+        重试**只能发生在 yield 之前**：``@contextmanager`` 的生成器一旦在 yield
+        处收到调用方抛出的异常（throw），就不允许再 yield 第二次，否则 Python 会
+        报「generator didn't stop after throw()」，把真正的错误完全盖掉。
+        （之前就是踩了这个坑：调用方一句 SQL 出错 → throw 进生成器 → 这里捕获后
+        继续下一轮 yield → 整个本轮异常被替换成那句看不懂的 generator 报错。）
+
+        所以：
+        - 连接建立 + 取写锁（``BEGIN IMMEDIATE``，immediate=True 时）放在 yield
+          之前重试，锁冲突/只读在这一步就能发现并安全重来；
+        - yield 之后只做一次 commit，失败就把真实错误交给调用方。
         """
         import time
 
+        connection = None
+        manager = None
         last_error = None
         for attempt in range(4):
+            manager = self.connect()
             try:
-                with self.connect() as connection:
-                    yield connection
-                    connection.commit()
-                return
+                connection = manager.__enter__()
+                if immediate:
+                    # 先把写锁拿到手：多账号并行时写冲突会在这里暴露，
+                    # 而不是等语句执行到一半才报 readonly/locked。
+                    connection.execute("BEGIN IMMEDIATE")
+                break
             except sqlite3.OperationalError as error:
+                last_error = error
+                connection = None
+                if manager is not None:
+                    try:
+                        manager.__exit__(None, None, None)
+                    except Exception:  # noqa: BLE001 - 关闭失败不影响重试
+                        pass
+                    manager = None
                 text = str(error).lower()
                 transient = any(
                     key in text for key in ("readonly", "read-only", "locked", "busy")
                 )
-                last_error = error
                 if not transient or attempt == 3:
                     raise
-                time.sleep(0.5 * (attempt + 1))
-        if last_error is not None:
-            raise last_error
+                time.sleep(0.3 * (attempt + 1))
+        else:
+            if last_error is not None:
+                raise last_error
+
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            if manager is not None:
+                manager.__exit__(None, None, None)
 
     def ensure_auto_reply_schema(self, connection: sqlite3.Connection) -> None:
         connection.executescript(
@@ -137,7 +166,7 @@ class AutoReplyStoreMixin:
                 interval_seconds INTEGER NOT NULL DEFAULT 5,
                 scan_limit INTEGER NOT NULL DEFAULT 50,
                 max_replies_per_conversation INTEGER NOT NULL DEFAULT 30,
-                only_checked INTEGER NOT NULL DEFAULT 1,
+                only_checked INTEGER NOT NULL DEFAULT 0,
                 skip_self_snippet INTEGER NOT NULL DEFAULT 1,
                 skip_first_scan INTEGER NOT NULL DEFAULT 1,
                 keywords TEXT NOT NULL DEFAULT '',
@@ -205,7 +234,7 @@ class AutoReplyStoreMixin:
 
     def save_auto_reply_config(self, account_id: str, values: Dict[str, object]) -> Dict[str, object]:
         config = normalize_auto_reply_config({**self.get_auto_reply_config(account_id), **values})
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             connection.execute(
                 """
                 INSERT INTO auto_reply_configs (
@@ -245,7 +274,7 @@ class AutoReplyStoreMixin:
     def set_auto_reply_checked(self, account_ids: Sequence[str], checked: bool) -> None:
         """监控账号勾选状态单独存，重启后仍保持「仅回复已勾选」的判定。"""
         stamp = utc_now()
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             for account_id in account_ids:
                 config = normalize_auto_reply_config(None)
                 connection.execute(
@@ -292,7 +321,7 @@ class AutoReplyStoreMixin:
     ) -> None:
         """记录一轮扫描结果：指纹用于判断「对方是否又发了新内容」，计数用于单会话上限。"""
         stamp = utc_now()
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             connection.execute(
                 """
                 INSERT INTO auto_reply_conversations (
@@ -326,7 +355,7 @@ class AutoReplyStoreMixin:
         self, account_id: str, conversation_key: str, checked: bool,
     ) -> None:
         """「仅回复已勾选」用的会话白名单：在「会话用户」里勾/取消就写回这里。"""
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             connection.execute(
                 "UPDATE auto_reply_conversations SET checked = ?, updated_at = ? "
                 "WHERE account_id = ? AND conversation_key = ?",
@@ -334,7 +363,7 @@ class AutoReplyStoreMixin:
             )
 
     def reset_auto_reply_conversation_counters(self, account_id: str = "") -> int:
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             if account_id:
                 cursor = connection.execute(
                     "UPDATE auto_reply_conversations SET reply_count = 0, updated_at = ? "
@@ -357,7 +386,7 @@ class AutoReplyStoreMixin:
         if not cleaned:
             return 0
         removed = 0
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             for account_id, key in cleaned:
                 cursor = connection.execute(
                     "DELETE FROM auto_reply_conversations "
@@ -372,7 +401,7 @@ class AutoReplyStoreMixin:
         if not targets:
             return 0
         placeholders = ",".join("?" for _ in targets)
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute(
                 "DELETE FROM auto_reply_conversations WHERE peer_name IN ({})".format(placeholders),
                 targets,
@@ -380,7 +409,7 @@ class AutoReplyStoreMixin:
             return cursor.rowcount or 0
 
     def clear_auto_reply_conversations(self) -> int:
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute("DELETE FROM auto_reply_conversations")
         return cursor.rowcount or 0
 
@@ -399,7 +428,7 @@ class AutoReplyStoreMixin:
         conversation_id: str = "",
         card_text: str = "",
     ) -> int:
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO auto_reply_records (
@@ -446,7 +475,7 @@ class AutoReplyStoreMixin:
         return int(row["total"] if row else 0)
 
     def clear_auto_reply_records(self) -> int:
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute("DELETE FROM auto_reply_records")
         return cursor.rowcount or 0
 
@@ -455,7 +484,7 @@ class AutoReplyStoreMixin:
         if not ids:
             return 0
         placeholders = ",".join("?" for _ in ids)
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute(
                 "DELETE FROM auto_reply_records WHERE id IN ({})".format(placeholders), ids
             )
@@ -465,7 +494,7 @@ class AutoReplyStoreMixin:
         """只保留最新 limit 条：回复记录 + 会话用户（不动模板/配置）。"""
         keep = max(1, int(limit))
         removed = {"records": 0, "conversations": 0}
-        with self._auto_commit() as connection:
+        with self._auto_commit(immediate=True) as connection:
             cursor = connection.execute(
                 "DELETE FROM auto_reply_records WHERE id NOT IN "
                 "(SELECT id FROM auto_reply_records ORDER BY id DESC LIMIT ?)",
