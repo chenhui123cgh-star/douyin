@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from .config import AppConfig
 from .database import Database
+from . import hardware
 from .profile_manager import ProfileManager, executable_version, profile_root
 from .ui_common import ConfirmDialog, show_confirm_dialog, show_floating_toast
 
@@ -302,11 +303,78 @@ class SettingsPage(QWidget):
         t3.addStretch(1)
         self.tabs.addTab(tab3, "自动验证")
 
+        # ---------- 运行性能 / 多账号并行 ----------
+        tab4 = QWidget()
+        t4 = QVBoxLayout(tab4)
+        t4.setContentsMargins(14, 14, 14, 14)
+        t4.setSpacing(12)
+
+        parallel_card = QFrame()
+        parallel_card.setObjectName("collectionControls")
+        p_lay = QVBoxLayout(parallel_card)
+        p_lay.setContentsMargins(16, 14, 16, 14)
+        p_lay.setSpacing(10)
+        ptitle = QLabel("多账号并行")
+        ptitle.setObjectName("panelTitle")
+        p_lay.addWidget(ptitle)
+
+        self.parallel_check = QCheckBox(
+            "开启多账号并行（关闭后：一个账号跑完才跑下一个）"
+        )
+        p_lay.addWidget(self.parallel_check)
+
+        pform = QFormLayout()
+        pform.setSpacing(10)
+        pform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.auto_reply_channels_spin = QSpinBox()
+        self.auto_reply_channels_spin.setRange(0, 6)
+        self.auto_reply_channels_spin.setSpecialValueText("自动（按本机推荐）")
+        self.auto_reply_channels_spin.setSuffix(" 路")
+        pform.addRow("自动回复同时运行", self.auto_reply_channels_spin)
+
+        self.nurture_channels_spin = QSpinBox()
+        self.nurture_channels_spin.setRange(0, 4)
+        self.nurture_channels_spin.setSpecialValueText("自动（按本机推荐）")
+        self.nurture_channels_spin.setSuffix(" 路")
+        pform.addRow("自动养号同时运行", self.nurture_channels_spin)
+        p_lay.addLayout(pform)
+
+        self.hardware_label = QLabel("—")
+        self.hardware_label.setObjectName("mutedLabel")
+        self.hardware_label.setWordWrap(True)
+        p_lay.addWidget(self.hardware_label)
+
+        ptip = QLabel(
+            "每一路并行都会独立开一个无头浏览器（约 700~900MB 内存）。开太多会把内存吃满、"
+            "页面加载超时，反而更慢。养号要解码视频、更吃 CPU，所以推荐值比自动回复更保守。"
+            "填 0 = 自动按本机内存和 CPU 核数推荐。"
+        )
+        ptip.setObjectName("mutedLabel")
+        ptip.setWordWrap(True)
+        p_lay.addWidget(ptip)
+
+        p_row = QHBoxLayout()
+        p_row.setSpacing(8)
+        self.recommend_parallel_btn = QPushButton("按本机重算推荐值")
+        self.recommend_parallel_btn.setObjectName("secondaryButton")
+        p_row.addWidget(self.recommend_parallel_btn)
+        p_row.addStretch(1)
+        self.save_parallel_btn = QPushButton("保存")
+        self.save_parallel_btn.setObjectName("primaryButton")
+        p_row.addWidget(self.save_parallel_btn)
+        p_lay.addLayout(p_row)
+        t4.addWidget(parallel_card)
+        t4.addStretch(1)
+        self.tabs.addTab(tab4, "运行性能")
+
         # 信号
         self.save_global_btn.clicked.connect(self._on_save_global)
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
         self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
         self.save_retention_btn.clicked.connect(self._on_save_log_retention)
+        self.save_parallel_btn.clicked.connect(self._on_save_parallel)
+        self.recommend_parallel_btn.clicked.connect(self._apply_recommend_channels)
         self.reset_browser_env_btn.clicked.connect(self._on_reset_browser_env)
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
@@ -329,7 +397,55 @@ class SettingsPage(QWidget):
         except (TypeError, ValueError):
             keep = 2000
         self.log_keep_spin.setValue(max(100, min(20000, keep)))
+        # 多账号并行设置
+        try:
+            self.parallel_check.setChecked(
+                str(self._database.get_setting("parallel_enabled", "1")).strip().lower()
+                not in ("0", "false", "off", "no")
+            )
+            auto_channels = int(str(self._database.get_setting("auto_reply_channels", "0")).strip() or 0)
+            nurture_channels = int(str(self._database.get_setting("nurture_channels", "0")).strip() or 0)
+        except (TypeError, ValueError):
+            auto_channels, nurture_channels = 0, 0
+        self.auto_reply_channels_spin.setValue(max(0, min(6, auto_channels)))
+        self.nurture_channels_spin.setValue(max(0, min(4, nurture_channels)))
+        self.refresh_hardware_hint()
         self.refresh_browser_environment()
+
+    def refresh_hardware_hint(self) -> None:
+        """显示本机配置与推荐并发（读不到配置就显示「未知」，不抛异常）。"""
+        try:
+            self.hardware_label.setText(hardware.summary_text())
+        except Exception:
+            self.hardware_label.setText("本机配置读取失败，已按保守值（2 路 / 1 路）运行")
+
+    def _apply_recommend_channels(self) -> None:
+        """把两个通道数重置为「自动（按本机推荐）」，用户再点保存才生效。"""
+        self.auto_reply_channels_spin.setValue(0)
+        self.nurture_channels_spin.setValue(0)
+        self.refresh_hardware_hint()
+        show_floating_toast(self, "已填入本机推荐值，点「保存」后生效")
+
+    def _on_save_parallel(self) -> None:
+        if self._database is None:
+            show_floating_toast(self, "数据库未就绪，无法保存。", "error")
+            return
+        enabled = self.parallel_check.isChecked()
+        self._database.set_setting("parallel_enabled", "1" if enabled else "0")
+        self._database.set_setting("auto_reply_channels", str(self.auto_reply_channels_spin.value()))
+        self._database.set_setting("nurture_channels", str(self.nurture_channels_spin.value()))
+        if not enabled:
+            message = "已保存：关闭多账号并行，账号将逐个执行"
+        else:
+            try:
+                auto_value = self.auto_reply_channels_spin.value() or hardware.recommend_auto_reply()
+                nurture_value = self.nurture_channels_spin.value() or hardware.recommend_nurture()
+            except Exception:
+                auto_value, nurture_value = 2, 1
+            message = "已保存：自动回复 {} 路、自动养号 {} 路并行（下次启动生效）".format(
+                auto_value, nurture_value
+            )
+        show_floating_toast(self, message, "success")
 
     def refresh_browser_environment(self) -> None:
         """显示当前内核、版本与环境目录，并刷新账号下拉。"""
