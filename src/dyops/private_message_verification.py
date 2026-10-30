@@ -120,7 +120,40 @@ class MessageVerificationMixin:
         return False
 
     def _login_visible(self, page):
-        return bool(self._visible(page.locator("[data-e2e='login-dialog'], [data-e2e='login-modal']")))
+        """是否已经落到登录态：弹窗登录框，或整页登录页。
+
+        实测踩坑：sessionid cookie 还在（服务端可能已作废），打开 /chat 时
+        抖音直接把整页渲染成「扫码登录 / 验证码登录 / 密码登录」，此时没有
+        login-dialog 弹窗，只看弹窗会把失效登录态误判成「暂无会话」。这里再
+        加一道整页登录文案的兜底。
+        """
+        if self._visible(page.locator("[data-e2e='login-dialog'], [data-e2e='login-modal']")):
+            return True
+        try:
+            text = self._body_text(page) or ""
+        except PlaywrightError:
+            return False
+        if not text:
+            return False
+        # 整页登录态的特征文案（登录页必然出现，正常聊天/视频页不会同时出现这些组合）
+        markers = ("登录后免费畅享", "扫码登录", "验证码登录", "登录即代表同意用户协议")
+        if sum(1 for marker in markers if marker in text) >= 2:
+            return True
+        return False
+
+    def _wait_login_check(self, page, timeout: float = 7.0) -> bool:
+        """轮询检测登录态（最多 timeout 秒）：登录页是 SPA 异步渲染的，
+        commit 后立刻查会漏判。一旦确认登录失效立即返回 True，超时返回 False。
+
+        正常登录时，页面很快出现正常内容（无登录文案），`_login_visible` 始终
+        False，会在轮询中尽早退出，不会拖慢启动。
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._login_visible(page):
+                return True
+            page.wait_for_timeout(250)
+        return False
 
     def _check_gate(self, page):
         gate = getattr(self, "_active_gate", None)

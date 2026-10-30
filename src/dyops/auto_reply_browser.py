@@ -191,6 +191,12 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             page.goto(DOUYIN_ORIGIN + self.IDENTITY_PAGE, wait_until="commit", timeout=self.timeout_ms)
         except (PlaywrightError, PlaywrightTimeoutError):
             pass
+        # 登录失效时 /user/self 会被整页重定向到登录页（SPA 异步渲染），
+        # 轮询检测最多 4 秒，确认失效立即返回，避免误判「暂无会话」。
+        if self._wait_login_check(page):
+            return (context, page), SendOutcome(
+                "needs_human", "登录已失效，请重新登录", halt=True, session_status="expired",
+            )
         if self._has_challenge(page):
             # 先用项目既有的本地滑块求解（系统设置里「自动验证」开关控制）
             if not self._resolve_challenge(page, "自动回复", stop, pause, progress, account_id=account.id):
@@ -377,9 +383,27 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return {"ok": False, "outcome": failure}
         context, page = session
         try:
-            if "/chat" not in (page.url or ""):
-                page.goto(CHAT_URL, wait_until="commit", timeout=self.timeout_ms)
+            # 每次扫描都重新加载 /chat：页面停在旧 DOM 上时，客户新发来的消息和
+            # 未读角标不会自己刷出来（无头环境的 WebSocket 推送不可靠），扫描读到的
+            # 还是上一轮的会话摘要 —— 表现就是「客户明明发了消息，却判定没有未读」，
+            # 于是永远不回复。reload 是拿最新状态最可靠的方式。
+            try:
+                if "/chat" in (page.url or ""):
+                    page.reload(wait_until="commit", timeout=self.timeout_ms)
+                else:
+                    page.goto(CHAT_URL, wait_until="commit", timeout=self.timeout_ms)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                try:
+                    page.goto(CHAT_URL, wait_until="commit", timeout=self.timeout_ms)
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    pass
+            # 登录失效时 /chat 会整页渲染成登录页，会话列表永远加载不出来。
+            # 先轮询检测登录态，给出明确提示，而不是让 _wait_chat_ready 空等后误报「暂无会话」。
+            if self._wait_login_check(page):
+                raise VerificationRequired("登录已失效，请重新登录")
             if not self._wait_chat_ready(page, stop, pause):
+                if self._login_visible(page):
+                    raise VerificationRequired("登录已失效，请重新登录")
                 return {"ok": False, "error": "私信会话列表未在限定时间内加载出来（页面显示「暂无会话」）"}
             self._check_gate(page)
             if self._has_challenge(page):
@@ -438,9 +462,13 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 "total_rows": int((raw or {}).get("totalRows") or len(rows)),
             }
         except VerificationRequired as error:
+            # 登录失效与验证码都用 VerificationRequired 抛出，按文案区分状态：
+            # 「登录已失效」→ expired（提示重新登录），其余 → needs_human（人工处理验证）。
+            message = str(error)
+            status = "expired" if "登录" in message else "needs_human"
             return {
                 "ok": False,
-                "outcome": SendOutcome("needs_human", str(error), halt=True, session_status="needs_human"),
+                "outcome": SendOutcome("needs_human", message, halt=True, session_status=status),
             }
         except MessageCancelled:
             raise
@@ -455,6 +483,10 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return {"ok": False, "error": "会话窗口未就绪"}
         _context, page = session
         try:
+            # 点击前记下当前会话 id：点开后 store 的 curConversationId 更新有滞后，
+            # 若它还是点击前那个旧 id，说明「还没切过去」，此时若拿它去协议直发，
+            # 会把给这个人的回复发到上一个人（已读却没收到回复的真凶）。
+            before_id = self._current_conversation_id(page)
             if not self._find_and_click_row(page, name):
                 return {"ok": False, "error": "未在会话列表中找到「{}」".format(name)}
             if pause:
@@ -462,9 +494,21 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             editor = self._wait_editor(page, stop, pause, timeout_ms=12000)
             if editor is None:
                 return {"ok": False, "error": "会话已点开但消息输入框未出现"}
-            conversation_id = self._current_conversation_id(page)
+            # 轮询等 curConversationId 真正切到目标会话（最多 3.5 秒）。
+            conversation_id = ""
+            deadline = time.monotonic() + 3.5
+            while time.monotonic() < deadline:
+                current = self._current_conversation_id(page)
+                if current and current != before_id:
+                    conversation_id = current
+                    break
+                page.wait_for_timeout(250)
             if conversation_id:
                 self._conversation_ids[account_id] = conversation_id
+            else:
+                # 拿不到可靠的新会话 id：清掉缓存，别让上一次的 id 残留，
+                # 发送会自动退回页面输入（DOM 有消息回显校验，不会发错人）。
+                self._conversation_ids.pop(account_id, None)
             return {"ok": True, "conversation_id": conversation_id}
         except MessageCancelled:
             raise
@@ -493,46 +537,121 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return ""
 
     def _find_and_click_row(self, page: Page, name: str) -> bool:
-        """按昵称精确点击会话行；找不到就展开「陌生人消息」再试一次。"""
+        """按昵称点击会话行；找不到就展开「陌生人消息」再试。
+
+        会话列表是 react-window 虚拟列表：扫描脚本滚动列表后，目标行可能已被
+        卸载（滚出可视区），``locator.count()`` 里根本没有它。所以这里先把列表
+        滚回顶部，再边滚边找，覆盖整列，而不是只搜当前可视区。
+        """
         target = normalize_message(name)
         for attempt in range(2):
-            rows = page.locator(ROW_SELECTOR)
+            # 先滚回顶部，避免扫描阶段把列表滚到半途，目标行被卸载
             try:
-                count = min(rows.count(), 200)
-            except PlaywrightError:
-                count = 0
-            for index in range(count):
-                row = rows.nth(index)
+                page.evaluate(
+                    """() => {
+                    for (const el of document.querySelectorAll('div')) {
+                      const st = getComputedStyle(el);
+                      if (!['auto','scroll','overlay'].includes(st.overflowY)) continue;
+                      if (el.scrollHeight <= el.clientHeight + 10) continue;
+                      const r = el.getBoundingClientRect();
+                      if (r.width <= 0 || r.height <= 0 || r.left > 460) continue;
+                      el.scrollTop = 0;
+                    }
+                    }"""
+                )
+                page.wait_for_timeout(250)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                pass
+
+            if self._try_click_visible_rows(page, target):
+                return True
+
+            # 可视区没找到：逐屏向下滚动，每屏再找一次
+            try:
+                scroller = page.evaluate(
+                    """() => {
+                    const candidates = [];
+                    for (const el of document.querySelectorAll('div')) {
+                      const st = getComputedStyle(el);
+                      if (!['auto','scroll','overlay'].includes(st.overflowY)) continue;
+                      if (el.scrollHeight <= el.clientHeight + 10) continue;
+                      const r = el.getBoundingClientRect();
+                      if (r.width <= 0 || r.height <= 0 || r.left > 460) continue;
+                      candidates.push({h: el.clientHeight, sh: el.scrollHeight});
+                    }
+                    candidates.sort((a, b) => b.sh - a.sh);
+                    return candidates.length ? candidates[0].h : 0;
+                    }"""
+                )
+            except (PlaywrightError, PlaywrightTimeoutError):
+                scroller = 0
+            if not scroller:
+                if attempt == 0 and page.locator(STRANGER_BOX_SELECTOR).count():
+                    self._expand_stranger_box(page)
+                continue
+
+            step = max(140, int(scroller * 0.7))
+            for _ in range(8):
+                page.evaluate(
+                    """(step) => {
+                    for (const el of document.querySelectorAll('div')) {
+                      const st = getComputedStyle(el);
+                      if (!['auto','scroll','overlay'].includes(st.overflowY)) continue;
+                      if (el.scrollHeight <= el.clientHeight + 10) continue;
+                      const r = el.getBoundingClientRect();
+                      if (r.width <= 0 || r.height <= 0 || r.left > 460) continue;
+                      el.scrollTop = el.scrollTop + step;
+                    }
+                    }""",
+                    step,
+                )
+                page.wait_for_timeout(200)
+                if self._try_click_visible_rows(page, target):
+                    return True
+
+            if attempt == 0 and page.locator(STRANGER_BOX_SELECTOR).count():
+                self._expand_stranger_box(page)
+        return False
+
+    def _try_click_visible_rows(self, page: Page, target: str) -> bool:
+        """在当前可视区的会话行里按昵称精确点击。找到返回 True。"""
+        rows = page.locator(ROW_SELECTOR)
+        try:
+            count = min(rows.count(), 200)
+        except PlaywrightError:
+            count = 0
+        for index in range(count):
+            row = rows.nth(index)
+            try:
+                title = row.locator(ROW_TITLE_SELECTOR).first.inner_text(timeout=1200)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                continue
+            if normalize_message(title) != target:
+                # 兜底：整行文本里包含目标即可（会话用 uid 命名、昵称被截断时常见）
                 try:
-                    title = row.locator(ROW_TITLE_SELECTOR).first.inner_text(timeout=1500)
+                    row_text = normalize_message(row.inner_text(timeout=1000))
                 except (PlaywrightError, PlaywrightTimeoutError):
+                    row_text = ""
+                if not target or target not in row_text:
                     continue
-                if normalize_message(title) != target:
-                    # 兜底：整行文本里包含目标即可（会话用 uid 命名、昵称被截断时常见）
-                    try:
-                        row_text = normalize_message(row.inner_text(timeout=1200))
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        row_text = ""
-                    if not target or target not in row_text:
-                        continue
+            try:
+                row.scroll_into_view_if_needed(timeout=2000)
+                row.click(timeout=5000)
+                return True
+            except (PlaywrightError, PlaywrightTimeoutError):
                 try:
-                    row.scroll_into_view_if_needed(timeout=3000)
-                    row.click(timeout=6000)
+                    row.locator("[class*='rowArea2']").first.click(timeout=3500)
                     return True
                 except (PlaywrightError, PlaywrightTimeoutError):
-                    # 行被遮挡时点行内可点区域
-                    try:
-                        row.locator("[class*='rowArea2']").first.click(timeout=4000)
-                        return True
-                    except (PlaywrightError, PlaywrightTimeoutError):
-                        continue
-            if attempt == 0 and page.locator(STRANGER_BOX_SELECTOR).count():
-                try:
-                    page.locator(STRANGER_BOX_SELECTOR).first.click(timeout=5000)
-                    page.wait_for_timeout(1200)
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    pass
+                    continue
         return False
+
+    def _expand_stranger_box(self, page: Page) -> None:
+        try:
+            page.locator(STRANGER_BOX_SELECTOR).first.click(timeout=5000)
+            page.wait_for_timeout(1200)
+        except (PlaywrightError, PlaywrightTimeoutError):
+            pass
 
     def _wait_editor(self, page: Page, stop, pause, timeout_ms: int = 12000):
         deadline = time.monotonic() + timeout_ms / 1000
@@ -583,18 +702,27 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
     # ------------------------------------------------------------------ 发送
 
     def send_text(self, account_id: str, text: str, stop, pause, progress) -> SendOutcome:
-        """发一条文本：优先走自写 IM 协议直发，失败再退回页面输入。"""
+        """发一条文本：先用页面输入发送（有气泡回显），失败再退回协议直发。
+
+        为什么页面输入优先（2026-10-31 实测纠正）：
+        协议直发虽然快（一句 HTTP 就成），但它是「绕过页面」发的，聊天窗口不会
+        自动刷新出这条气泡。客户在抖音里看到的就是「对方已读、但没有回复」——
+        回执写着成功、客户却以为没回。页面输入发送后消息列表会立刻回显自己这条
+        气泡，既是发送成功的硬证据，也是客户真正看得见的结果。
+        """
         if not normalize_message(text):
             return SendOutcome("failed", "消息正文为空")
+        dom_outcome = self._send_text_dom(account_id, text, stop, pause, progress)
+        if dom_outcome.state != "failed":
+            return dom_outcome
+        # 页面输入失败（输入框没出来 / 编辑器校验不过 / 发送后无回显）才退回协议直发。
+        if progress:
+            progress("　└ 页面发送未成功（{}），改用协议直发".format(
+                (dom_outcome.error or "原因未说明")[:80]))
         protocol_outcome = self._send_text_protocol(account_id, text, stop, pause, progress)
-        if protocol_outcome is not None and protocol_outcome.state == "sent":
+        if protocol_outcome is not None:
             return protocol_outcome
-        if protocol_outcome is not None and protocol_outcome.state == "needs_human":
-            return protocol_outcome
-        if progress and protocol_outcome is not None:
-            progress("　└ 协议直发未成功（{}），改用页面输入".format(
-                (protocol_outcome.error or "原因未说明")[:80]))
-        return self._send_text_dom(account_id, text, stop, pause, progress)
+        return dom_outcome
 
     # ---------------------------------------------------------- 协议直发
 
@@ -619,11 +747,11 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         _context, page = session
         conversation_id = self._conversation_ids.get(account_id) or ""
         if not conversation_id:
-            conversation_id = self._current_conversation_id(page)
-            if conversation_id:
-                self._conversation_ids[account_id] = conversation_id
-        if not conversation_id:
-            return SendOutcome("failed", "拿不到会话 id")
+            # 只信任 open_conversation 确认过「curConversationId 已切换到目标」的 id。
+            # 这里绝不能再随手取一次 curConversationId：点开新会话后它会短暂还是
+            # 上一个会话的 id，拿它直发等于把回复发给上一个人（已读却收不到回复）。
+            # 没有可靠 id 就返回 failed，由 send_text 退到页面输入（有回显校验）。
+            return SendOutcome("failed", "未确认当前会话 id，改用页面输入")
         if pause:
             pause.checkpoint(stop)
         body = im_protocol.send_text_body(
