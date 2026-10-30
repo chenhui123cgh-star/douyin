@@ -37,6 +37,8 @@ from .models import (
 from .security import CredentialStore
 from .styles import build_stylesheet
 from . import theme
+from . import hardware
+from .concurrency import run_in_channels
 from .workers import BrowserTaskThread
 from .private_message_browser import PrivateMessageBrowserTransport
 from .private_message_runtime import PauseControl, PrivateMessageRunner
@@ -58,6 +60,27 @@ from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
 from .ui_settings import SettingsPage
 from .ui_video import VideoCollectionPage
+
+
+class _PersistingRunner:
+    """把「跑完把刷新过的登录态写回库」这一步包进 runner，供并行通道使用。
+
+    并行时每条通道各建一套 transport，谁跑完谁自己落库，互不影响。
+    """
+
+    def __init__(self, runner, transport, persist) -> None:
+        self._runner = runner
+        self._transport = transport
+        self._persist = persist
+
+    def run(self, jobs, stop_event, progress):
+        try:
+            return self._runner.run(jobs, stop_event, progress)
+        finally:
+            try:
+                self._persist(self._transport)
+            except Exception:
+                pass
 
 
 class MainWindow(QMainWindow):
@@ -359,6 +382,7 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.stop_requested.connect(self.stop_current_task)
         self.auto_reply_page.refresh_requested.connect(self.refresh_auto_reply_page)
         self.nurture_page.start_requested.connect(self.start_nurture_task)
+        self.nurture_page.pause_requested.connect(self.pause_nurture_task)
         self.nurture_page.stop_requested.connect(self.stop_current_task)
         self.nurture_page.refresh_requested.connect(self.refresh_nurture_page)
         self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
@@ -479,6 +503,8 @@ class MainWindow(QMainWindow):
         self._apply_sidebar_styles()
         # 刷新概览页组件级颜色（其它页面主要靠全局 QSS）
         self.overview_page.refresh_theme()
+        # 下拉列表是独立弹窗，全局 QSS 覆盖不到，切换主题后要重新上色
+        theme.style_comboboxes(self)
 
     def _toggle_theme(self, _checked: bool = False) -> None:
         mode = theme.LIGHT if theme.is_dark() else theme.DARK
@@ -720,21 +746,33 @@ class MainWindow(QMainWindow):
             show_floating_toast(self.auto_reply_page, message, "error")
             return
         self._auto_reply_pause = PauseControl()
+        # 通道数在 UI 线程先算好：worker 线程里再读设置会多一次库访问，
+        # 而且用户运行中改设置不该影响正在跑的这一轮。
+        auto_reply_channels = self._parallel_channels("auto_reply")
 
-        def task(stop_event, progress):
+        def make_runner():
             transport = AutoReplyBrowserTransport(
                 self.browser_service, headless=True,
             )
             runner = AutoReplyRunner(
                 self.database, self.credentials, transport, pause=self._auto_reply_pause,
             )
-            return runner.run(valid_jobs, stop_event, progress)
+            return _PersistingRunner(runner, transport, self._persist_transport_states)
+
+        def task(stop_event, progress):
+            # 并行：每个账号分到一条通道，各开自己的浏览器同时跑；通道数=1 时等价串行。
+            return run_in_channels(
+                valid_jobs, make_runner, auto_reply_channels, stop_event, progress,
+            )
 
         first = valid_jobs[0]["config"]
+        channels_text = (
+            "{} 路并行".format(auto_reply_channels) if auto_reply_channels > 1 else "串行"
+        )
         startup_summary = (
-            "自动回复已启动：{} 个监控账号；账号间隔 {} 秒，每账号最多扫 {} 个会话，"
+            "自动回复已启动：{} 个监控账号，{}；账号间隔 {} 秒，每账号最多扫 {} 个会话，"
             "单会话上限 {} 次；首轮只建立基线，不回复历史消息。".format(
-                len(valid_jobs), first.get("interval_seconds"), first.get("scan_limit"),
+                len(valid_jobs), channels_text, first.get("interval_seconds"), first.get("scan_limit"),
                 first.get("max_replies_per_conversation"),
             )
         )
@@ -761,6 +799,22 @@ class MainWindow(QMainWindow):
             paused.set()
             self.auto_reply_page.pause_toggle_label(True)
             self.auto_reply_page.append_collection_log("自动回复已暂停；当前这条回复会先做完")
+
+    def pause_nurture_task(self) -> None:
+        """养号暂停/继续：PauseControl 在循环里 checkpoint 处生效，当前这条视频会先看完。"""
+        if not self.worker or not self.worker.isRunning() or not self._nurture_pause:
+            self.nurture_page.operation_status.setText("当前没有运行中的养号任务")
+            self.nurture_page.operation_status.setVisible(True)
+            return
+        paused = self._nurture_pause.paused
+        if paused.is_set():
+            paused.clear()
+            self.nurture_page.pause_toggle_label(False)
+            self.nurture_page.append_collection_log("养号已继续")
+        else:
+            paused.set()
+            self.nurture_page.pause_toggle_label(True)
+            self.nurture_page.append_collection_log("养号已暂停；当前这条视频会先看完再停")
 
     # ------------------------------------------------------------ 自动养号
 
@@ -816,18 +870,27 @@ class MainWindow(QMainWindow):
             show_floating_toast(self.nurture_page, message, "error")
             return
         self._nurture_pause = PauseControl()
+        nurture_channels = self._parallel_channels("nurture")
 
-        def task(stop_event, progress):
+        def make_runner():
             # 用 channel=msedge 的新版无头，搜索页/推荐页都能正常加载；验证码时才弹可见窗口
             transport = NurtureBrowserTransport(self.browser_service, headless=True)
             runner = NurtureRunner(
                 self.database, self.credentials, transport, pause=self._nurture_pause,
             )
-            return runner.run(valid_jobs, stop_event, progress)
+            return _PersistingRunner(runner, transport, self._persist_transport_states)
+
+        def task(stop_event, progress):
+            return run_in_channels(
+                valid_jobs, make_runner, nurture_channels, stop_event, progress,
+            )
 
         startup_summary = (
-            "养号已启动：{} 个账号，串行执行"
-            "（参考实现为每账号并行专窗，本项目按序刷以降低机器压力）。".format(len(valid_jobs))
+            "养号已启动：{} 个账号，{}"
+            "（每个通道独立浏览器，账号之间互不占用）。".format(
+                len(valid_jobs),
+                "{} 路并行".format(nurture_channels) if nurture_channels > 1 else "串行执行",
+            )
         )
         self._start_worker(
             task,
@@ -1684,7 +1747,13 @@ class MainWindow(QMainWindow):
             encrypted = self.credentials.encrypt_json(session.storage_state)
             self.database.save_login(encrypted, session.profile)
             self.refresh_accounts()
-            message = "Cookie 导入成功，已保存 {} 个 Cookie".format(session.cookie_count)
+            # 抖音网页版本来就有 60~90 条 Cookie（设备ID、签名、埋点、AB 分流等），
+            # 粘贴的往往只是一小段。这里说清「校验后浏览器里一共多少条」，避免
+            # 用户以为「我只粘了几条，怎么冒出 80 个」。
+            name = (session.profile.nickname if session.profile else "") or "新账号"
+            message = "Cookie 导入成功（{}）：浏览器内共 {} 条登录凭证，属正常".format(
+                name, session.cookie_count
+            )
             self.accounts_page.operation_status.setText(message)
             self.accounts_page.operation_status.setVisible(True)
             self.statusBar().showMessage(message, 8000)
@@ -1982,6 +2051,49 @@ class MainWindow(QMainWindow):
         self.database.open_verification_incident(account_id, "操作员打开验证窗口")
         self.refresh_accounts()
         self._start_worker(task, save_existing, "等待人工验证...")
+
+    def _parallel_channels(self, kind: str) -> int:
+        """读设置决定并行通道数；0 表示「按本机配置推荐」。
+
+        kind: "auto_reply" | "nurture"。设置项缺省/异常都退回 1（串行），
+        宁可慢一点，也不要因为配置读不出来就突然开一堆浏览器把机器拖死。
+        """
+        try:
+            raw_flag = str(self.database.get_setting("parallel_enabled", "1")).strip().lower()
+            if raw_flag in ("0", "false", "off", "no"):
+                return 1
+            key = "auto_reply_channels" if kind == "auto_reply" else "nurture_channels"
+            value = int(str(self.database.get_setting(key, "0")).strip() or 0)
+        except Exception:
+            return 1
+        if value > 0:
+            return max(1, value)
+        try:
+            return hardware.recommend_auto_reply() if kind == "auto_reply" else hardware.recommend_nurture()
+        except Exception:
+            return 1
+
+    def _persist_transport_states(self, transport) -> None:
+        """把长任务运行期间浏览器刷新过的登录态写回数据库。
+
+        自动回复 / 养号是长任务，抖音在运行中会刷新 sessionid 等 cookie。若只在
+        结束时关浏览器而不写回，下次启动用的还是旧的 storage_state，表现出来就是
+        「暂停/停止后重新启动，账号登录状态就失效了」。所以每次任务收尾必须落库。
+        """
+        states = getattr(transport, "saved_states", None) or {}
+        for account_id, state in list(states.items()):
+            if not state:
+                continue
+            try:
+                if self.database.get_account(account_id) is None:
+                    continue
+                self.database.update_session(
+                    account_id,
+                    self.credentials.encrypt_json(state),
+                    SessionStatus.VALID,
+                )
+            except Exception:
+                continue
 
     def stop_current_task(self) -> None:
         if self.worker and self.worker.isRunning():
