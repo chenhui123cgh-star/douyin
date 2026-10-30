@@ -34,8 +34,8 @@ from .nurture_store import (
 from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
 
 
-EVENT_COLUMNS = ("时间", "账号", "类型", "内容", "详情")
-RUN_COLUMNS = ("开始时间", "账号", "模式", "状态", "视频", "点赞", "收藏", "评论", "主页", "原因")
+EVENT_COLUMNS = ("序号", "时间", "账号", "类型", "内容", "详情")
+RUN_COLUMNS = ("序号", "开始时间", "账号", "模式", "状态", "视频", "点赞", "收藏", "评论", "主页", "原因")
 
 
 
@@ -378,7 +378,7 @@ class NurturePage(QWidget):
         self.run_table = QTableWidget(0, len(RUN_COLUMNS))
         self.run_table.setObjectName("denseResultTable")
         self.run_table.setHorizontalHeaderLabels(list(RUN_COLUMNS))
-        _configure_table(self.run_table, (150, 130, 100, 80, 60, 60, 60, 60, 60, 220))
+        _configure_table(self.run_table, (56, 150, 130, 100, 80, 60, 60, 60, 60, 60, 220))
         runs_layout.addWidget(self.run_table)
         self.tabs.addTab(runs_tab, "养号记录")
 
@@ -388,7 +388,7 @@ class NurturePage(QWidget):
         self.event_table = QTableWidget(0, len(EVENT_COLUMNS))
         self.event_table.setObjectName("denseResultTable")
         self.event_table.setHorizontalHeaderLabels(list(EVENT_COLUMNS))
-        _configure_table(self.event_table, (150, 130, 80, 320, 300))
+        _configure_table(self.event_table, (56, 150, 130, 80, 320, 300))
         events_layout.addWidget(self.event_table)
         self.tabs.addTab(events_tab, "逐条事件")
         # 刷新放页签右上角，和「养号记录」表格同高对齐
@@ -509,6 +509,7 @@ class NurturePage(QWidget):
         self.run_table.setRowCount(len(runs))
         for index, row in enumerate(runs):
             values = (
+                str(index + 1),
                 _format_time(row.get("started_at")),
                 str(row.get("account_name") or ""),
                 NURTURE_MODE_LABELS.get(str(row.get("mode") or ""), str(row.get("mode") or "")),
@@ -523,7 +524,7 @@ class NurturePage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 0:
+                if column == 1:
                     item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.run_table.setItem(index, column, item)
 
@@ -541,6 +542,7 @@ class NurturePage(QWidget):
         self.event_table.setRowCount(len(events))
         for index, row in enumerate(events):
             values = (
+                str(index + 1),
                 _format_time(row.get("created_at")),
                 str(row.get("account_name") or ""),
                 NURTURE_EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "")),
@@ -550,7 +552,7 @@ class NurturePage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 0:
+                if column == 1:
                     item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.event_table.setItem(index, column, item)
 
@@ -565,7 +567,7 @@ class NurturePage(QWidget):
         delete_action.setEnabled(bool(model.selectedRows()) if model else False)
         chosen = menu.exec(self.run_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            removed = self.database.delete_nurture_runs(_selected_keys(self.run_table))
+            removed = self.database.delete_nurture_runs(_selected_keys(self.run_table, 1))
             self.append_collection_log("已删除 {} 条养号记录".format(removed))
             self.refresh_records()
         elif chosen is clear_action:
@@ -584,7 +586,7 @@ class NurturePage(QWidget):
         delete_action.setEnabled(bool(model.selectedRows()) if model else False)
         chosen = menu.exec(self.event_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            removed = self.database.delete_nurture_events(_selected_keys(self.event_table))
+            removed = self.database.delete_nurture_events(_selected_keys(self.event_table, 1))
             self.append_collection_log("已删除 {} 条事件".format(removed))
             self.refresh_records()
         elif chosen is clear_action:

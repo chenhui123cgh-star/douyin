@@ -36,7 +36,9 @@ _DARK_MAP: Dict[str, str] = {
     "#1e293b": "#cbd5e1",  # 次级标题文字
     "#334155": "#cbd5e1",  # 按钮文字
     "#475569": "#94a3b8",  # 字段标签/次要文字
-    "#64748b": "#8b9bb4",  # muted 文字
+    "#64748b": "#94a3b8",  # muted 文字（深色下提亮，保证可读性）
+    "#1d4ed8": "#60a5fa",  # 深蓝文字（secondary 按钮/链接，深色下提亮为浅蓝）
+    "#1e3a8a": "#60a5fa",  # 更深蓝文字（标签/悬停项，深色下提亮）
     "#94a3b8": "#64748b",  # 更弱的 muted
     "#5b6b80": "#94a3b8",  # 确认弹窗消息文字
     # —— 边框与分隔（浅 -> 深） ——
@@ -104,14 +106,14 @@ QMainWindow, #workspace, #pageSurface {
 /* ============ Sidebar ============ */
 
 #sidebar {
-    background: #0f172a;
+    background: #ffffff;
     border: 0;
-    border-right: 1px solid #1e293b;
+    border-right: 1px solid #e2e8f0;
 }
 
 #brandArea {
     background: transparent;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid #e2e8f0;
 }
 
 #brandLogo {
@@ -121,7 +123,7 @@ QMainWindow, #workspace, #pageSurface {
 
 #brandLabel {
     background: transparent;
-    color: #f8fafc;
+    color: #0f172a;
     font-size: 15px;
     font-weight: 700;
 }
@@ -142,28 +144,28 @@ QMainWindow, #workspace, #pageSurface {
 }
 
 #titleBar {
-    background: #0b1220;
-    border-bottom: 1px solid #1e293b;
+    background: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
 }
 
 #titleBarTitle {
     background: transparent;
-    color: #e2e8f0;
+    color: #0f172a;
     font-size: 13px;
     font-weight: 600;
 }
 
 QPushButton#titleBarButton {
     background: transparent;
-    color: #94a3b8;
+    color: #64748b;
     border: 0;
     border-radius: 6px;
     font-size: 14px;
 }
 
 QPushButton#titleBarButton:hover {
-    background: #1e293b;
-    color: #f1f5f9;
+    background: #f1f5f9;
+    color: #0f172a;
 }
 
 QPushButton#titleBarButton[role="close"]:hover {
@@ -173,7 +175,7 @@ QPushButton#titleBarButton[role="close"]:hover {
 
 QPushButton#navButton {
     background: transparent;
-    color: #94a3b8;
+    color: #475569;
     border: 0;
     border-radius: 8px;
     min-height: 40px;
@@ -183,8 +185,8 @@ QPushButton#navButton {
 }
 
 QPushButton#navButton:hover {
-    background: #1e293b;
-    color: #e2e8f0;
+    background: #f1f5f9;
+    color: #0f172a;
 }
 
 QPushButton#navButton:checked {
@@ -439,7 +441,7 @@ QFrame#collectionControls {
     background: transparent;
     color: #64748b;
     font-size: 11px;
-    padding: 0 6px 2px 0;
+    padding: 0 6px 0 0;
 }
 
 #dialogTitle {
@@ -582,6 +584,13 @@ QPlainTextEdit#messageEditor {
 QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
     border: 0;
     width: 24px;
+    background: transparent;
+}
+
+QComboBox::down-arrow {
+    image: url(__ASSET_DIR__/arrow_down_gray.svg);
+    width: 12px;
+    height: 12px;
 }
 
 QComboBox QAbstractItemView, QComboBox QListView {
@@ -778,12 +787,12 @@ QPushButton#collectionLogButton:hover {
 }
 
 QTextBrowser#collectionLogOutput {
-    background: #0f172a;
-    color: #e2e8f0;
-    border: 1px solid #1e293b;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #e2e8f0;
     border-radius: 8px;
     padding: 6px 8px;
-    selection-background-color: #1e3a8a;
+    selection-background-color: #dbeafe;
     font-family: Consolas;
     font-size: 12px;
 }
@@ -1028,48 +1037,31 @@ APP_STYLESHEET = APP_STYLESHEET.replace("__ASSET_DIR__", _ASSET_DIR)
 
 
 def _patch_dark(qss: str) -> str:
-    """深色主题下，把「浅色里本来就是深底、会被全局映射误伤」的元素修回正确深色。
+    """深色主题下，把「浅色真源里会被全局映射误伤或需微调」的元素定点修正。
 
-    这些元素在浅色主题里就是深色（侧边栏、标题栏、日志面板、tooltip、toast），
-    全局映射会把它们的深蓝 #0f172a 误换成浅字 #e2e8f0。这里按上下文定点修回。
+    浅色真源里侧边栏已是浅色（#ffffff 底 + 深字），全局映射后变成 #1a2337 底，
+    这里把侧边栏/标题栏调成更深的蓝黑，保持深色模式下的层次感。
     """
-    # 侧边栏：深色下用更深蓝黑
+    # 侧边栏：深色下用更深的蓝黑（比内容区背景 #0b1220 略亮，有区分度）
     qss = qss.replace(
-        "#sidebar {\n    background: #e2e8f0;",
-        "#sidebar {\n    background: #080f1e;",
+        "#sidebar {\n    background: #1a2337;",
+        "#sidebar {\n    background: #0d1526;",
     )
     qss = qss.replace(
         "#sidebar {\n    background: #26344d;",
-        "#sidebar {\n    background: #080f1e;",
+        "#sidebar {\n    background: #0d1526;",
     )
-    # 标题栏
+    # 标题栏：深色下最深
     qss = qss.replace(
-        "#titleBar {\n    background: #e2e8f0;",
+        "#titleBar {\n    background: #1a2337;",
         "#titleBar {\n    background: #060b16;",
     )
-    qss = qss.replace(
-        "#titleBar {\n    background: #26344d;",
-        "#titleBar {\n    background: #060b16;",
-    )
-    qss = qss.replace(
-        "#titleBar {\n    background: #0b1220;",
-        "#titleBar {\n    background: #060b16;",
-    )
-    # 日志输出面板：浅色下就是深底（#0f172a 底），映射后变浅，需修回纯深蓝黑
+    # 日志输出面板：浅色下是浅底深字，深色下修成纯黑蓝底 + 浅字（更有"终端"质感）
     qss = qss.replace(
         "QTextBrowser#collectionLogOutput {\n"
-        "    background: #e2e8f0;",
+        "    background: #0b1220;",
         "QTextBrowser#collectionLogOutput {\n"
         "    background: #050a14;",
-    )
-    # 日志面板文字：浅色下是 #e2e8f0，映射后变 #26344d（深），需修回浅字
-    qss = qss.replace(
-        "QTextBrowser#collectionLogOutput {\n"
-        "    background: #050a14;\n"
-        "    color: #26344d;",
-        "QTextBrowser#collectionLogOutput {\n"
-        "    background: #050a14;\n"
-        "    color: #cbd5e1;",
     )
     # tooltip：浅色下深底浅字，映射后深底被换，修回
     qss = qss.replace(
@@ -1085,6 +1077,15 @@ def _patch_dark(qss: str) -> str:
         "QLabel#collectionToast {\n    background: rgba(255, 255, 255, 190);",
         "QLabel#collectionToast {\n    background: rgba(26, 35, 55, 235);",
     )
+    # 下拉箭头：深色主题下换浅色箭头（避免深色箭头在深色下拉框上不可见）
+    qss = qss.replace(
+        "image: url({}/arrow_down_gray.svg);".format(_ASSET_DIR),
+        "image: url({}/arrow_down_light.svg);".format(_ASSET_DIR),
+    )
+    # 白字兜底：浅色里「蓝底/选中态白字」用的 #ffffff 被全局映射误换成 #1a2337（深色），
+    # 导致深色下蓝按钮上的白字变成深字、看不清。浅色源里没有 color:#1a2337 的文字，
+    # 所以深色 QSS 里所有 color:#1a2337 都是 #ffffff 白字的误伤，统一修回白色。
+    qss = qss.replace("color: #1a2337;", "color: #ffffff;")
     return qss
 
 

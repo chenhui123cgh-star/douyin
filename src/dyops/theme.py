@@ -35,6 +35,13 @@ _PALETTE: Dict[str, Dict[str, str]] = {
         "danger": "#dc2626",
         "success": "#16a34a",
         "warning": "#d97706",
+        # 侧边栏专用色（浅色下侧边栏也是浅色）
+        "sidebar_bg": "#f8fafc",
+        "sidebar_card_bg": "#ffffff",
+        "sidebar_card_border": "#e2e8f0",
+        "sidebar_text": "#0f172a",
+        "sidebar_muted": "#64748b",
+        "sidebar_hover": "#eef2f6",
     },
     DARK: {
         "bg": "#0b1220",
@@ -50,6 +57,13 @@ _PALETTE: Dict[str, Dict[str, str]] = {
         "danger": "#f87171",
         "success": "#4ade80",
         "warning": "#fbbf24",
+        # 侧边栏专用色（深色下侧边栏深色）
+        "sidebar_bg": "#0d1526",
+        "sidebar_card_bg": "rgba(255,255,255,0.06)",
+        "sidebar_card_border": "rgba(255,255,255,0.08)",
+        "sidebar_text": "#e2e8f0",
+        "sidebar_muted": "#94a3b8",
+        "sidebar_hover": "#1e293b",
     },
 }
 

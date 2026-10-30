@@ -540,21 +540,34 @@ class CollectionLogPanel(QFrame):
         message = self._sanitize_message(str(message or ""))
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
         lowered = message.lower()
-        if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
-            level, accent = "错误", "#f87171"
-        elif any(word in lowered for word in ("警告", "注意", "上限", "跳过", "验证", "等待")):
-            level, accent = "警告", "#fbbf24"
-        elif any(word in lowered for word in ("成功", "完成", "已收到", "新增", "就绪")):
-            level, accent = "成功", "#4ade80"
+        # 先取主题语义色（浅色用深色、深色用亮色），避免亮色在浅色日志面板上刺眼
+        try:
+            from . import theme as _theme
+            _dark = _theme.is_dark()
+        except Exception:
+            _dark = False
+        if _dark:
+            danger, warn, success, info = "#f87171", "#fbbf24", "#4ade80", "#60a5fa"
+            body_default, ts_color = "#e2e8f0", "#94a3b8"
         else:
-            level, accent = "信息", "#60a5fa"
-        message_color = accent if level in ("错误", "警告") else "#e2e8f0"
+            danger, warn, success, info = "#dc2626", "#d97706", "#16a34a", "#2563eb"
+            body_default, ts_color = "#334155", "#64748b"
+
+        if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
+            level, accent = "错误", danger
+        elif any(word in lowered for word in ("警告", "注意", "上限", "跳过", "验证", "等待")):
+            level, accent = "警告", warn
+        elif any(word in lowered for word in ("成功", "完成", "已收到", "新增", "就绪")):
+            level, accent = "成功", success
+        else:
+            level, accent = "信息", info
+        message_color = accent if level in ("错误", "警告") else body_default
         formatted = escape(message)
         line = (
-            '<span style="color:#94a3b8">{}</span> '
+            '<span style="color:{}">{}</span> '
             '<span style="color:{};font-weight:600">[{}]</span> '
             '<span style="color:{}">{}</span>'.format(
-                timestamp, accent, level, message_color, formatted
+                ts_color, timestamp, accent, level, message_color, formatted
             )
         )
         self._count += 1

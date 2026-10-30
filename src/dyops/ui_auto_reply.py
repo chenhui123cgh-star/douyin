@@ -34,7 +34,7 @@ from .models import AccountRecord, SessionStatus
 from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
 
 
-RECORD_COLUMNS = ("时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
+RECORD_COLUMNS = ("序号", "时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
 CONVERSATION_COLUMNS = ("勾选", "账号", "会话用户", "最后摘要", "未读", "本轮已回", "最后回复")
 
 
@@ -330,7 +330,7 @@ class AutoReplyPage(QWidget):
         self.record_table = QTableWidget(0, len(RECORD_COLUMNS))
         self.record_table.setObjectName("denseResultTable")
         self.record_table.setHorizontalHeaderLabels(list(RECORD_COLUMNS))
-        _configure_table(self.record_table, (140, 130, 150, 260, 260, 80, 160))
+        _configure_table(self.record_table, (56, 140, 130, 150, 260, 260, 80, 160))
         records_layout.addWidget(self.record_table)
         self.tabs.addTab(records_tab, "回复记录")
 
@@ -513,6 +513,7 @@ class AutoReplyPage(QWidget):
         self.record_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             values = (
+                str(index + 1),
                 _format_time(row.get("created_at")),
                 str(row.get("account_name") or ""),
                 str(row.get("peer_name") or ""),
@@ -524,7 +525,7 @@ class AutoReplyPage(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 0:
+                if column == 1:
                     item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
                 self.record_table.setItem(index, column, item)
         self.record_count_label.setText("共 {} 条".format(len(rows)))
@@ -756,7 +757,7 @@ class AutoReplyPage(QWidget):
         delete_action.setEnabled(bool(self.record_table.selectionModel().selectedRows()))
         chosen = menu.exec(self.record_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            keys = [value for value in _selected_keys(self.record_table) if value is not None]
+            keys = [value for value in _selected_keys(self.record_table, 1) if value is not None]
             removed = self.database.delete_auto_reply_records(keys)
             self.append_collection_log("已删除 {} 条回复记录".format(removed))
             self.refresh_records()

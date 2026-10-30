@@ -131,60 +131,22 @@ class MainWindow(QMainWindow):
         self.title_bar = FramelessTitleBar(self, "")
         root_v.addWidget(self.title_bar)
 
-        title_status = QFrame()
-        title_status.setObjectName("titleBarStatus")
-        status_layout = QHBoxLayout(title_status)
-        status_layout.setContentsMargins(12, 0, 12, 0)
-        status_layout.setSpacing(8)
-        self.title_dot = QLabel()
-        self.title_dot.setObjectName("sidebarDot")
-        self.title_dot.setFixedSize(8, 8)
-        edge_ok = bool(edge_path) and os.path.exists(edge_path)
-        self._edge_ok = edge_ok
-        self.title_dot.setProperty("dotState", "ok" if edge_ok else "error")
-        self.title_dot.style().unpolish(self.title_dot)
-        self.title_dot.style().polish(self.title_dot)
-        status_layout.addWidget(self.title_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title_edge_status = QLabel("浏览器已就绪" if edge_ok else "浏览器未就绪")
-        self.title_edge_status.setObjectName("titleEdgeStatus")
-        self.title_edge_status.setProperty(
-            "edgeState", "ok" if edge_ok else "error"
-        )
-        self.title_edge_status.style().unpolish(self.title_edge_status)
-        self.title_edge_status.style().polish(self.title_edge_status)
-        status_layout.addWidget(self.title_edge_status)
-        divider = QLabel("|")
-        divider.setObjectName("titleStatusDivider")
-        status_layout.addWidget(divider)
-        self.title_account_status = QLabel("账号 0")
-        self.title_account_status.setObjectName("titleAccountPill")
-        self.title_account_status.setMinimumWidth(64)
-        status_layout.addWidget(self.title_account_status)
-        self.title_valid_status = QLabel("有效 0")
-        self.title_valid_status.setObjectName("titleAccountPill")
-        self.title_valid_status.setProperty("metricState", "ok")
-        self.title_valid_status.setMinimumWidth(64)
-        self.title_valid_status.style().unpolish(self.title_valid_status)
-        self.title_valid_status.style().polish(self.title_valid_status)
-        status_layout.addWidget(self.title_valid_status)
-        self.title_verification_status = QLabel("待验证 0")
-        self.title_verification_status.setObjectName("titleAccountPill")
-        self.title_verification_status.setProperty("metricState", "waiting")
-        self.title_verification_status.setMinimumWidth(76)
-        self.title_verification_status.style().unpolish(self.title_verification_status)
-        self.title_verification_status.style().polish(self.title_verification_status)
-        status_layout.addWidget(self.title_verification_status)
-        self.title_expire_status = QLabel("")
-        self.title_expire_status.setObjectName("titleAccountPill")
-        self.title_expire_status.setProperty("metricState", "ok")
-        self.title_expire_status.setStyleSheet("color:#059669;")
-        status_layout.addWidget(self.title_expire_status)
+        # 顶部状态标签（浏览器状态/账号/有效/待验证）已移除，标题栏右侧只保留
+        # 主题切换按钮与窗口控制按钮。
         self.title_bar.status_host.setLayout(
             QHBoxLayout(self.title_bar.status_host)
         )
         self.title_bar.status_host.layout().setContentsMargins(0, 0, 0, 0)
         self.title_bar.status_host.layout().setSpacing(0)
-        self.title_bar.status_host.layout().addWidget(title_status)
+
+        # 主题切换按钮：仅图标（月亮/太阳），放在标题栏右上角、最小化按钮之前
+        self.theme_toggle_btn = QPushButton()
+        self.theme_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_toggle_btn.setFixedSize(30, 30)
+        self.theme_toggle_btn.setCheckable(True)
+        self.theme_toggle_btn.clicked.connect(self._toggle_theme)
+        tb_layout = self.title_bar.layout()
+        tb_layout.insertWidget(tb_layout.indexOf(self.title_bar.min_button), self.theme_toggle_btn)
 
         shell = QHBoxLayout()
         shell.setContentsMargins(0, 0, 0, 0)
@@ -302,67 +264,36 @@ class MainWindow(QMainWindow):
 
         self.user_card = QFrame()
         self.user_card.setObjectName("userCard")
-        self.user_card.setStyleSheet(
-            "#userCard{background:rgba(255,255,255,0.06);"
-            "border:1px solid rgba(255,255,255,0.08);"
-            "border-radius:10px;}"
-        )
         uc_lay = QVBoxLayout(self.user_card)
         uc_lay.setContentsMargins(14,12,14,12); uc_lay.setSpacing(5)
 
         # 第一行：账号
         uc_row1 = QHBoxLayout(); uc_row1.setSpacing(6)
-        lbl1 = QLabel("账号：")
-        lbl1.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
+        self._uc_label1 = QLabel("账号：")
         self.user_name_label = QLabel("未登录")
-        self.user_name_label.setStyleSheet("color:#ffffff;font-size:13px;font-weight:600;background:transparent;")
-        uc_row1.addWidget(lbl1)
+        uc_row1.addWidget(self._uc_label1)
         uc_row1.addWidget(self.user_name_label)
         uc_row1.addStretch(1)
         uc_lay.addLayout(uc_row1)
 
-        # 第二行：类型
-        uc_row2 = QHBoxLayout(); uc_row2.setSpacing(6)
-        lbl2 = QLabel("类型：")
-        lbl2.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
+        # 第二行：类型（未登录时隐藏，登录后显示套餐标签）
+        self._uc_row2 = QHBoxLayout(); self._uc_row2.setSpacing(6)
+        self._uc_label2 = QLabel("类型：")
         self.plan_label = QLabel("")
-        self.plan_label.setStyleSheet(
-            "background:rgba(59,130,246,0.2);color:#93c5fd;font-size:10px;"
-            "padding:2px 8px;border-radius:8px;font-weight:600;"
-        )
-        uc_row2.addWidget(lbl2)
-        uc_row2.addWidget(self.plan_label)
-        uc_row2.addStretch(1)
-        uc_lay.addLayout(uc_row2)
+        self._uc_row2.addWidget(self._uc_label2)
+        self._uc_row2.addWidget(self.plan_label)
+        self._uc_row2.addStretch(1)
+        uc_lay.addLayout(self._uc_row2)
 
         # 第三行：有效期
         self.user_expire_label = QLabel("")
-        self.user_expire_label.setStyleSheet("color:#64748b;font-size:11px;background:transparent;")
         uc_lay.addWidget(self.user_expire_label)
         sidebar_layout.addWidget(self.user_card)
 
-        # 主题切换按钮：月亮/太阳 SVG 图形图标（非表情符号）
-        self.theme_toggle_btn = QPushButton()
-        self.theme_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_toggle_btn.setFixedHeight(36)
-        self.theme_toggle_btn.setCheckable(True)
-        self.theme_toggle_btn.clicked.connect(self._toggle_theme)
-        self.theme_toggle_btn.setStyleSheet(
-            "QPushButton{background:rgba(255,255,255,0.06);color:#94a3b8;font-size:12px;"
-            "border:1px solid rgba(255,255,255,0.08);border-radius:8px;}"
-            "QPushButton:hover{background:rgba(255,255,255,0.1);color:#e2e8f0;}"
-        )
-        sidebar_layout.addWidget(self.theme_toggle_btn)
-
-        # 检查更新按钮：深色风格
+        # 检查更新按钮
         self.check_update_btn = QPushButton("  检查更新")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check_update_btn.setFixedHeight(34)
-        self.check_update_btn.setStyleSheet(
-            "QPushButton{background:rgba(255,255,255,0.06);color:#94a3b8;font-size:12px;"
-            "border:1px solid rgba(255,255,255,0.08);border-radius:8px;}"
-            "QPushButton:hover{background:rgba(255,255,255,0.1);color:#e2e8f0;}"
-        )
         sidebar_layout.addWidget(self.check_update_btn)
 
         shell.addWidget(sidebar)
@@ -442,14 +373,58 @@ class MainWindow(QMainWindow):
         # 统一应用。若在 __init__ 里 setStyleSheet 会覆盖测试环境/其它入口的样式，
         # 破坏依赖默认布局的几何断言。
         self._sync_theme_button()
+        self._apply_sidebar_styles()
 
     def _sync_theme_button(self) -> None:
-        """按当前主题更新切换按钮的图标与文字（不重设全局样式）。"""
+        """按当前主题更新切换按钮的图标与提示（仅图标，不带文字）。"""
         dark = theme.is_dark()
         self.theme_toggle_btn.setChecked(dark)
         self.theme_toggle_btn.setIcon(self._theme_icon(dark))
-        self.theme_toggle_btn.setText("  夜间模式" if dark else "  白天模式")
+        self.theme_toggle_btn.setText("")
         self.theme_toggle_btn.setToolTip("切换到白天模式" if dark else "切换到夜间模式")
+
+    def _apply_sidebar_styles(self) -> None:
+        """刷新侧边栏里组件级硬编码样式（用户卡、底部按钮），随主题切换。"""
+        p = theme.palette()
+        card_bg = p.get("sidebar_card_bg", "")
+        card_border = p.get("sidebar_card_border", "")
+        muted = p.get("sidebar_muted", "")
+        text = p.get("sidebar_text", "")
+        hover_bg = p.get("sidebar_hover", "")
+
+        self.user_card.setStyleSheet(
+            f"#userCard{{background:{card_bg};"
+            f"border:1px solid {card_border};"
+            "border-radius:10px;}"
+        )
+        for lbl in (self._uc_label1, self._uc_label2, self.user_expire_label):
+            lbl.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
+        self.user_name_label.setStyleSheet(
+            f"color:{text};font-size:13px;font-weight:600;background:transparent;"
+        )
+        # 套餐标签：只有登录后有内容才显示整行，未登录空文字时隐藏该行
+        if self.plan_label.text():
+            self.plan_label.setStyleSheet(
+                "background:rgba(59,130,246,0.2);color:#93c5fd;font-size:10px;"
+                "padding:2px 8px;border-radius:8px;font-weight:600;"
+            )
+            self._uc_label2.setVisible(True)
+            self.plan_label.setVisible(True)
+        else:
+            self.plan_label.setStyleSheet("background:transparent;")
+            self._uc_label2.setVisible(False)
+            self.plan_label.setVisible(False)
+        btn_qss = (
+            f"QPushButton{{background:{card_bg};color:{muted};font-size:12px;"
+            f"border:1px solid {card_border};border-radius:8px;}}"
+            f"QPushButton:hover{{background:{hover_bg};color:{text};}}"
+        )
+        self.check_update_btn.setStyleSheet(btn_qss)
+        # 主题切换按钮在标题栏，用透明背景（仅图标），hover 时微亮
+        self.theme_toggle_btn.setStyleSheet(
+            "QPushButton{background:transparent;border:0;border-radius:6px;}"
+            f"QPushButton:hover{{background:{hover_bg};}}"
+        )
 
     def _theme_icon(self, dark: bool) -> QIcon:
         """生成月亮/太阳图形图标（纯 SVG 绘制，非表情符号）。"""
@@ -491,6 +466,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(build_stylesheet(mode))
         self._sync_theme_button()
+        self._apply_sidebar_styles()
         # 刷新概览页组件级颜色（其它页面主要靠全局 QSS）
         self.overview_page.refresh_theme()
 
@@ -530,17 +506,6 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
         self.overview_page.update_counts(accounts)
-        valid = sum(1 for item in accounts if item.session_status == SessionStatus.VALID.value)
-        waiting = sum(
-            1 for item in accounts if item.session_status == SessionStatus.NEEDS_HUMAN.value
-        )
-        self.title_edge_status.setText("浏览器已就绪" if self._edge_ok else "浏览器未就绪")
-        self.title_edge_status.setProperty("edgeState", "ok" if self._edge_ok else "error")
-        self.title_edge_status.style().unpolish(self.title_edge_status)
-        self.title_edge_status.style().polish(self.title_edge_status)
-        self.title_account_status.setText("账号 {}".format(len(accounts)))
-        self.title_valid_status.setText("有效 {}".format(valid))
-        self.title_verification_status.setText("待验证 {}".format(waiting))
 
     def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
         total = self.database.count_video_tasks()
