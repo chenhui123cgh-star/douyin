@@ -281,6 +281,7 @@ class NurtureConfigDialog(QDialog):
 class NurturePage(QWidget):
     start_requested = Signal(object)
     stop_requested = Signal()
+    pause_requested = Signal()
     refresh_requested = Signal()
 
     # 底部运行日志卡（长卡片）的固定高度；窗口低于 700px 时用紧凑值。
@@ -295,6 +296,7 @@ class NurturePage(QWidget):
         self._row_boxes: Dict[str, QCheckBox] = {}
         self._counter_text = "已刷 0 条"
         self._busy = False
+        self._running = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 14, 20, 18)
@@ -333,10 +335,15 @@ class NurturePage(QWidget):
         self.start_button = QPushButton("开始养号")
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._request_start)
+        self.pause_button = QPushButton("暂停")
+        self.pause_button.setObjectName("secondaryButton")
+        self.pause_button.setEnabled(False)
+        self.pause_button.clicked.connect(self.pause_requested)
         self.stop_button = QPushButton("停止")
         self.stop_button.setObjectName("secondaryButton")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_requested)
+        heading.addWidget(self.pause_button)
         heading.addWidget(self.start_button)
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
@@ -382,30 +389,14 @@ class NurturePage(QWidget):
         runs_layout.addWidget(self.run_table)
         self.tabs.addTab(runs_tab, "养号记录")
 
-        events_tab = QWidget()
-        events_layout = QVBoxLayout(events_tab)
-        events_layout.setContentsMargins(0, 0, 0, 0)
+        # 「逐条事件」不再作为页签展示：底部「运行日志」已经实时播报同样的进度
+        # （观看第 N 条、点赞、看评论…），再单开一张表纯属重复、还把界面撑得很满。
+        # 事件数据仍然逐条落库（nurture_events），排查时直接查库即可，不占界面。
         self.event_table = QTableWidget(0, len(EVENT_COLUMNS))
         self.event_table.setObjectName("denseResultTable")
         self.event_table.setHorizontalHeaderLabels(list(EVENT_COLUMNS))
         _configure_table(self.event_table, (56, 150, 130, 80, 320, 300))
-        events_layout.addWidget(self.event_table)
-        self.tabs.addTab(events_tab, "逐条事件")
-        # 刷新放页签右上角，和「养号记录」表格同高对齐
-        self.refresh_events_button = QPushButton("刷新")
-        self.refresh_events_button.setObjectName("chipButton")
-        self.refresh_events_button.setFixedHeight(26)
-        self.refresh_events_button.setMinimumWidth(50)
-        self.refresh_events_button.clicked.connect(self.refresh_records)
-        self._events_corner = QWidget()
-        corner_row = QHBoxLayout(self._events_corner)
-        corner_row.setContentsMargins(0, 0, 6, 0)
-        corner_row.addWidget(self.refresh_events_button)
-        self.tabs.setCornerWidget(self._events_corner, Qt.Corner.TopRightCorner)
-        self.tabs.currentChanged.connect(
-            lambda index: self._events_corner.setVisible(index == 1)
-        )
-        self._events_corner.setVisible(False)   # 默认在「养号记录」页签，不显示
+        self.event_table.setVisible(False)
         # 两个表格都建好之后再挂右键菜单
         _install_context_menu(self.run_table, self._run_table_menu)
         _install_context_menu(self.event_table, self._event_table_menu)
@@ -444,9 +435,12 @@ class NurturePage(QWidget):
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
+        self._running = busy
         self.start_button.setEnabled(not busy)
         # 按钮自身要能看出「在跑」：文字变化 + 禁用，避免点了没反应的感觉
         self.start_button.setText("养号中…" if busy else "开始养号")
+        self.pause_button.setEnabled(busy)
+        self.pause_button.setText("暂停")
         self.stop_button.setEnabled(busy)
         self.stop_button.setText("停止")
         self.refresh_button.setEnabled(not busy)
@@ -479,9 +473,15 @@ class NurturePage(QWidget):
         """点「停止」后到真正停下之间的中间态，给用户明确反馈。"""
         self.start_button.setEnabled(False)
         self.start_button.setText("正在停止…")
+        self.pause_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         self.stop_button.setText("停止中…")
         self.status_label.setText("停止中")
+
+    def pause_toggle_label(self, paused: bool) -> None:
+        """暂停/继续按钮的文案与状态：暂停后按钮变成「继续」。"""
+        self.pause_button.setText("继续" if paused else "暂停")
+        self.status_label.setText("已暂停" if paused else "运行中")
 
     def show_log(self) -> None:
         self.log_panel.show()
@@ -538,23 +538,26 @@ class NurturePage(QWidget):
         except Exception:
             pass
 
-        events = self.database.list_nurture_events(limit=500)
-        self.event_table.setRowCount(len(events))
-        for index, row in enumerate(events):
-            values = (
-                str(index + 1),
-                _format_time(row.get("created_at")),
-                str(row.get("account_name") or ""),
-                NURTURE_EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "")),
-                str(row.get("message") or ""),
-                str(row.get("detail") or ""),
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setToolTip(value)
-                if column == 1:
-                    item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
-                self.event_table.setItem(index, column, item)
+        # 「逐条事件」表格已不对用户展示（底部运行日志覆盖同样信息），
+        # 隐藏时不再往里灌数据，省掉每次刷新 500 行的无谓开销。
+        if self.event_table.isVisible():
+            events = self.database.list_nurture_events(limit=500)
+            self.event_table.setRowCount(len(events))
+            for index, row in enumerate(events):
+                values = (
+                    str(index + 1),
+                    _format_time(row.get("created_at")),
+                    str(row.get("account_name") or ""),
+                    NURTURE_EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "")),
+                    str(row.get("message") or ""),
+                    str(row.get("detail") or ""),
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    if column == 1:
+                        item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
+                    self.event_table.setItem(index, column, item)
 
     def _run_table_menu(self, position) -> None:
         if self.database is None:

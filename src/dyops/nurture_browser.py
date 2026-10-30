@@ -196,6 +196,10 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             page.goto(DOUYIN_ORIGIN + "/user/self", wait_until="commit", timeout=self.timeout_ms)
         except (PlaywrightError, PlaywrightTimeoutError):
             pass
+        # 登录失效时 /user/self 会被整页重定向到登录页（SPA 异步渲染），
+        # 轮询检测最多 4 秒，确认失效立即返回，避免误判「暂无会话 / 没有作品」。
+        if self._wait_login_check(page):
+            return {"ok": False, "error": "登录已失效，请重新登录", "need_login": True}
         if pause:
             pause.checkpoint(stop)
         if self._is_blocked(page):
@@ -966,9 +970,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return str(info.get("id") or "")
 
     def _video_signature(self, account_id: str) -> str:
-        """当前作品的稳定标识：优先 aweme id，其次视频源地址尾部。
+        """当前作品的稳定标识：aweme id → 视频源 → 作品描述+作者。
 
-        推荐流里 URL 不带 modal_id，只能靠 video 元素的 currentSrc 变化判断「换了一条」。
+        推荐流里 URL 不带 modal_id，video 的 src 在无头环境常是空/blob，
+        所以再加一道「作品描述 + 作者名」的兜底签名——不然签名恒为空，
+        next_video 永远判定「没换条」，养号会卡在第一条并报「切不到下一条」。
         """
         session = self._contexts.get(account_id)
         if not session:
@@ -982,6 +988,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         src = str(info.get("src") or "")
         if src:
             return "src:" + src.rsplit("/", 1)[-1].split("?")[0][:40]
+        desc = str(info.get("desc") or "").strip()
+        if desc:
+            return "desc:{}|{}".format(desc, str(info.get("author") or ""))[:80]
         return ""
 
     def current_video_desc(self, account_id: str) -> str:
@@ -1480,6 +1489,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             after = self._video_signature(account_id)
             if after and after != before:
                 return True
+        # 签名完全不可用（推荐流把 id/src/文案都藏起来）时的兜底：切换后画面上
+        # 仍有可播放的视频，就认为切过去了。宁可偶发重复看一条，也不要因为
+        # 「判定不出换了没有」连续失败 3 次把整轮养号终止。
+        if not before and self.has_playable_video(account_id):
+            return True
         # 网格/弹窗形态：关掉当前播放器，点下一张卡片
         self._dismiss_dialogs(page)
         try:
@@ -1559,6 +1573,7 @@ _CURRENT_VIDEO_SCRIPT = """
     }
     // 推荐流没有 aweme id 时，用最可见的 video 元素源地址作为「第几条」的标识
     let src = '';
+    let bestVideo = null;
     if (!id) {
       let bestArea = 0;
       for (const v of document.querySelectorAll('video')) {
@@ -1568,10 +1583,33 @@ _CURRENT_VIDEO_SCRIPT = """
         if (area <= bestArea) continue;
         bestArea = area;
         src = v.currentSrc || v.src || '';
+        bestVideo = v;
       }
     }
-    return { id: id || '', src: src || '' };
-  } catch (e) { return { id: '', src: '' }; }
+    // 第三重标识：作品描述 + 作者名。抖音推荐流常把 aweme id 藏在状态里取不到、
+    // 视频 src 又是 blob:/空（无头环境更常见），但「这条视频的文案」每条都不同，
+    // 用它判断「换了一条」比空签名可靠得多。
+    let desc = '';
+    const descSels = ['[data-e2e="video-desc"]', '[data-e2e="browse-video-desc"]',
+                      '[data-e2e="video-title"]', '[data-e2e="richtext-container"]',
+                      'div[class*="video-info-detail"] span'];
+    for (const sel of descSels) {
+      const node = document.querySelector(sel);
+      if (node && node.textContent && node.textContent.trim()) { desc = node.textContent.trim().slice(0, 60); break; }
+    }
+    if (!desc) {
+      const og = document.querySelector('meta[property="og:title"]');
+      if (og && og.content) desc = String(og.content).slice(0, 60);
+    }
+    let author = '';
+    const authorSels = ['[data-e2e="video-author-name"]', '[data-e2e="browse-user-name"]',
+                        '[data-e2e="video-author"] span'];
+    for (const sel of authorSels) {
+      const node = document.querySelector(sel);
+      if (node && node.textContent && node.textContent.trim()) { author = node.textContent.trim().slice(0, 30); break; }
+    }
+    return { id: id || '', src: src || '', desc: desc || '', author: author || '' };
+  } catch (e) { return { id: '', src: '', desc: '', author: '' }; }
 })()
 """
 
