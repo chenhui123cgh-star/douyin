@@ -69,7 +69,18 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     last_checked_at TEXT,
-                    enabled INTEGER NOT NULL DEFAULT 1
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    proxy TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS proxies (
+                    address TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL DEFAULT 'http',
+                    status TEXT NOT NULL DEFAULT 'unknown',
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    region TEXT NOT NULL DEFAULT '',
+                    last_checked_at TEXT,
+                    created_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS verification_incidents (
@@ -335,6 +346,128 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             )
             connection.commit()
 
+    # ------------------------------------------------------------------ 代理
+
+    def list_proxies(self) -> List[Dict[str, object]]:
+        """代理列表（新加的排前面）。"""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT address, kind, status, latency_ms, region, last_checked_at "
+                "FROM proxies ORDER BY created_at DESC, address"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_proxies(self, addresses, kind: str = "http") -> int:
+        """批量写代理，已存在的跳过；返回真正新增的条数。"""
+        from . import proxy as proxy_module
+
+        now = utc_now()
+        added = 0
+        with self.connect() as connection:
+            for raw in addresses or []:
+                address = proxy_module.normalize(raw, kind)
+                if not address:
+                    continue
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO proxies("
+                    "address, kind, status, latency_ms, region, last_checked_at, created_at"
+                    ") VALUES(?, ?, 'unknown', 0, '', NULL, ?)",
+                    (address, kind or "http", now),
+                )
+                added += max(0, cursor.rowcount or 0)
+            connection.commit()
+        return added
+
+    @staticmethod
+    def _proxy_variants(address: str) -> List[str]:
+        """同一个代理的几种写法：调用方可能传 host:port，库里存的是 http://host:port。"""
+        from . import proxy as proxy_module
+
+        raw = str(address or "").strip()
+        variants: List[str] = []
+        if raw:
+            variants.append(raw)
+        normalized = proxy_module.normalize(raw, "http") if raw else ""
+        if normalized and normalized not in variants:
+            variants.append(normalized)
+        return variants
+
+    def set_proxy_status(
+        self, address: str, status: str, latency_ms: int = 0, region: str = ""
+    ) -> None:
+        variants = self._proxy_variants(address)
+        if not variants:
+            return
+        with self.connect() as connection:
+            for variant in variants:
+                connection.execute(
+                    "UPDATE proxies SET status = ?, latency_ms = ?, region = ?, "
+                    "last_checked_at = ? WHERE address = ?",
+                    (str(status), int(latency_ms or 0), str(region or ""), utc_now(), variant),
+                )
+            connection.commit()
+
+    def delete_proxies(self, addresses) -> int:
+        targets: List[str] = []
+        for item in addresses or []:
+            for variant in self._proxy_variants(str(item)):
+                if variant not in targets:
+                    targets.append(variant)
+        if not targets:
+            return 0
+        removed = 0
+        with self.connect() as connection:
+            for address in targets:
+                cursor = connection.execute(
+                    "DELETE FROM proxies WHERE address = ?", (address,)
+                )
+                removed += max(0, cursor.rowcount or 0)
+            connection.commit()
+        return removed
+
+    def clear_dead_proxies(self) -> int:
+        with self.connect() as connection:
+            cursor = connection.execute("DELETE FROM proxies WHERE status = 'dead'")
+            removed = max(0, cursor.rowcount or 0)
+            connection.commit()
+        return removed
+
+    def set_account_proxy(self, account_id: str, choice: str) -> None:
+        """账号级代理选择：'' = 跟随全局，'direct' = 不用代理，其它 = 具体地址。"""
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE accounts SET proxy = ?, updated_at = ? WHERE id = ?",
+                (str(choice or ""), utc_now(), str(account_id)),
+            )
+            connection.commit()
+
+    def global_proxy(self) -> str:
+        """全局默认代理地址（空 = 不使用）。"""
+        return str(self.get_setting("global_proxy", "") or "").strip()
+
+    def set_global_proxy(self, address: str) -> None:
+        """存库前统一成「带 scheme」的规范地址，和代理表里的写法保持一致。"""
+        from . import proxy as proxy_module
+
+        self.set_setting("global_proxy", proxy_module.normalize(address, "http"))
+
+    def resolve_proxy_for_account(self, account_id: str = "") -> str:
+        """某个账号最终该用哪个代理：账号指定优先，其次全局；空串表示不用代理。"""
+        choice = ""
+        if account_id:
+            with self.connect() as connection:
+                row = connection.execute(
+                    "SELECT proxy FROM accounts WHERE id = ?", (str(account_id),)
+                ).fetchone()
+            if row is not None:
+                choice = str(row["proxy"] or "").strip()
+        if choice == "direct":
+            return ""
+        if choice:
+            return choice
+        return self.global_proxy()
+
+
     @staticmethod
     def _ensure_account_columns(connection: sqlite3.Connection) -> None:
         existing = {
@@ -349,6 +482,8 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             # Existing rows must count as enabled: shipping this column must not
             # silently stop a working rotation.
             "enabled": "INTEGER NOT NULL DEFAULT 1",
+            # 代理选择：'' = 跟随全局，'direct' = 该账号不用代理，其它 = 具体代理地址
+            "proxy": "TEXT NOT NULL DEFAULT ''",
         }
         for name, declaration in additions.items():
             if name not in existing:
@@ -466,7 +601,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at, enabled
+                       note, created_at, updated_at, last_checked_at, enabled, proxy
                 FROM accounts
                 ORDER BY updated_at DESC, display_name COLLATE NOCASE
                 """
@@ -479,7 +614,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at, enabled
+                       note, created_at, updated_at, last_checked_at, enabled, proxy
                 FROM accounts WHERE id = ?
                 """,
                 (account_id,),
@@ -1623,6 +1758,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             updated_at=str(row["updated_at"]),
             last_checked_at=str(row["last_checked_at"]) if row["last_checked_at"] else None,
             enabled=bool(row["enabled"]),
+            proxy=str(row["proxy"] or "") if "proxy" in row.keys() else "",
         )
 
     @staticmethod

@@ -42,6 +42,8 @@ class AccountRecord:
     # Disabled accounts keep their session but take no part in sending or
     # collection; the flag is on by default so existing rows keep working.
     enabled: bool = True
+    # 代理选择：'' = 跟随全局，'direct' = 不用代理，其它 = 具体代理地址
+    proxy: str = ""
 
 
 @dataclass(frozen=True)

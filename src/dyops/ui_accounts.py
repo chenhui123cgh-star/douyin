@@ -33,6 +33,8 @@ class AccountsPage(QWidget):
     delete_selected_confirmed = Signal(list)
     delete_all_requested = Signal()
     enabled_changed = Signal(str, bool)
+    # 账号级代理选择变化：(账号ID, 选择值)。由主窗口落库。
+    proxy_changed = Signal(str, str)
     enable_all_requested = Signal(bool)
     refresh_requested = Signal()
     stop_requested = Signal()
@@ -200,6 +202,14 @@ class AccountsPage(QWidget):
             proxy_combo.addItem("不使用代理", "direct")
             for addr in getattr(self, "_proxy_options", []):
                 proxy_combo.addItem(addr, addr)
+            saved = str(getattr(account, "proxy", "") or "")
+            if saved and saved not in getattr(self, "_proxy_options", []):
+                # 代理已被从设置里删除时，仍然把账号原来的选择显示出来，
+                # 避免下拉静默跳回「跟随全局」造成误以为没设置过。
+                proxy_combo.addItem(saved + "（已删除）", saved)
+            saved_index = proxy_combo.findData(saved)
+            if saved_index >= 0:
+                proxy_combo.setCurrentIndex(saved_index)
             proxy_combo.blockSignals(False)
             proxy_combo.currentIndexChanged.connect(
                 lambda _i=False, aid=account.id, name=full_name, c=proxy_combo:
@@ -248,10 +258,13 @@ class AccountsPage(QWidget):
                 combo.blockSignals(False)
 
     def _on_proxy_changed(self, account_id: str, name: str, combo: QComboBox) -> None:
-        choice = combo.currentText()
+        """账号级代理选择写入数据库：'' = 跟随全局，direct = 不用代理，其它 = 具体地址。"""
+        choice = str(combo.currentData() or "")
+        self.proxy_changed.emit(str(account_id), choice)
+        label = "跟随全局" if not choice else ("不使用代理" if choice == "direct" else choice)
         show_floating_toast(
             self,
-            "账号「{}」代理已设为：{}".format(name, choice),
+            "账号「{}」代理已设为：{}".format(name, label),
             "success",
         )
 

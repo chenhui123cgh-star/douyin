@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 from . import fingerprint
 from . import window_layout
 from .config import AppConfig
+from .proxy import parse as parse_proxy
 from .models import (
     AccountProfile,
     CapturedSession,
@@ -1322,6 +1323,23 @@ class EdgeBrowserService:
         self.auto_solve_captcha = False
         # 每账号屏幕环境档案（分辨率/DPR），_new_context 里按账号取用
         self.profile_manager = ProfileManager()
+        # 代理解析回调：输入 account_id，返回代理地址（空串 = 不用代理）。
+        # 由 UI 层注入（读库），browser 层不直接依赖数据库，保持可单测。
+        self._proxy_provider = None
+
+    def set_proxy_provider(self, provider) -> None:
+        """注入「按账号取代理」的回调（callable(account_id) -> 地址字符串）。"""
+        self._proxy_provider = provider
+
+    def proxy_for(self, account_id: str = "") -> str:
+        """取该账号最终生效的代理地址；没有配置时返回空串（行为与以前完全一致）。"""
+        provider = self._proxy_provider
+        if provider is None:
+            return ""
+        try:
+            return str(provider(str(account_id or "")) or "").strip()
+        except Exception:  # noqa: BLE001 - 取代理失败不能影响开浏览器
+            return ""
 
     def set_mute_audio(self, enabled: bool) -> None:
         """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""
@@ -1357,7 +1375,7 @@ class EdgeBrowserService:
         """内核真实版本号（读 exe 版本资源，不启动浏览器）。"""
         return executable_version(self.browser_executable())
 
-    def launch_options(self, executable, headless: bool):
+    def launch_options(self, executable, headless: bool, proxy: str = ""):
         """统一的启动参数。
 
         两个关键点（都是实测踩出来的）：
@@ -1368,6 +1386,9 @@ class EdgeBrowserService:
            对自带 Chromium 传的是 `--headless=old`，而 Chrome 143 已经删掉旧无头，
            直接启动会报 "Old Headless mode has been removed"。所以这里用
            `headless=False` + `--headless=new`，既走新无头、也没有窗口。
+
+        proxy：非空时代理生效（支持 http/https/socks5，可带账号密码）；
+        为空则完全不传 proxy 参数，行为与没有这个功能时一模一样。
         """
         args = self.launch_args()
         if headless:
@@ -1377,7 +1398,7 @@ class EdgeBrowserService:
             # Chromium 会记住上次窗口位置，副屏拔掉或改分辨率后新窗口会出现在
             # 屏幕外，用户看不到也拖不回来（"窗口搬不回来"）。
             args.extend(window_layout.visible_window_args())
-        return {
+        options = {
             "executable_path": str(executable),
             "headless": False,
             "args": args,
@@ -1385,6 +1406,10 @@ class EdgeBrowserService:
             # 界面永远停在「正在启动无头浏览器」。限时后抛异常，worker 能正常报错。
             "timeout": 45_000,
         }
+        proxy_config = parse_proxy(proxy) if proxy else None
+        if proxy_config:
+            options["proxy"] = proxy_config
+        return options
 
     def launch_args(self):
         """启动 Chromium 的通用参数（静音 + 反自动化开关）。"""
@@ -2782,6 +2807,13 @@ class EdgeBrowserService:
         }
         if storage_state:
             options["storage_state"] = storage_state
+        # 代理：账号级优先，其次全局；没有配置就不传（行为和以前完全一致）。
+        # 放在 context 而不是 launch：一个浏览器实例会被多个账号共用，
+        # launch 级代理会让所有账号走同一个 IP。
+        proxy_address = self.proxy_for(account_id or "")
+        proxy_config = parse_proxy(proxy_address) if proxy_address else None
+        if proxy_config:
+            options["proxy"] = proxy_config
         context = browser.new_context(**options)
         self._apply_stealth(context, device)
         return context

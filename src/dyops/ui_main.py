@@ -100,6 +100,11 @@ class MainWindow(QMainWindow):
         self.database.recover_private_message_runs()
         self.credentials = credentials
         self.browser_service = browser_service
+        # 让浏览器层能按账号取代理（设置里的「代理IP / 全局代理」真正生效）。
+        # 没配置代理时返回空串，加代理参数的行为与以前完全一致。
+        self.browser_service.set_proxy_provider(
+            lambda account_id="": self.database.resolve_proxy_for_account(account_id)
+        )
         self.worker: Optional[BrowserTaskThread] = None
         self._success_handler: Optional[Callable[[object], None]] = None
         self._active_surface: Optional[QWidget] = None
@@ -350,6 +355,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.delete_selected_confirmed.connect(self.delete_accounts_confirmed)
         self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
         self.accounts_page.enabled_changed.connect(self.set_account_enabled)
+        self.accounts_page.proxy_changed.connect(self.set_account_proxy)
         self.accounts_page.enable_all_requested.connect(self.set_all_accounts_enabled)
         self.accounts_page.refresh_requested.connect(self.refresh_accounts)
         self.accounts_page.stop_requested.connect(self.stop_current_task)
@@ -581,6 +587,14 @@ class MainWindow(QMainWindow):
 
     def refresh_accounts(self) -> None:
         accounts = self.database.list_accounts()
+        # 代理下拉选项要在建表之前准备好：主窗口构造时 settings 先加载、
+        # proxy_list_changed 的信号还没连上，这里补一次就不会漏。
+        try:
+            self.accounts_page.set_proxy_options(
+                [str(row.get("address") or "") for row in self.database.list_proxies()]
+            )
+        except Exception:  # noqa: BLE001 - 代理读失败不该影响账号列表
+            pass
         self.accounts_page.set_accounts(accounts)
         self.video_page.set_accounts(accounts)
         self.auto_reply_page.set_accounts(accounts)
@@ -1893,6 +1907,13 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.accounts_page.operation_status.setText("备注已保存")
         self.statusBar().showMessage("备注已保存", 5000)
+
+    def set_account_proxy(self, account_id: str, choice: str) -> None:
+        """账号页选了代理：写库。'' = 跟随全局，direct = 不用代理，其它 = 具体地址。"""
+        try:
+            self.database.set_account_proxy(str(account_id), str(choice or ""))
+        except Exception as error:  # noqa: BLE001 - 写库失败只提示
+            self.statusBar().showMessage("保存代理失败：{}".format(error), 6000)
 
     def set_account_enabled(self, account_id: str, enabled: bool) -> None:
         account = self.database.get_account(account_id)
