@@ -248,7 +248,10 @@ class Kauth:
             "Content-Type": "application/json"
         }
         try:
-            response = requests.post(requestUrl, data=dataJsonAes, headers=headers)
+            # 必须加超时：requests 默认无超时会无限阻塞。启动阶段 fetch_program_notice
+            # 走到这里，一旦卡密服务器网络不通，激活窗口会一直弹不出来、程序卡死在
+            # 启动早期（进程内存停在 10MB 上下），用户看到的就是「程序没启动」。
+            response = requests.post(requestUrl, data=dataJsonAes, headers=headers, timeout=10)
             if response.status_code == 200:
                 responseJson = response.json()
                 # 解密响应数据
