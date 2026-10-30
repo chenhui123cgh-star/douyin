@@ -87,13 +87,6 @@ class AccountsPage(QWidget):
         self.refresh_button.setToolTip("刷新账号列表")
         self.refresh_button.setAccessibleName("刷新账号列表")
         self.refresh_button.clicked.connect(self._request_refresh)
-        self.find_window_button = QPushButton("找回窗口")
-        self.find_window_button.setObjectName("secondaryButton")
-        self.find_window_button.setToolTip(
-            "登录/验证窗口跑到屏幕外或被最小化时，把它搬回屏幕并置前"
-        )
-        self.find_window_button.setAccessibleName("找回验证窗口")
-        self.find_window_button.clicked.connect(self._bring_windows_back)
 
         # 宽度按文字实际需要来，不再手写死数字：固定宽度一旦小于文字宽度，
         # 布局又放不下时 Qt 会让按钮互相压盖，表现为「导入 Cook」「打开验证窗」这种截断。
@@ -107,12 +100,13 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
-            self.find_window_button,
             self.refresh_button,
         ):
             button.setFixedSize(button.sizeHint().width() + 12, 34)
 
-        # 分两行：一行放不下时按钮会重叠，宁可占一行高度也不能压盖。
+        # 分两行、每行末尾加 stretch：让每行按钮都严格左对齐、多余空间全部甩到
+        # 行尾，两行按钮起始位置完全对齐，间距统一。之前的问题正是「一行有 stretch、
+        # 一行没有」导致两行错位、第二行按钮被挤得松散。
         for button in (
             self.login_button,
             self.cookie_button,
@@ -130,12 +124,10 @@ class AccountsPage(QWidget):
             self.enable_all_button,
             self.disable_all_button,
             self.stop_button,
-            self.find_window_button,
             self.refresh_button,
         ):
             action_row2.addWidget(button)
-        # 不加 addStretch：按钮从左往右紧凑排，窗口再窄也不会把「找回窗口」推到
-        # 最右边被挤出可视区（之前加 stretch 后用户反馈「找回窗口按钮没有」）。
+        action_row2.addStretch(1)
         toolbar_layout.addLayout(action_row)
         toolbar_layout.addLayout(action_row2)
 
@@ -297,11 +289,8 @@ class AccountsPage(QWidget):
         self.enabled_changed.emit(str(account_id), item.checkState() == Qt.CheckState.Checked)
 
     def _bring_windows_back(self) -> None:
-        """把跑出屏幕/被最小化的登录、验证窗口搬回主屏并置前。
-
-        为什么手动：登录窗口是独立进程，Playwright 对象绑定在工作线程，GUI 线程
-        碰不了；这里直接走系统窗口接口，任何时刻都能救回来。
-        """
+        """已移除「找回窗口」按钮（2026-10-30 用户要求），此方法保留仅为兼容，
+        不再被界面调用。"""
         try:
             handled = window_layout.bring_windows_back()
         except Exception as error:  # noqa: BLE001 - 窗口 API 失败不该崩界面
