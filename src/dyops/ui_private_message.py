@@ -654,13 +654,15 @@ class PrivateMessagePage(QWidget):
         def field_label(text: str) -> QLabel:
             label = QLabel(text)
             label.setObjectName("fieldLabel")
-            label.setFixedWidth(96)
+            # 原来是固定 96px：「单账号上限（条）」「账号频率上限（条）」这类
+            # 7~8 个全角字会被裁成「单账号上限（条」，用户看不出单位。
+            label.setMinimumWidth(96)
             label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             return label
 
         def inline_label(text: str) -> QLabel:
             label = QLabel(text)
-            label.setFixedWidth(52)
+            label.setMinimumWidth(52)
             label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             return label
 
@@ -828,8 +830,12 @@ class PrivateMessagePage(QWidget):
         actions_grid.setHorizontalSpacing(12)
         actions_grid.setVerticalSpacing(4)
         self.follow_option = _TickCheckBox("关注目标")
-        self.like_option = _TickCheckBox("第一作品点赞")
-        self.favorite_option = _TickCheckBox("第一作品收藏")
+        # 实际行为是「从目标最新 3 条作品里随机挑一条」，不是固定第一条；
+        # 原来写「第一作品点赞」会让人以为只点最新的那条。
+        self.like_option = _TickCheckBox("作品点赞")
+        self.like_option.setToolTip("从该用户最新 3 条作品里随机挑一条点赞")
+        self.favorite_option = _TickCheckBox("作品收藏")
+        self.favorite_option.setToolTip("从该用户最新 3 条作品里随机挑一条收藏")
         self.follow_probability = self._probability_slider()
         self.like_probability = self._probability_slider()
         self.favorite_probability = self._probability_slider()
@@ -971,8 +977,11 @@ class PrivateMessagePage(QWidget):
         self.target_table.verticalHeader().hide()
         self.target_table.setAlternatingRowColors(True)
         self.target_table.horizontalHeader().setStretchLastSection(True)
-        for column, width in {0: 48, 1: 140, 2: 120, 3: 140, 4: 130, 5: 120, 6: 145, 7: 82}.items():
+        # 宽度按 1180 宽窗口配平：8 列合计 875px，刚好放进视口，状态列不再被右边缘切掉。
+        for column, width in {0: 42, 1: 140, 2: 110, 3: 120, 4: 110, 5: 120, 6: 145, 7: 88}.items():
             self.target_table.setColumnWidth(column, width)
+        # 「去重键」是内部字段（sec_uid/uid 派生），显示出来只会把状态列挤出视野。
+        self.target_table.setColumnHidden(8, True)
         target_layout.addWidget(self.target_table, 1)
         root.addWidget(target_panel, 1)
 
@@ -1151,7 +1160,9 @@ class PrivateMessagePage(QWidget):
     def set_database(self, database) -> None:
         self._database = database
         self.refresh_templates()
-        self.load_targets()
+        # 首次装载不算「运行日志」：启动时往任务日志里写一条「已加载 N 个目标」
+        # 只会让真正的发送记录被顶上去。
+        self.load_targets(preserve_status=True)
 
     def set_content_page(self, page) -> None:
         """私信内容页：启动前用来检查模板有没有未保存的修改。"""

@@ -387,7 +387,7 @@ class NurturePage(QWidget):
         self.run_table = QTableWidget(0, len(RUN_COLUMNS))
         self.run_table.setObjectName("denseResultTable")
         self.run_table.setHorizontalHeaderLabels(list(RUN_COLUMNS))
-        _configure_table(self.run_table, (56, 150, 130, 100, 80, 60, 60, 60, 60, 60, 220))
+        _configure_table(self.run_table, (56, 170, 130, 100, 90, 60, 60, 60, 60, 60, 220))
         _install_context_menu(self.run_table, self._run_table_menu)
         root.addWidget(self.run_table, 1)
 

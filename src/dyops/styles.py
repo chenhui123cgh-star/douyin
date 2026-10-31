@@ -542,6 +542,14 @@ QPushButton#primaryButton:pressed {
     background: #1e40af;
 }
 
+/* 主按钮的 ID 选择器优先级高于通用 :disabled，不单独写一条的话，
+   按钮已经不能点了却还是亮蓝色，用户会以为点了没反应。 */
+QPushButton#primaryButton:disabled {
+    background: #f8fafc;
+    color: #94a3b8;
+    border-color: #e2e8f0;
+}
+
 QPushButton#secondaryButton {
     background: #eff6ff;
     color: #1d4ed8;
@@ -551,6 +559,12 @@ QPushButton#secondaryButton {
 QPushButton#secondaryButton:hover {
     background: #dbeafe;
     border-color: #93c5fd;
+}
+
+QPushButton#secondaryButton:disabled {
+    background: #f8fafc;
+    color: #94a3b8;
+    border-color: #e2e8f0;
 }
 
 /* ============ Inputs ============ */

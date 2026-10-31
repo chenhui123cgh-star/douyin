@@ -64,12 +64,19 @@ class CommentCollectionPage(QWidget):
         self.result_table.setAlternatingRowColors(True)
         self.result_table.verticalHeader().hide()
         self.result_table.horizontalHeader().setStretchLastSection(True)
-        self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        # 评论内容不能用 Stretch：15 列固定宽已经超过面板宽度，Stretch 会被压到
+        # 只剩几十像素，正文变成「第一个是帝…」。给它固定宽，宁可横向滚动。
+        self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         for column, width in {
-            0: 52, 1: 132, 3: 145, 4: 125, 5: 105, 6: 190, 7: 130,
+            0: 52, 1: 158, 2: 300, 3: 145, 4: 125, 5: 105, 6: 190, 7: 130,
             8: 150, 9: 135, 10: 135, 11: 135, 12: 76, 13: 145, 14: 62,
         }.items():
             self.result_table.setColumnWidth(column, width)
+        # 父/根/子回复 ID、子评论数、用户 UID 是内部字段，日常看结果用不到，
+        # 默认收起（导出 CSV 仍包含它们，右键「显示全部列」可以再展开）。
+        self._compact_hidden_columns = (9, 10, 11, 12, 13)
+        for column in self._compact_hidden_columns:
+            self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
         self.result_table.horizontalHeaderItem(7).setToolTip(
             "按已有用户 ID 单独采集手机号后填写"
@@ -274,9 +281,9 @@ class CommentCollectionPage(QWidget):
         # Keep the identifier and URL compact so status and comment count
         # remain visible in the queue card at the normal window width.
         self.queue_table.setColumnWidth(1, 120)
-        self.queue_table.setColumnWidth(2, 170)
-        self.queue_table.setColumnWidth(3, 82)
-        self.queue_table.setColumnWidth(4, 72)
+        self.queue_table.setColumnWidth(2, 140)
+        self.queue_table.setColumnWidth(3, 76)
+        self.queue_table.setColumnWidth(4, 64)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         bottom.addWidget(queue_panel, 2)
@@ -479,6 +486,10 @@ class CommentCollectionPage(QWidget):
         delete_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
         delete_all = menu.addAction("删除全部")
         delete_all.setEnabled(self.result_table.rowCount() > 0)
+        show_all_columns = menu.addAction("显示全部列")
+        show_all_columns.setEnabled(any(
+            self.result_table.isColumnHidden(column) for column in range(self.result_table.columnCount())
+        ))
         action = menu.exec(self.result_table.viewport().mapToGlobal(position))
         if action is push_selected:
             self.private_message_requested.emit(self._selected_comment_rows())
@@ -498,6 +509,9 @@ class CommentCollectionPage(QWidget):
             self.comments_delete_requested.emit(selected)
         elif action is delete_all:
             self.comments_delete_requested.emit("all")
+        elif action is show_all_columns:
+            for column in range(self.result_table.columnCount()):
+                self.result_table.setColumnHidden(column, False)
 
     def _selected_comment_rows(self) -> List[Dict[str, object]]:
         selected_keys = set()
