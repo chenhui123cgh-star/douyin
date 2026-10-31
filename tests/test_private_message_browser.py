@@ -535,7 +535,7 @@ class LocalBrowserTests(unittest.TestCase):
         outcome, _ = self.send(snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
         self.assertEqual(set(self.server.actions), {"/follow/", "/commit/item/digg/", "/collect/"})
-        self.assertEqual(set(outcome.actions.values()), {"已关注成功", "接口已确认"})
+        self.assertEqual(set(outcome.actions.values()), {"已关注成功", "已点赞", "已收藏"})
         self.assertEqual(len(self.server.sent), 1)
 
     def test_recent_post_can_be_an_image_note(self):
@@ -543,13 +543,13 @@ class LocalBrowserTests(unittest.TestCase):
         outcome, _ = self.send("post_note_first", snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
         self.assertEqual(set(self.server.actions), {"/commit/item/digg/", "/collect/"})
-        self.assertEqual(set(outcome.actions.values()), {"接口已确认"})
+        self.assertEqual(set(outcome.actions.values()), {"已点赞", "已收藏"})
 
     def test_recent_post_skips_leading_item_without_post_id(self):
         snapshot = dict(self.snapshot, actions={"like": 100})
         outcome, _ = self.send("post_junk_first", snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
-        self.assertEqual(outcome.actions["like"], "接口已确认")
+        self.assertEqual(outcome.actions["like"], "已点赞")
         self.assertEqual(self.server.actions, ["/commit/item/digg/"])
 
     def test_only_the_newest_three_posts_are_considered(self):
@@ -569,14 +569,14 @@ class LocalBrowserTests(unittest.TestCase):
         snapshot = dict(self.snapshot, actions={"like": 100})
         outcome, _ = self.send("post_slow_render", snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
-        self.assertEqual(outcome.actions["like"], "接口已确认")
+        self.assertEqual(outcome.actions["like"], "已点赞")
         self.assertEqual(self.server.opened, ["/video/7001"])
 
     def test_missing_recent_post_reports_reason_instead_of_silent_skip(self):
         snapshot = dict(self.snapshot, actions={"like": 100})
         outcome, _ = self.send("post_empty", snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
-        self.assertEqual(outcome.actions["like"], "未执行：该用户没有可打开的作品")
+        self.assertEqual(outcome.actions["like"], "未执行：这个号没有能点开的作品")
         self.assertEqual(self.server.actions, [])
 
     def test_legacy_follow_button_markup_still_works(self):
@@ -599,7 +599,7 @@ class LocalBrowserTests(unittest.TestCase):
         snapshot = dict(self.snapshot, actions={"follow": 100})
         outcome, _ = self.send("follow_limited_always", snapshot=snapshot)
         self.assertEqual(outcome.state, "sent", outcome.error)
-        self.assertIn("抖音网页端拒绝关注", outcome.actions["follow"])
+        self.assertIn("没关注上", outcome.actions["follow"])
         # The toast the operator would have seen must survive into the reason.
         self.assertIn("啊哦，服务器打瞌睡了", outcome.actions["follow"])
         self.assertEqual(self.server.follow_calls, 2)

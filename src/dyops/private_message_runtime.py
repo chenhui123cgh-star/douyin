@@ -143,8 +143,11 @@ class PrivateMessageRunner:
                         STATE_LABELS[outcome.state], "，" + outcome.error if outcome.error else "",
                     ))
                     if outcome.actions:
+                        # 一条动作一行：日志面板窄，挤在一行会被横向截断，
+                        # 「点赞成功、关注失败」这种差异反而看不清。
                         labels = {"follow": "关注", "like": "点赞", "favorite": "收藏"}
-                        progress("附加动作：" + "；".join("{}={}".format(labels.get(k, k), v) for k, v in outcome.actions.items()))
+                        for key, value in outcome.actions.items():
+                            progress("附加动作 · {}：{}".format(labels.get(key, key), value))
                     if account and outcome.session_status:
                         status = SessionStatus(outcome.session_status)
                         self.database.set_session_status(account.id, status)

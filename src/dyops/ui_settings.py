@@ -95,12 +95,9 @@ class SettingsPage(QWidget):
         gform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.global_proxy_combo = QComboBox()
         self.global_proxy_combo.addItem("不使用代理", "")
+        self.global_proxy_combo.addItem("手动输入代理…", "__manual__")
         gform.addRow("默认代理", self.global_proxy_combo)
-        gtip = QLabel("所有未单独绑定代理的账号默认走这个 IP；账号管理里可以给单个账号另指定。")
-        gtip.setObjectName("mutedLabel")
-        gtip.setWordWrap(True)
         global_lay.addLayout(gform)
-        global_lay.addWidget(gtip)
         save_row = QHBoxLayout()
         save_row.addStretch(1)
         self.save_global_btn = QPushButton("保存全局设置")
@@ -117,16 +114,6 @@ class SettingsPage(QWidget):
         title = QLabel("代理提取")
         title.setObjectName("panelTitle")
         fetch_lay.addWidget(title)
-
-        intro = QLabel(
-            "代理 IP = 给账号换一个上网出口。不用也没关系：一个都不配，就是直接连网，"
-            "所有功能照常可用。\n"
-            "有代理服务商：把后台的「提取链接」粘进来点「提取 IP」；没有的话点「手动添加」"
-            "逐个填 IP:端口就行。"
-        )
-        intro.setObjectName("mutedLabel")
-        intro.setWordWrap(True)
-        fetch_lay.addWidget(intro)
 
         form = QFormLayout()
         form.setSpacing(10)
@@ -189,13 +176,8 @@ class SettingsPage(QWidget):
         for column, width in ((1, 90), (2, 110), (3, 100), (4, 180)):
             h.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
             self.proxy_table.setColumnWidth(column, width)
-        # 空表格上方盖一句人话：小白看到一张空表不知道下一步该干嘛。
-        self.proxy_empty_hint = QLabel(
-            "还没有代理。\n\n"
-            "不懂代理可以不管这一页 —— 一个都不配，程序照样正常用。\n"
-            "要用的话：点左边「提取 IP」批量拉，或「手动添加」填一个 IP:端口。",
-            self.proxy_table.viewport(),
-        )
+        # 空表格只留一句占位，不再堆解释文案（设置页应当一眼看完）。
+        self.proxy_empty_hint = QLabel("还没有代理", self.proxy_table.viewport())
         self.proxy_empty_hint.setObjectName("mutedLabel")
         self.proxy_empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.proxy_empty_hint.setAttribute(
@@ -305,21 +287,22 @@ class SettingsPage(QWidget):
         pform.setSpacing(10)
         pform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        self.auto_reply_channels_spin = QSpinBox()
-        self.auto_reply_channels_spin.setRange(0, 6)
-        self.auto_reply_channels_spin.setSpecialValueText("自动（按本机推荐）")
-        self.auto_reply_channels_spin.setSuffix(" 路")
-        # 不加限制会被 QFormLayout 拉成整行宽，看着像个坏掉的文本框
-        self.auto_reply_channels_spin.setMaximumWidth(260)
-        pform.addRow("自动回复同时运行", self.auto_reply_channels_spin)
+        # 用下拉而不是数字框：数字框只有一个数字、看不出可选范围，
+        # 看上去像「没有选项」。下拉把「自动 + 1~N 路」全列出来，点开就知道能选几个。
+        self.auto_reply_channels_combo = QComboBox()
+        self.auto_reply_channels_combo.setMaximumWidth(260)
+        pform.addRow("自动回复同时运行", self.auto_reply_channels_combo)
 
-        self.nurture_channels_spin = QSpinBox()
-        self.nurture_channels_spin.setRange(0, 4)
-        self.nurture_channels_spin.setSpecialValueText("自动（按本机推荐）")
-        self.nurture_channels_spin.setSuffix(" 路")
-        self.nurture_channels_spin.setMaximumWidth(260)
-        pform.addRow("自动养号同时运行", self.nurture_channels_spin)
+        self.nurture_channels_combo = QComboBox()
+        self.nurture_channels_combo.setMaximumWidth(260)
+        pform.addRow("自动养号同时运行", self.nurture_channels_combo)
         p_lay.addLayout(pform)
+        self._fill_channel_combo(
+            self.auto_reply_channels_combo, 6, self._recommended_channels("auto_reply")
+        )
+        self._fill_channel_combo(
+            self.nurture_channels_combo, 4, self._recommended_channels("nurture")
+        )
 
         self.hardware_label = QLabel("—")
         self.hardware_label.setObjectName("mutedLabel")
@@ -328,8 +311,8 @@ class SettingsPage(QWidget):
 
         ptip = QLabel(
             "每一路并行都会独立开一个无头浏览器（约 700~900MB 内存）。开太多会把内存吃满、"
-            "页面加载超时，反而更慢。养号要解码视频、更吃 CPU，所以推荐值比自动回复更保守。"
-            "填 0 = 自动按本机内存和 CPU 核数推荐。"
+            "页面加载超时，反而更慢；养号要解码视频、更吃 CPU，所以推荐值比自动回复更保守。"
+            "选「自动」就按本机内存和 CPU 核数推荐。"
         )
         ptip.setObjectName("mutedLabel")
         ptip.setWordWrap(True)
@@ -350,6 +333,7 @@ class SettingsPage(QWidget):
         self.tabs.addTab(tab3, "运行")
 
         # 信号
+        self.global_proxy_combo.currentIndexChanged.connect(self._on_global_combo_changed)
         self.save_global_btn.clicked.connect(self._on_save_global)
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
         self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
@@ -385,8 +369,12 @@ class SettingsPage(QWidget):
             nurture_channels = int(str(self._database.get_setting("nurture_channels", "0")).strip() or 0)
         except (TypeError, ValueError):
             auto_channels, nurture_channels = 0, 0
-        self.auto_reply_channels_spin.setValue(max(0, min(6, auto_channels)))
-        self.nurture_channels_spin.setValue(max(0, min(4, nurture_channels)))
+        self.auto_reply_channels_combo.setCurrentIndex(
+            max(0, self.auto_reply_channels_combo.findData(max(0, min(6, auto_channels))))
+        )
+        self.nurture_channels_combo.setCurrentIndex(
+            max(0, self.nurture_channels_combo.findData(max(0, min(4, nurture_channels))))
+        )
         self.refresh_hardware_hint()
 
     def refresh_hardware_hint(self) -> None:
@@ -396,10 +384,38 @@ class SettingsPage(QWidget):
         except Exception:
             self.hardware_label.setText("本机配置读取失败，已按保守值（2 路 / 1 路）运行")
 
+    @staticmethod
+    def _recommended_channels(kind: str) -> int:
+        """本机推荐的通道数；读不到配置就退回保守值。"""
+        try:
+            value = (
+                hardware.recommend_auto_reply()
+                if kind == "auto_reply"
+                else hardware.recommend_nurture()
+            )
+            return max(1, int(value))
+        except Exception:
+            return 2 if kind == "auto_reply" else 1
+
+    @staticmethod
+    def _fill_channel_combo(combo: QComboBox, maximum: int, recommended: int) -> None:
+        """「自动」+ 1~N 路，全部列成可点选项。"""
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("自动（推荐 {} 路）".format(recommended), 0)
+        for value in range(1, maximum + 1):
+            combo.addItem("{} 路".format(value), value)
+        combo.blockSignals(False)
+
+    @staticmethod
+    def _select_channel(combo: QComboBox, value: int) -> None:
+        index = combo.findData(int(value))
+        combo.setCurrentIndex(index if index >= 0 else 0)
+
     def _apply_recommend_channels(self) -> None:
         """把两个通道数重置为「自动（按本机推荐）」，用户再点保存才生效。"""
-        self.auto_reply_channels_spin.setValue(0)
-        self.nurture_channels_spin.setValue(0)
+        self.auto_reply_channels_combo.setCurrentIndex(0)
+        self.nurture_channels_combo.setCurrentIndex(0)
         self.refresh_hardware_hint()
         show_floating_toast(self, "已填入本机推荐值，点「保存」后生效")
 
@@ -408,17 +424,16 @@ class SettingsPage(QWidget):
             show_floating_toast(self, "数据库未就绪，无法保存。", "error")
             return
         enabled = self.parallel_check.isChecked()
+        auto_setting = int(self.auto_reply_channels_combo.currentData() or 0)
+        nurture_setting = int(self.nurture_channels_combo.currentData() or 0)
         self._database.set_setting("parallel_enabled", "1" if enabled else "0")
-        self._database.set_setting("auto_reply_channels", str(self.auto_reply_channels_spin.value()))
-        self._database.set_setting("nurture_channels", str(self.nurture_channels_spin.value()))
+        self._database.set_setting("auto_reply_channels", str(auto_setting))
+        self._database.set_setting("nurture_channels", str(nurture_setting))
         if not enabled:
             message = "已保存：关闭多账号并行，账号将逐个执行"
         else:
-            try:
-                auto_value = self.auto_reply_channels_spin.value() or hardware.recommend_auto_reply()
-                nurture_value = self.nurture_channels_spin.value() or hardware.recommend_nurture()
-            except Exception:
-                auto_value, nurture_value = 2, 1
+            auto_value = auto_setting or self._recommended_channels("auto_reply")
+            nurture_value = nurture_setting or self._recommended_channels("nurture")
             message = "已保存：自动回复 {} 路、自动养号 {} 路并行（下次启动生效）".format(
                 auto_value, nurture_value
             )
@@ -681,16 +696,57 @@ class SettingsPage(QWidget):
         self.global_proxy_combo.addItem("不使用代理", "")
         for addr in self._proxies:
             self.global_proxy_combo.addItem(addr, addr)
-        idx = self.global_proxy_combo.findData(current)
-        self.global_proxy_combo.setCurrentIndex(max(0, idx))
+        self.global_proxy_combo.addItem("手动输入代理…", "__manual__")
+        index = self.global_proxy_combo.findData(current) if current else 0
+        self.global_proxy_combo.setCurrentIndex(max(0, index))
         self.global_proxy_combo.blockSignals(False)
         self.proxy_list_changed.emit(list(self._proxies))
+
+    def _select_global_proxy(self, address: str) -> None:
+        index = self.global_proxy_combo.findData(str(address or ""))
+        self.global_proxy_combo.setCurrentIndex(index if index >= 0 else 0)
+
+    def _on_global_combo_changed(self, _index: int) -> None:
+        """选中「手动输入代理…」时当场填一个，不必先添加到池子再回来选。"""
+        if str(self.global_proxy_combo.currentData() or "") != "__manual__":
+            return
+        previous = ""
+        if self._database is not None:
+            try:
+                previous = str(self._database.global_proxy() or "")
+            except Exception:  # noqa: BLE001
+                previous = ""
+        text, accepted = QInputDialog.getText(
+            self,
+            "手动输入代理",
+            "填 IP:端口，也可以带账号密码（user:pass@IP:端口）：",
+        )
+        raw = str(text or "").strip()
+        normalized = proxy_module.normalize(raw, self._proxy_kind()) if accepted and raw else ""
+        if not normalized:
+            if accepted and raw:
+                show_floating_toast(
+                    self, "这个地址格式不对。正确写法：1.2.3.4:8080（IP:端口）", "error"
+                )
+            # 取消或填错都退回原来的选择，不能留下一个「手动输入…」的假值。
+            self._select_global_proxy(previous)
+            return
+        if self._database is not None:
+            self._database.add_proxies([normalized], self._proxy_kind())
+        self._load_proxies()
+        self._select_global_proxy(normalized)
+        show_floating_toast(
+            self, "已添加 {}，点「保存全局设置」后生效".format(normalized)
+        )
 
     def _on_save_global(self) -> None:
         """保存全局默认代理：写入 app_settings，浏览器开新窗口时按它生效。"""
         if self._database is None:
             return
         address = str(self.global_proxy_combo.currentData() or "")
+        if address == "__manual__":
+            show_floating_toast(self, "请先选一个代理，或用「手动输入代理…」添加。", "warning")
+            return
         self._database.set_global_proxy(address)
         show_floating_toast(
             self,

@@ -150,6 +150,31 @@ class MessageUiTests(unittest.TestCase):
         finally:
             PrivateMessagePage.SETTINGS_OVERRIDE = original
 
+    def test_finish_message_is_written_once(self):
+        """运行线程已经写过结束语时，界面不能再补一条，也不能插「已加载 N 个目标」。
+
+        真机日志原来会出现「私信任务完成 → 已加载 5 个评论用户目标 → 私信任务结束」，
+        看起来像任务结束又重启了一次。
+        """
+        page = self.page
+        page.task_log_panel.clear()
+        page.reload_progress("私信任务完成：1 条消息均收到确认回执。")
+        page.apply_run_result({"sent": 1, "failed": 0, "unknown": 0, "needs_human": 0, "reason": ""})
+        page.task_log_panel.flush()
+        text = page.task_log_panel.output.toPlainText()
+        self.assertEqual(text.count("私信任务完成"), 1, text)
+        self.assertNotIn("私信任务结束", text)
+        self.assertNotIn("已加载", text)
+
+        # 运行线程没说结束（例如异常路径）时，界面仍要补一句收尾。
+        page.task_log_panel.clear()
+        page._last_status = ""
+        page.apply_run_result({"sent": 3, "failed": 1, "unknown": 0, "needs_human": 0, "reason": ""})
+        page.task_log_panel.flush()
+        text = page.task_log_panel.output.toPlainText()
+        self.assertEqual(text.count("私信任务结束"), 1, text)
+        self.assertIn("已发送 3", text)
+
     def test_new_parameters_persist_and_restore(self):
         """每日上限、轮换方式、重试与熔断参数都要能存下来并读回来。"""
         page = self.page

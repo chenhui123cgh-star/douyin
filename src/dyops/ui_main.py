@@ -673,8 +673,7 @@ class MainWindow(QMainWindow):
         account_cap = config.get("account_limit") or 0
         global_cap = config.get("global_limit") or 0
         self.private_message_page.append_task_log(
-            "无头发送已启动：本次计划 {} 条；单账号上限 {}，全局上限 {}，间隔 {}-{} 秒；"
-            "验证码先自动尝试，未通过则打开可见浏览器供人工处理；成败以 /message/send 回执为准。".format(
+            "私信任务已启动：本次计划 {} 条；单账号上限 {}，全局上限 {}，间隔 {}-{} 秒。".format(
                 len(plan),
                 "不限" if not account_cap else account_cap,
                 "不限" if not global_cap else global_cap,

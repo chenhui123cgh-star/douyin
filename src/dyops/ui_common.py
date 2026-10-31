@@ -501,7 +501,7 @@ class CollectionLogPanel(QFrame):
         self.output.setObjectName("collectionLogOutput")
         self.output.setReadOnly(True)
         self.output.setOpenExternalLinks(False)
-        self.output.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
+        self.output.setLineWrapMode(QTextBrowser.LineWrapMode.WidgetWidth)
         self._max_lines = 3000
         self.output.document().setMaximumBlockCount(self._max_lines)
         self.output.installEventFilter(self)

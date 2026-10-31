@@ -1269,7 +1269,11 @@ class PrivateMessagePage(QWidget):
 
     def apply_run_result(self, result: object) -> None:
         result = result if isinstance(result, dict) else {}
-        self.load_targets()
+        # 只刷表格，不写「已加载 N 个目标」：收尾信息已经由运行线程写过一次，
+        # 这里再写一条会让日志出现「完成 → 已加载 N 个目标 → 任务结束」的假重启。
+        self.load_targets(preserve_status=True)
+        if str(getattr(self, "_last_status", "")).startswith("私信任务"):
+            return
         self._set_status(
             "私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}。{reason}".format(
                 sent=result.get("sent", 0), failed=result.get("failed", 0),

@@ -959,7 +959,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 rendered = page.locator("[data-e2e='user-post-list']").count() > 0
             except Exception:
                 rendered = False
-            return "该用户没有可打开的作品" if rendered else "主页未渲染完成，无法定位作品"
+            return "这个号没有能点开的作品" if rendered else "主页没加载出来，找不到作品"
         samples = []
         try:
             anchors = page.locator("[data-e2e='user-post-list'] a")
@@ -1139,7 +1139,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             payload = None
         if isinstance(payload, dict) and payload.get("status_code") not in (None, 0):
             return "接口拒绝（status_code={}）".format(payload.get("status_code"))
-        return "接口已确认"
+        # 接口 200 = 这次点赞/收藏确实写进去了；用动作本身说话，别再让用户读「接口已确认」。
+        return {"like": "已点赞", "favorite": "已收藏"}.get(action, "已完成")
 
     FOLLOW_MAX_ROUNDS = 3
     # Clicking a freshly hydrated button can stall past the 5 s context default
@@ -1390,13 +1391,13 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                             detail or "403", delay))
                         pause.wait(delay, stop)
                     continue
-                self._blocked_actions["follow"] = "抖音网页端拒绝关注（{}，没有验证码可过）".format(detail or "403")
+                self._blocked_actions["follow"] = "抖音拒绝关注（{}）".format(detail or "未说明原因")
                 progress(
-                    "关注未成功：抖音网页端拒绝关注（{}，接口 403 但没有验证码弹窗）；"
-                    "本次运行不再尝试关注，私信与点赞收藏照常".format(detail or "403")
+                    "关注没成功：抖音拒绝了关注请求（{}）；本次运行不再尝试关注，"
+                    "私信与点赞收藏照常".format(detail or "未说明原因")
                 )
-                outcome.actions["follow"] = "未成功：抖音网页端拒绝关注（{}）；后续目标跳过，下次运行自动重试".format(
-                    detail or "403")
+                outcome.actions["follow"] = "没关注上（{}）；本次不再尝试，下次运行自动重试".format(
+                    detail or "抖音拒绝")
                 return
             if verdict == "missing":
                 outcome.actions["follow"] = "未执行：{}".format(detail)
