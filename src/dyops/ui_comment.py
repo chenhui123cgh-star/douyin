@@ -285,6 +285,8 @@ class CommentCollectionPage(QWidget):
 
         self._database = None
         self._comment_rows: List[Dict[str, object]] = []
+        # 表格里当前显示的行（筛选后）；推送/导出都按它来
+        self._visible_rows: List[Dict[str, object]] = []
         self._queue_rows: List[Dict[str, object]] = []
         # 当前表格里已渲染的评论键，用于采集过程中只追加新行
         self._rendered_keys: set = set()
@@ -470,7 +472,7 @@ class CommentCollectionPage(QWidget):
         push_selected = menu.addAction("推送选中到私信任务")
         push_all = menu.addAction("推送当前结果到私信任务")
         push_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
-        push_all.setEnabled(bool(self._comment_rows))
+        push_all.setEnabled(bool(self._visible_rows))
         menu.addSeparator()
         select_all = menu.addAction("全选")
         delete_selected = menu.addAction("删除选中")
@@ -481,7 +483,8 @@ class CommentCollectionPage(QWidget):
         if action is push_selected:
             self.private_message_requested.emit(self._selected_comment_rows())
         elif action is push_all:
-            self.private_message_requested.emit(list(self._comment_rows))
+            # 「当前结果」= 表格里现在看到的那批（已按筛选过滤），不是全部历史评论。
+            self.private_message_requested.emit(list(self._visible_rows))
         elif action is select_all:
             self.result_table.selectAll()
         elif action is delete_selected:
@@ -507,7 +510,7 @@ class CommentCollectionPage(QWidget):
                     str(comment_item.data(Qt.ItemDataRole.UserRole) or ""),
                 ))
         return [
-            row for row in self._comment_rows
+            row for row in self._visible_rows
             if (str(row.get("aweme_id") or ""), str(row.get("comment_id") or "")) in selected_keys
         ]
 
@@ -517,10 +520,6 @@ class CommentCollectionPage(QWidget):
 
     def apply_filters(self) -> None:
         rows = list(self._comment_rows)
-        sequence_by_key = {
-            (str(row.get("aweme_id") or ""), str(row.get("comment_id") or "")): index
-            for index, row in enumerate(self._comment_rows, start=1)
-        }
         now = datetime.now().timestamp()
         time_filter = str(self.time_filter.currentData() or "all")
         if time_filter == "day":
@@ -568,10 +567,13 @@ class CommentCollectionPage(QWidget):
             rows = [row for row in rows if excludes not in str(row.get("content") or "").casefold()]
         self._rendered_keys = set()
         self._row_index_by_key = {}
+        # 表格当前可见的行（= 筛选后的结果）。右键「推送当前结果」和导出都以它为准，
+        # 序号也按这里的顺序从 1 连续编号：筛选后应该看到 1、2、3，而不是原来的 1、5、9。
+        self._visible_rows = rows
         self.result_table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
-            self._fill_row(row_index, row, sequence_by_key.get(key, row_index + 1))
+            self._fill_row(row_index, row, row_index + 1)
             self._rendered_keys.add(key)
             self._row_index_by_key[key] = row_index
 
@@ -657,6 +659,9 @@ class CommentCollectionPage(QWidget):
             merged.append(incoming.get(key, row))
         merged.extend(new_rows)
         self._comment_rows = merged
+        # 增量更新只在「没有筛选」时走，此时可见行就是全部；同步过去，
+        # 否则采集过程中右键推送会漏掉刚进来的新行。
+        self._visible_rows = list(merged)
 
         if new_rows:
             base = self.result_table.rowCount()

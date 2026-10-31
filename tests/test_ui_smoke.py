@@ -848,7 +848,8 @@ class CollectionLogTests(unittest.TestCase):
             window.comment_page.contains_filter.clear()
             self.assertEqual(window.comment_page.result_table.rowCount(), 2)
             window.comment_page.contains_filter.setText("其他")
-            self.assertEqual(window.comment_page.result_table.item(0, 0).text(), "2")
+            # 筛选后按当前可见顺序重新编号：只有一行时就是 1，而不是它原来的 2。
+            self.assertEqual(window.comment_page.result_table.item(0, 0).text(), "1")
             window.comment_page.contains_filter.clear()
             window.comment_page.set_comments([])
             self.assertFalse(window.comment_page.filter_panel.isHidden())

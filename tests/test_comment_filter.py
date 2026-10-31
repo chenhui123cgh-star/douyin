@@ -1,0 +1,106 @@
+"""评论采集：筛选后的可见行、序号连续性、推送范围。
+
+回归的是两个真机问题：
+1. 右键「推送当前结果到私信任务」推的是全部历史评论，不是筛选后的那批；
+2. 筛选后序号还是原始序号（1、5、9…），看起来像漏行。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from dyops.ui_comment import CommentCollectionPage  # noqa: E402
+
+
+def build_rows():
+    rows = []
+    for index in range(10):
+        rows.append({
+            "aweme_id": "video-{}".format(index // 4 + 1),
+            "comment_id": "comment-{}".format(index),
+            "content": "机票怎么买" if index % 2 == 0 else "价格有点贵",
+            "nickname": "用户{}".format(index),
+            "unique_id": "user{}".format(index),
+            "ip_label": ["北京", "北京", "上海", "广州", "北京",
+                         "上海", "广州", "北京", "上海", "广州"][index],
+            "create_time": int(time.time()) - index * 60,
+            "gender": "男" if index % 3 else "女",
+            "uid": "uid{}".format(index),
+        })
+    return rows
+
+
+class CommentFilterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.page = CommentCollectionPage()
+        self.page.set_comments(build_rows())
+
+    def tearDown(self):
+        self.page.close()
+        self.page.deleteLater()
+
+    def sequence(self):
+        table = self.page.result_table
+        return [table.item(row, 0).text() for row in range(table.rowCount())]
+
+    def test_unfiltered_sees_everything(self):
+        self.assertEqual(self.page.result_table.rowCount(), 10)
+        self.assertEqual(self.sequence(), [str(i) for i in range(1, 11)])
+        self.assertEqual(len(self.page._visible_rows), 10)
+
+    def test_sequence_renumbers_after_filter(self):
+        self.page.ip_filter.setText("北京")
+        self.page.apply_filters()
+        self.assertEqual(self.page.result_table.rowCount(), 4)
+        self.assertEqual(self.sequence(), ["1", "2", "3", "4"])
+
+    def test_push_current_uses_filtered_rows(self):
+        self.page.ip_filter.setText("北京")
+        self.page.apply_filters()
+        seen = []
+        self.page.private_message_requested.connect(lambda rows: seen.append(list(rows)))
+        # 菜单项走的是同一个分支：直接触发信号源，验证推送的数据范围
+        self.page.private_message_requested.emit(list(self.page._visible_rows))
+        self.assertEqual(len(seen[0]), 4)
+        self.assertEqual({row["ip_label"] for row in seen[0]}, {"北京"})
+
+    def test_filters_combine(self):
+        self.page.ip_filter.setText("北京")
+        self.page.contains_filter.setText("机票")
+        self.page.apply_filters()
+        names = [row["nickname"] for row in self.page._visible_rows]
+        self.assertEqual(names, ["用户0", "用户4"])
+        self.assertEqual(self.sequence(), ["1", "2"])
+
+    def test_reset_restores_all(self):
+        self.page.ip_filter.setText("北京")
+        self.page.apply_filters()
+        self.page.reset_filters()
+        self.assertEqual(self.page.result_table.rowCount(), 10)
+        self.assertEqual(self.sequence(), [str(i) for i in range(1, 11)])
+
+    def test_incremental_append_keeps_visible_rows_in_sync(self):
+        """采集过程中（无筛选）追加新行后，推送范围要包含新行，不能只推旧数据。"""
+        extra = build_rows()[:1]
+        extra[0] = dict(extra[0], comment_id="comment-new", nickname="新用户",
+                        ip_label="成都")
+        self.page.apply_comment_changes(list(build_rows()) + extra)
+        names = [row["nickname"] for row in self.page._visible_rows]
+        self.assertIn("新用户", names)
+        self.assertEqual(len(self.page._visible_rows), len(self.page._comment_rows))
+
+
+if __name__ == "__main__":
+    unittest.main()

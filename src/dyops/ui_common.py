@@ -536,10 +536,49 @@ class CollectionLogPanel(QFrame):
         self._max_lines = value
         self.output.document().setMaximumBlockCount(value)
 
+    # 日志级别判定用的关键词表。判定顺序固定为 错误 > 状态 > 警告 > 成功 > 信息。
+    _ERROR_WORDS = ("失败", "错误", "异常", "error", "failed")
+    _WARN_WORDS = ("警告", "注意", "上限", "跳过", "验证", "等待", "拒绝", "超时", "暂停")
+    _SUCCESS_WORDS = (
+        "成功", "完成", "已收到", "新增", "就绪", "已发送", "已通过", "已点赞", "已收藏",
+    )
+    # 用户自己按的暂停 / 继续 / 停止：是状态变化，不是异常
+    _STATE_WORDS = ("已暂停", "已继续", "已停止", "暂停中", "恢复运行", "继续执行")
+
+    @classmethod
+    def _level_for(cls, message: str) -> str:
+        """一条日志该显示成哪个级别。
+
+        关键词是「包含」匹配，所以必须先把否定和零值摘掉：不处理的话
+        「未成功」会命中「成功」（暂停后连续失败被标成绿色），
+        「失败 0」会命中「失败」（一切正常的收尾日志被标红）。
+        """
+        lowered = str(message or "").lower()
+        probe = (
+            lowered
+            .replace("未成功", "未达标")
+            .replace("没有成功", "未达标")
+            .replace("不成功", "未达标")
+            .replace("未完成", "未做完")
+        )
+        # 「失败 0」「失败：0」是计数而不是失败
+        probe = re.sub(r"失败\s*[:：]?\s*0(?!\d)", "", probe)
+        if any(word in probe for word in cls._ERROR_WORDS):
+            return "错误"
+        if any(word in lowered for word in cls._STATE_WORDS):
+            # 暂停本身不是问题；只有伴随验证/警告才升级，避免"验证导致暂停"被藏起来
+            if any(word in probe for word in ("验证", "警告", "注意")):
+                return "警告"
+            return "信息"
+        if any(word in probe for word in cls._WARN_WORDS):
+            return "警告"
+        if any(word in probe for word in cls._SUCCESS_WORDS):
+            return "成功"
+        return "信息"
+
     def append(self, message: str) -> None:
         message = self._sanitize_message(str(message or ""))
         timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
-        lowered = message.lower()
         # 先取主题语义色（浅色用深色、深色用亮色），避免亮色在浅色日志面板上刺眼
         try:
             from . import theme as _theme
@@ -553,14 +592,10 @@ class CollectionLogPanel(QFrame):
             danger, warn, success, info = "#dc2626", "#d97706", "#16a34a", "#2563eb"
             body_default, ts_color = "#334155", "#64748b"
 
-        if any(word in lowered for word in ("失败", "错误", "异常", "error", "failed")):
-            level, accent = "错误", danger
-        elif any(word in lowered for word in ("警告", "注意", "上限", "跳过", "验证", "等待")):
-            level, accent = "警告", warn
-        elif any(word in lowered for word in ("成功", "完成", "已收到", "新增", "就绪")):
-            level, accent = "成功", success
-        else:
-            level, accent = "信息", info
+        level = self._level_for(message)
+        accent = {
+            "错误": danger, "警告": warn, "成功": success, "信息": info,
+        }.get(level, info)
         message_color = accent if level in ("错误", "警告") else body_default
         formatted = escape(message)
         line = (
