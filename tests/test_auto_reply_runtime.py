@@ -234,6 +234,45 @@ class AutoReplyRunnerTests(unittest.TestCase):
     def test_template_lines_ignore_blank_rows(self):
         self.assertEqual(template_lines("你好\n\n在的\n   "), ["你好", "在的"])
 
+    def test_stale_unread_does_not_trigger_second_reply(self):
+        """回完之后列表里的未读角标还亮着，不能每轮再回一遍（真机 34 秒内连回两次）。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job(lines=lines))                     # 基线
+        transport.conversations = [conversation("张三", "你好，多少钱？")]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        for _ in range(3):                                               # 角标一直不消失
+            stats = self._run(transport, self._job(lines=lines))
+            self.assertEqual(stats["replied"], 0)
+        self.assertEqual(len(transport.sent), 1)
+        self.assertTrue(any("已经回过" in line for line in self.logs))
+
+    def test_replies_again_after_peer_sends_something_new(self):
+        """同一个会话，对方真发了新内容时仍然要回。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job(lines=lines))
+        transport.conversations = [conversation("张三", "你好，多少钱？")]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        transport.conversations = [conversation("张三", "那能便宜点吗")]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        self.assertEqual(len(transport.sent), 2)
+
+    def test_card_text_is_not_treated_as_new_message(self):
+        """引导文案是自己发的第二条消息，摘要变成它时不能再回一次。"""
+        lines = ["你好，在的"]
+        config = {"send_card": 1, "card_title": "挖客云资料", "card_url": "追加", "card_delay_seconds": 0.0}
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        self._run(transport, self._job(config, lines=lines))
+        transport.conversations = [conversation("张三", "你好，多少钱？")]
+        self.assertEqual(self._run(transport, self._job(config, lines=lines))["replied"], 1)
+        self.assertEqual(transport.sent[-1], "挖客云资料 追加")
+        # 列表摘要变成刚发出去的引导文案，未读角标还在
+        transport.conversations = [conversation("张三", "挖客云资料 追加", unread=1)]
+        stats = self._run(transport, self._job(config, lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        self.assertEqual(len(transport.sent), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

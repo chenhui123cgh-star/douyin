@@ -389,7 +389,8 @@ class NurturePage(QWidget):
         self.run_table.setHorizontalHeaderLabels(list(RUN_COLUMNS))
         # 「原因」列吃剩余宽度：11 列固定宽合计超过面板，横向滚动会让最右的
         # 原因（账号为什么停）永远看不到。其余列压窄，原因列自适应。
-        _configure_table(self.run_table, (44, 142, 110, 88, 76, 52, 52, 52, 52, 60, 160))
+        # 序号放得下三位数、开始时间放得下「2026-10-31 10:28:18」（实测需 153px）。
+        _configure_table(self.run_table, (56, 156, 110, 88, 76, 52, 52, 52, 52, 60, 160))
         self.run_table.horizontalHeader().setSectionResizeMode(10, QHeaderView.ResizeMode.Stretch)
         _install_context_menu(self.run_table, self._run_table_menu)
         root.addWidget(self.run_table, 1)

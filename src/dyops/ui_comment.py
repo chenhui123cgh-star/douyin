@@ -68,13 +68,15 @@ class CommentCollectionPage(QWidget):
         # 于是内容列永远拿得到剩下的空间，窗口多宽就显示多宽，不再横向滚动。
         self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for column, width in {
-            0: 44, 1: 118, 3: 104, 4: 96, 5: 80, 6: 140, 14: 56,
+            # 序号要放得下四位数、发布时间要放得下「2026-10-31 10:28」，
+            # 窄一点就会显示成「12…」，看不出来是第几条。
+            0: 56, 1: 142, 3: 104, 4: 118, 5: 104, 14: 44,
         }.items():
             self.result_table.setColumnWidth(column, width)
-        # 手机号（多为空，单独采集才有）、视频 ID、父/根/子回复 ID、子评论数、
+        # 手机号（多为空，单独采集才有）、简介、视频 ID、父/根/子回复 ID、子评论数、
         # 用户 UID 都是内部或低频字段，默认收起；导出 CSV 仍包含，
         # 右键「显示全部列」可以再展开。
-        self._compact_hidden_columns = (7, 8, 9, 10, 11, 12, 13)
+        self._compact_hidden_columns = (6, 7, 8, 9, 10, 11, 12, 13)
         for column in self._compact_hidden_columns:
             self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
@@ -277,7 +279,8 @@ class CommentCollectionPage(QWidget):
         self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_table.verticalHeader().hide()
         self.queue_table.horizontalHeader().setStretchLastSection(True)
-        self.queue_table.setColumnWidth(0, 42)
+        # 序号同样要放得下三位数，窄了会显示成「12…」
+        self.queue_table.setColumnWidth(0, 56)
         # Keep the identifier and URL compact so status and comment count
         # remain visible in the queue card at the normal window width.
         self.queue_table.setColumnWidth(1, 120)

@@ -190,6 +190,7 @@ class AutoReplyStoreMixin:
                 checked INTEGER NOT NULL DEFAULT 1,
                 last_unread INTEGER NOT NULL DEFAULT 0,
                 last_reply_at TEXT,
+                last_replied_fingerprint TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (account_id, conversation_key)
             );
@@ -217,6 +218,16 @@ class AutoReplyStoreMixin:
                 ON auto_reply_conversations(account_id);
             """
         )
+        # 老库补列：记住「已经回复过哪一条摘要」，用于挡住同一会话被反复回复
+        # （列表里未读角标没清掉时，每轮扫描都会把它当成新消息再回一遍）。
+        columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(auto_reply_conversations)")
+        }
+        if "last_replied_fingerprint" not in columns:
+            connection.execute(
+                "ALTER TABLE auto_reply_conversations "
+                "ADD COLUMN last_replied_fingerprint TEXT NOT NULL DEFAULT ''"
+            )
 
     # ------------------------------------------------------------------ 配置
 
@@ -318,8 +329,14 @@ class AutoReplyStoreMixin:
         replied: bool = False,
         baseline_done: Optional[bool] = None,
         unread: int = 0,
+        replied_fingerprint: Optional[str] = None,
     ) -> None:
-        """记录一轮扫描结果：指纹用于判断「对方是否又发了新内容」，计数用于单会话上限。"""
+        """记录一轮扫描结果：指纹用于判断「对方是否又发了新内容」，计数用于单会话上限。
+
+        ``replied_fingerprint`` 只在真正回出去时传：记下「我回的是哪一条摘要」，
+        下一轮列表里的未读角标要还没刷掉，就靠它认出「这条已经回过了」，
+        不再当成新消息重复回一遍。
+        """
         stamp = utc_now()
         with self._auto_commit(immediate=True) as connection:
             connection.execute(
@@ -327,8 +344,8 @@ class AutoReplyStoreMixin:
                 INSERT INTO auto_reply_conversations (
                     account_id, conversation_key, peer_name, conversation_id,
                     last_fingerprint, reply_count, baseline_done, last_unread,
-                    last_reply_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                    last_reply_at, last_replied_fingerprint, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(account_id, conversation_key) DO UPDATE SET
                     peer_name = excluded.peer_name,
                     conversation_id = CASE WHEN excluded.conversation_id <> ''
@@ -340,13 +357,18 @@ class AutoReplyStoreMixin:
                     last_unread = excluded.last_unread,
                     last_reply_at = CASE WHEN excluded.reply_count > 0
                         THEN excluded.last_reply_at ELSE auto_reply_conversations.last_reply_at END,
+                    last_replied_fingerprint = CASE WHEN excluded.reply_count > 0
+                        THEN excluded.last_replied_fingerprint
+                        ELSE auto_reply_conversations.last_replied_fingerprint END,
                     updated_at = excluded.updated_at
                 """,
                 (
                     str(account_id), str(conversation_key), str(peer_name or ""),
                     str(conversation_id or ""), str(fingerprint or ""), 1 if replied else 0,
                     1 if baseline_done else 0, int(unread or 0),
-                    stamp if replied else None, stamp,
+                    stamp if replied else None,
+                    str(replied_fingerprint or "") if replied else "",
+                    stamp,
                     None if baseline_done is None else (1 if baseline_done else 0),
                 ),
             )

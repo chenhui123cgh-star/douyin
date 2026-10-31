@@ -182,8 +182,14 @@ class AutoReplyRunner:
         # 本轮内「刚回复过」的记录：防止把自己发出去的话当成新消息再回一次
         replied_snippets: Dict[str, str] = {}
         replied_texts: Dict[str, str] = {}
+        # 「引导文案」也是自己发出去的话：列表摘要会变成它，不认出来就会对自己回一句。
+        card_text = ""
+        if int(config.get("send_card") or 0):
+            title = str(config.get("card_title") or "").strip()
+            extra = str(config.get("card_url") or "").strip()
+            card_text = (title if not extra else "{} {}".format(title, extra)).strip()
+        own_texts = list(lines) + ([card_text] if card_text else [])
         max_replies = int(config.get("max_replies_per_conversation") or 30)
-        skip_self = bool(int(config.get("skip_self_snippet") or 0))
         # 「回复对象」页签已移除，没有勾选入口，这里不再按勾选过滤：
         # 否则老配置里残留的 only_checked=1 会让新会话全被跳过、一条都不回。
         only_checked = False
@@ -201,6 +207,7 @@ class AutoReplyRunner:
             seen = bool(state)
             reply_count = int(state.get("reply_count") or 0)
             last_fingerprint = str(state.get("last_fingerprint") or "")
+            last_replied_fingerprint = str(state.get("last_replied_fingerprint") or "")
 
             # --- 基线：第一次见到的会话只登记，不回复 ——
             # 首轮把历史会话全部建基线、不回复，是为了防止对几十个历史消息挨个
@@ -225,21 +232,27 @@ class AutoReplyRunner:
             # 不等于有新消息——skip_first_scan 关闭时，若把 not seen 当成新消息，
             # 会对一批零未读的历史会话挨个自动回复（骚扰历史消息）。
             has_new = unread > 0 or changed
+            # 这条摘要已经回过了：列表里的未读角标常常要等页面刷新才消失，
+            # 只认角标会让同一会话每轮都再回一遍（实测 34 秒内连回两次）。
+            already_replied = bool(fingerprint) and fingerprint == last_replied_fingerprint
             if any(marker in name for marker in SYSTEM_NAME_MARKERS):
                 skip_reason = "系统会话"
+            elif already_replied:
+                skip_reason = "这条已经回过了，等对方发新消息"
             elif not has_new:
                 skip_reason = "没有未读"
             elif fallback_new and snippet and snippet == replied_snippets.get(name):
                 # 兜底分支最容易把「自己刚发出去的话」当成新消息，先按去重挡一层
                 skip_reason = "刚回复过（摘要未变）"
-            elif fallback_new and snippet and snippet_looks_like_own_text(
-                snippet, lines + [replied_texts.get(name, "")]
+            elif snippet and snippet_looks_like_own_text(
+                snippet, own_texts + [replied_texts.get(name, "")]
             ):
+                # 摘要就是我们自己的话术/引导文案：对方没说新话，没什么可回。
+                # 这里不能只在「无未读」时判断——回完之后未读角标常常还亮着，
+                # 那时就会对着自己刚发的消息再回一遍。
                 skip_reason = "摘要是自己刚发的（防循环）"
             elif only_checked and seen and not int(state.get("checked", 1) or 0):
                 skip_reason = "未勾选该会话"
-            elif skip_self and snippet_looks_like_own_text(snippet, lines):
-                skip_reason = "摘要仍是自己话术（防循环）"
             elif keywords and not any(keyword in snippet or keyword in name for keyword in keywords):
                 skip_reason = "未命中关键词"
             elif reply_count >= max_replies:
@@ -281,6 +294,7 @@ class AutoReplyRunner:
                     account_id, name, peer_name=name,
                     conversation_id=str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=True, unread=unread,
+                    replied_fingerprint=fingerprint,
                 )
                 states[name] = self.database.list_auto_reply_conversations(account_id).get(name, {})
                 self._trim_logs()

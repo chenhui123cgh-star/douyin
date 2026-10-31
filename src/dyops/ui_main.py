@@ -47,6 +47,7 @@ from .ui_private_verification import PrivateVerificationDialog
 from .ui_common import (
     ConfirmDialog,
     FramelessTitleBar,
+    NoticeTicker,
     PlaceholderPage,
     navigation_icon,
     show_confirm_dialog,
@@ -95,12 +96,15 @@ class MainWindow(QMainWindow):
         credentials: CredentialStore,
         browser_service: EdgeBrowserService,
         edge_path: str,
+        notice_text: str = "",
     ) -> None:
         super().__init__()
         self.database = database
         self.database.recover_private_message_runs()
         self.credentials = credentials
         self.browser_service = browser_service
+        # 启动窗口里拿到的公告，原样搬到侧边栏顶部（拿不到就显示「暂无公告」）
+        self._notice_text = (notice_text or "").strip()
         # 让浏览器层能按账号取代理（设置里的「代理IP / 全局代理」真正生效）。
         # 没配置代理时返回空串，加代理参数的行为与以前完全一致。
         self.browser_service.set_proxy_provider(
@@ -219,6 +223,15 @@ class MainWindow(QMainWindow):
         brand_layout.addLayout(brand_text)
         brand_layout.addStretch(1)
         sidebar_layout.addWidget(brand_area)
+
+        # 公告条贴在侧边栏顶部（品牌栏正下方）：一行文字，太长就向左滚动。
+        self.notice_bar = NoticeTicker(self._notice_text, sidebar)
+        notice_wrap = QWidget(sidebar)
+        notice_wrap_layout = QVBoxLayout(notice_wrap)
+        notice_wrap_layout.setContentsMargins(4, 0, 4, 8)
+        notice_wrap_layout.setSpacing(0)
+        notice_wrap_layout.addWidget(self.notice_bar)
+        sidebar_layout.addWidget(notice_wrap)
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
@@ -428,6 +441,7 @@ class MainWindow(QMainWindow):
         """
         self._sync_theme_button()
         self._apply_sidebar_styles()
+        self.notice_bar.refresh_theme()
         self.overview_page.refresh_theme()
         # 下拉列表是独立弹窗，全局 QSS 覆盖不到，要单独按主题上色
         theme.style_comboboxes(self)

@@ -55,6 +55,7 @@ def main() -> int:
 
     expire_text = ""
     need_update = False
+    notice_text = ""
     if kauth.available():
         act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
         dev_mode = {"on": False}
@@ -62,6 +63,8 @@ def main() -> int:
         result = act.exec()
         if result != 1 and not dev_mode["on"]:
             return 0
+        # 启动窗口抓到的公告，主窗口侧边栏顶部接着滚同一条
+        notice_text = getattr(act, "notice_text", "") or ""
         if not dev_mode["on"]:
             ok, msg = kauth.check_server_time()
             if not ok:
@@ -106,6 +109,7 @@ def main() -> int:
         credentials=credentials,
         browser_service=browser_service,
         edge_path=str(browser_path),
+        notice_text=notice_text,
     )
     _style_all_comboboxes(window)
     window.show()

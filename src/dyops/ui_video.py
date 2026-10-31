@@ -239,7 +239,9 @@ class VideoCollectionPage(QWidget):
         # 其余列固定窄宽（合计 620px，一定小于面板宽度），「视频标题」吃剩余宽度，
         # 窗口多宽标题就多宽，不再出现横向滚动。
         for column, width in {
-            0: 42, 2: 92, 3: 88, 4: 56, 5: 56, 7: 104, 12: 70, 13: 56, 14: 56,
+            # 序号留出四位数的位置；发布时间是「2026-10-31 10:28:18」，
+            # 104px 会被截成「2026-10-31 10:…」。
+            0: 58, 2: 92, 3: 88, 4: 56, 5: 56, 7: 154, 12: 70, 13: 56, 14: 56,
         }.items():
             self.result_table.setColumnWidth(column, width)
         result_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)

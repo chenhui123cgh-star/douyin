@@ -356,6 +356,8 @@ class ActivationWindow(QDialog):
         self._drag_offset = None
         self._btns: dict[int, QPushButton] = {}
         self._qss = self._build_qss()
+        # 公告文本：主窗口的侧边栏要复用这一条
+        self.notice_text = ""
 
         self.setWindowTitle("抖鲸私信助手")
         if icon_path:
@@ -968,6 +970,8 @@ class ActivationWindow(QDialog):
 
     def _notice(self):
         n = self._c.fetch_program_notice() or "暂无公告，系统运行正常"
+        # 主窗口要接着显示同一条公告，先存一份再交给跑马灯
+        self.notice_text = n
         self._nt.set_text(n)
 
     def _logo_file(self) -> Path:

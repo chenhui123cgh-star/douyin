@@ -73,8 +73,9 @@ def _settings() -> QSettings:
 
 
 def current_theme() -> str:
-    """读取当前主题，默认浅色。"""
-    return _settings().value(_KEY, LIGHT)
+    """读取当前主题。没存过就用夜间模式（软件默认皮肤）。"""
+    value = str(_settings().value(_KEY, DARK) or "").strip().lower()
+    return value if value in (LIGHT, DARK) else DARK
 
 
 def set_theme(theme: str) -> None:

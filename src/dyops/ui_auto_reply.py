@@ -343,7 +343,8 @@ class AutoReplyPage(QWidget):
         self.record_table.setHorizontalHeaderLabels(list(RECORD_COLUMNS))
         # 「对方消息」「回复内容」两列吃剩余宽度：其余列固定窄宽，
         # 合计一定小于面板宽度，所以永远不出现横向滚动条。
-        _configure_table(self.record_table, (44, 118, 100, 118, 200, 200, 64, 112))
+        # 序号要放得下三位数、时间要放得下「2026-10-31 10:28:18」（实测需 153px）。
+        _configure_table(self.record_table, (56, 156, 100, 118, 200, 200, 64, 112))
         record_header = self.record_table.horizontalHeader()
         for column in (4, 5):
             record_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)

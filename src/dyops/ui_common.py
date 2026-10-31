@@ -453,6 +453,123 @@ class _TickCheckBox(QCheckBox):
 
 
 
+class NoticeTicker(QFrame):
+    """侧边栏顶部公告条：一行文字，放不下时从右向左循环滚动，放得下就静止。
+
+    颜色全部走 theme 语义色（浅色/夜间各自一套），所以切换主题不会出现
+    「深底上写深字」这类撞色。
+    """
+
+    _INSET = 12   # 左右内边距
+    _BAR = 3      # 左侧强调竖条宽度
+    _HOLD_FRAMES = 50   # 每轮开头静置 50 帧（约 1.5 秒）再开始滚
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("noticeTicker")
+        self.setFixedHeight(30)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._text = (text or "").strip() or "暂无公告"
+        self._offset = 0.0
+        self._speed = 0.7      # 每 30ms 左移 0.7px ≈ 23px/s，慢速不晃眼
+        self._hold = 0         # 每轮开头先停住显示的帧数（30ms/帧）
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._step)
+        self.setToolTip(self._text)
+        self.refresh_theme()
+
+    # ---------------------------------------------------------------- 文本
+    def set_text(self, text: str) -> None:
+        self._text = (text or "").strip() or "暂无公告"
+        self._offset = 0.0
+        self._hold = self._HOLD_FRAMES
+        self.setToolTip(self._text)
+        self._sync_timer()
+        self.update()
+
+    def text(self) -> str:
+        return self._text
+
+    def _text_width(self) -> int:
+        return self.fontMetrics().horizontalAdvance(self._text)
+
+    def _available(self) -> int:
+        return max(0, self.width() - self._INSET * 2 - self._BAR)
+
+    def _needs_scroll(self) -> bool:
+        return self._text_width() > self._available()
+
+    # ---------------------------------------------------------------- 滚动
+    def _sync_timer(self) -> None:
+        if self._text and self._needs_scroll() and self.isVisible():
+            if not self._timer.isActive():
+                # 先从头完整显示一小会儿再滚，否则一打开就是半截字
+                self._offset = 0.0
+                self._hold = self._HOLD_FRAMES
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self._offset = 0.0
+
+    def _step(self) -> None:
+        if self._hold > 0:
+            self._hold -= 1
+            return
+        self._offset -= self._speed
+        if self._offset < -float(self._text_width()) - 8:
+            # 滚完一遍，回到开头再停一下，形成循环
+            self._offset = 0.0
+            self._hold = self._HOLD_FRAMES
+        self.update()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_timer()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    # ---------------------------------------------------------------- 绘制
+    def refresh_theme(self) -> None:
+        from . import theme as _theme
+
+        self._bg = _theme.color("accent_soft")
+        self._border = _theme.color("card_border")
+        # 深色底上用亮一点的主文字，浅色底上用次文字，两边都能看清
+        self._text_color = QColor(_theme.color("text" if _theme.is_dark() else "subtext"))
+        self._bar_color = QColor(_theme.color("accent"))
+        self.setStyleSheet(
+            "QFrame#noticeTicker{background:%s;border:1px solid %s;border-radius:7px;}"
+            % (self._bg, self._border)
+        )
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)   # 底色、圆角、描边交给样式表
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._bar_color)
+        painter.drawRoundedRect(
+            QRect(1, 6, self._BAR, max(0, self.height() - 12)), 1.5, 1.5
+        )
+
+        rect = QRect(self._INSET + self._BAR, 0, self._available(), self.height())
+        painter.setClipRect(rect)
+        painter.setPen(self._text_color)
+        metrics = painter.fontMetrics()
+        y = (self.height() + metrics.ascent() - metrics.descent()) // 2
+        x = rect.left() + (int(self._offset) if self._needs_scroll() else 0)
+        painter.drawText(x, y, self._text)
+        painter.end()
+
+
 class CollectionLogPanel(QFrame):
     # 两条日志间隔小于该值视为"连续输出"，会合并成一批写入
     _BATCH_WINDOW_SECONDS = 0.12
