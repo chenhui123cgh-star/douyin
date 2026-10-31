@@ -222,7 +222,6 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
-        self.overview_page.navigate_requested.connect(self._select_page)
         self.accounts_page = AccountsPage()
         self.video_page = VideoCollectionPage()
         self.comment_page = CommentCollectionPage()
@@ -567,11 +566,7 @@ class MainWindow(QMainWindow):
     def _select_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
-        if self.stack.widget(index) is self.overview_page:
-            # 概览的数字是「此刻」的统计：采完/发完切回来必须重算，
-            # 否则用户看到的是启动那一刻的旧数字。
-            self.overview_page.refresh()
-        elif self.stack.widget(index) is self.video_page:
+        if self.stack.widget(index) is self.video_page:
             task_id = self.video_page.active_result_task_id()
             if task_id or self._video_refresh_dirty:
                 self.refresh_video_results(task_id)
@@ -608,12 +603,6 @@ class MainWindow(QMainWindow):
         self.video_page.set_accounts(accounts)
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
-        self.overview_page.update_counts(accounts)
-        # 采完视频/发完私信都会走到这里：统计一起重算，避免概览停在旧数字。
-        try:
-            self.overview_page.refresh()
-        except Exception:  # noqa: BLE001 - 统计失败不该挡住账号刷新
-            pass
 
     def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
         total = self.database.count_video_tasks()

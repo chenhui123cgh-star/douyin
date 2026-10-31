@@ -345,6 +345,18 @@ class SettingsPage(QWidget):
         self.assign_proxy_btn.clicked.connect(self._on_auto_assign)
         self.delete_proxy_btn.clicked.connect(self._on_delete_selected)
         self.clear_dead_btn.clicked.connect(self._on_clear_dead)
+        self.parallel_check.toggled.connect(self._sync_parallel_state)
+        # 未加载设置前先按「未勾选」处理，避免一开始就能改一个不生效的值
+        self._sync_parallel_state()
+
+    def _sync_parallel_state(self, *_args) -> None:
+        """关闭多账号并行后，两个「同时运行」下拉没有意义，直接置灰。"""
+        enabled = self.parallel_check.isChecked()
+        self.auto_reply_channels_combo.setEnabled(enabled)
+        self.nurture_channels_combo.setEnabled(enabled)
+        hint = "" if enabled else "已关闭多账号并行，通道数不生效"
+        self.auto_reply_channels_combo.setToolTip(hint)
+        self.nurture_channels_combo.setToolTip(hint)
 
     def set_database(self, database: Database) -> None:
         self._database = database
@@ -375,6 +387,7 @@ class SettingsPage(QWidget):
         self.nurture_channels_combo.setCurrentIndex(
             max(0, self.nurture_channels_combo.findData(max(0, min(4, nurture_channels))))
         )
+        self._sync_parallel_state()
         self.refresh_hardware_hint()
 
     def refresh_hardware_hint(self) -> None:

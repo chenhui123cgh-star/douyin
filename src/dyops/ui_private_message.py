@@ -1745,6 +1745,15 @@ class PrivateMessagePage(QWidget):
         self._render_targets()
 
     def _target_context_menu(self, position) -> None:
+        busy = getattr(self, "_busy", False)
+        selected_rows = [index.row() for index in self.target_table.selectionModel().selectedRows()]
+        selected_status = {
+            str(self._visible_targets[row].get("status") or "")
+            for row in selected_rows
+            if row < len(self._visible_targets)
+        }
+        has_selection = bool(selected_rows)
+        has_rows = self.target_table.rowCount() > 0
         menu = QMenu(self)
         select_all = menu.addAction("全选目标")
         details = menu.addAction("查看选中目标发送记录")
@@ -1752,8 +1761,15 @@ class PrivateMessagePage(QWidget):
         confirm_sent = menu.addAction("结果未知：已在平台核实发送，标记已发送")
         delete_selected = menu.addAction("删除选中目标")
         delete_all = menu.addAction("删除全部目标")
-        for action in (retry, confirm_sent, delete_selected, delete_all):
-            action.setEnabled(not getattr(self, "_busy", False))
+        # 没选中就没有可操作的对象：直接置灰，省得点下去才弹「请先选择」。
+        select_all.setEnabled(has_rows)
+        details.setEnabled(has_selection)
+        retry.setEnabled(
+            has_selection and not busy and bool(selected_status & {"发送失败", "待人工处理"})
+        )
+        confirm_sent.setEnabled(has_selection and not busy and "结果未知" in selected_status)
+        delete_selected.setEnabled(has_selection and not busy)
+        delete_all.setEnabled(has_rows and not busy)
         action = menu.exec(self.target_table.viewport().mapToGlobal(position))
         if action is select_all:
             self.target_table.selectAll()
