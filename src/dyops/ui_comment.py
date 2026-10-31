@@ -63,18 +63,18 @@ class CommentCollectionPage(QWidget):
         self.result_table.customContextMenuRequested.connect(self._show_comment_context_menu)
         self.result_table.setAlternatingRowColors(True)
         self.result_table.verticalHeader().hide()
-        self.result_table.horizontalHeader().setStretchLastSection(True)
-        # 评论内容不能用 Stretch：15 列固定宽已经超过面板宽度，Stretch 会被压到
-        # 只剩几十像素，正文变成「第一个是帝…」。给它固定宽，宁可横向滚动。
-        self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.result_table.horizontalHeader().setStretchLastSection(False)
+        # 评论内容吃掉全部剩余宽度：其余列都是固定窄宽，加起来一定小于面板宽度，
+        # 于是内容列永远拿得到剩下的空间，窗口多宽就显示多宽，不再横向滚动。
+        self.result_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for column, width in {
-            0: 52, 1: 158, 2: 300, 3: 145, 4: 125, 5: 105, 6: 190, 7: 130,
-            8: 150, 9: 135, 10: 135, 11: 135, 12: 76, 13: 145, 14: 62,
+            0: 44, 1: 118, 3: 104, 4: 96, 5: 80, 6: 140, 14: 56,
         }.items():
             self.result_table.setColumnWidth(column, width)
-        # 父/根/子回复 ID、子评论数、用户 UID 是内部字段，日常看结果用不到，
-        # 默认收起（导出 CSV 仍包含它们，右键「显示全部列」可以再展开）。
-        self._compact_hidden_columns = (9, 10, 11, 12, 13)
+        # 手机号（多为空，单独采集才有）、视频 ID、父/根/子回复 ID、子评论数、
+        # 用户 UID 都是内部或低频字段，默认收起；导出 CSV 仍包含，
+        # 右键「显示全部列」可以再展开。
+        self._compact_hidden_columns = (7, 8, 9, 10, 11, 12, 13)
         for column in self._compact_hidden_columns:
             self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(28)

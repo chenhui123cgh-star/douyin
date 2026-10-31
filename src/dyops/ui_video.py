@@ -4,8 +4,9 @@ from datetime import datetime
 import re
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QItemSelectionModel, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QPlainTextEdit, QSizePolicy, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QPlainTextEdit, QSizePolicy, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
     AccountRecord,
@@ -235,11 +236,18 @@ class VideoCollectionPage(QWidget):
         )
         result_header = self.result_table.horizontalHeader()
         result_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        for column, width in enumerate(
-            (48, 180, 100, 100, 64, 64, 78, 122, 105, 138, 170, 124,
-             78, 64, 64)
-        ):
+        # 其余列固定窄宽（合计 620px，一定小于面板宽度），「视频标题」吃剩余宽度，
+        # 窗口多宽标题就多宽，不再出现横向滚动。
+        for column, width in {
+            0: 42, 2: 92, 3: 88, 4: 56, 5: 56, 7: 104, 12: 70, 13: 56, 14: 56,
+        }.items():
             self.result_table.setColumnWidth(column, width)
+        result_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        # 关键词、UID、SecUID、视频链接、视频 ID 是内部或低频字段，默认收起。
+        # 链接没有丢：右键「复制视频链接」照常可用，「显示全部列」可展开。
+        self._compact_hidden_columns = (6, 8, 9, 10, 11)
+        for column in self._compact_hidden_columns:
+            self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(30)
         result_layout.addWidget(self.result_table)
         self.tabs.addTab(result_tab, "视频结果")
@@ -546,6 +554,18 @@ class VideoCollectionPage(QWidget):
         push_all_action = menu.addAction("推送全部到评论采集")
         push_new_action = menu.addAction("推送新视频到评论采集")
         menu.addSeparator()
+        # 视频链接列默认收起，所以这里给一条能用的入口，链接不会丢。
+        link = ""
+        if 0 <= row < self.result_table.rowCount():
+            item = self.result_table.item(row, 10)
+            link = str(item.text()).strip() if item is not None else ""
+        open_link_action = menu.addAction("打开视频链接")
+        copy_link_action = menu.addAction("复制视频链接")
+        open_link_action.setEnabled(bool(link))
+        copy_link_action.setEnabled(bool(link))
+        menu.addSeparator()
+        show_all_columns = menu.addAction("显示全部列")
+        menu.addSeparator()
         delete_selected_action = menu.addAction("删除选中结果")
         delete_all_action = menu.addAction("删除全部结果")
         select_all_action.setEnabled(self.result_table.rowCount() > 0)
@@ -554,6 +574,14 @@ class VideoCollectionPage(QWidget):
         chosen = menu.exec(self.result_table.viewport().mapToGlobal(position))
         if chosen == select_all_action:
             self.result_table.selectAll()
+        elif chosen == open_link_action:
+            QDesktopServices.openUrl(QUrl(link))
+        elif chosen == copy_link_action:
+            QApplication.clipboard().setText(link)
+            show_floating_toast(self, "视频链接已复制", "success")
+        elif chosen == show_all_columns:
+            for column in range(self.result_table.columnCount()):
+                self.result_table.setColumnHidden(column, False)
         elif chosen == push_all_action:
             self.push_all_requested.emit()
         elif chosen == push_new_action:

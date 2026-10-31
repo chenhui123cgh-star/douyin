@@ -225,6 +225,31 @@ class PrivateMessageContentPage(QWidget):
     def set_database(self, database) -> None:
         self._database = database
         self.refresh_templates()
+        self._adopt_task_template()
+
+    def _adopt_task_template(self) -> None:
+        """把「私信任务」页当前选中的模板带到内容页。
+
+        不这么做的话，任务页显示用的是「直白」，内容页下拉却是「选择模板」、
+        编辑区一片空白，看着像模板丢了。只在内容页还没选模板、也没开始编辑时
+        才自动带出，绝不动用户正在写的东西。
+        """
+        if self._template_id or self._is_dirty():
+            return
+        if self.editor.toPlainText().strip():
+            return
+        try:
+            settings = QSettings("LocalTools", "DataOperationsConsole")
+            wanted = str(settings.value("private_message/template_id", "") or "")
+        except Exception:
+            return
+        if not wanted:
+            return
+        for index in range(1, self.template_combo.count()):
+            row = self.template_combo.itemData(index, Qt.ItemDataRole.UserRole) or {}
+            if str(row.get("id") or "") == wanted:
+                self.template_combo.setCurrentIndex(index)
+                return
 
     def _use_sensitive_result(self, text: str) -> None:
         # Applying a generated result is an editor change, never an implicit save.
@@ -977,9 +1002,11 @@ class PrivateMessagePage(QWidget):
         self.target_table.verticalHeader().hide()
         self.target_table.setAlternatingRowColors(True)
         self.target_table.horizontalHeader().setStretchLastSection(True)
-        # 宽度按 1180 宽窗口配平：8 列合计 875px，刚好放进视口，状态列不再被右边缘切掉。
-        for column, width in {0: 42, 1: 140, 2: 110, 3: 120, 4: 110, 5: 120, 6: 145, 7: 88}.items():
+        # 宽度按 1024 宽窗口配平：7 个固定列合计 702px，「来源视频」吃剩余宽度。
+        # 这样 1180 与 1024 两档都不会横向滚动，最右「状态」列也不会被切掉。
+        for column, width in {0: 42, 1: 124, 2: 100, 3: 110, 5: 116, 6: 132, 7: 78}.items():
             self.target_table.setColumnWidth(column, width)
+        self.target_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         # 「去重键」是内部字段（sec_uid/uid 派生），显示出来只会把状态列挤出视野。
         self.target_table.setColumnHidden(8, True)
         target_layout.addWidget(self.target_table, 1)
