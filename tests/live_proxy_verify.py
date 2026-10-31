@@ -42,7 +42,18 @@ def probe(service, storage, account_id, label):
                 page.goto(TARGET, wait_until="commit", timeout=25000)
             except Exception as error:  # noqa: BLE001 - 就是要看它失败
                 return False, str(error).splitlines()[0][:120]
-            body_len = page.evaluate("document.body ? document.body.innerText.length : 0")
+            # 首页 commit 之后还会自己跳一次（推荐流），evaluate 太早会撞上
+            # "Execution context was destroyed"——这里等一下并重试。
+            body_len = 0
+            for _ in range(5):
+                try:
+                    page.wait_for_timeout(1200)
+                    body_len = page.evaluate(
+                        "document.body ? document.body.innerText.length : 0"
+                    )
+                    break
+                except Exception:  # noqa: BLE001 - 导航中，等下一轮
+                    continue
             return True, "页面正文 {} 字符".format(body_len)
         finally:
             browser.close()

@@ -871,15 +871,20 @@ def show_confirm_dialog(
     cancel_text: str = "取消",
     danger: bool = False,
 ) -> bool:
-    """Blocking confirm helper; returns True when the confirm button was used."""
+    """Blocking confirm helper; returns True when the confirm button was used.
+
+    ``danger=True`` 时确认按钮用「危险红」，并配 ⚠️ 图标 —— 所有删除/清空/不可恢复
+    的操作都走这一条路径，避免同一个软件里出现两种删除弹窗。
+    """
+    confirm_role = "destructive" if danger else "accept"
     dialog = ConfirmDialog(
         parent,
         title=title,
         message=message,
-        buttons=[(confirm_text, "accept"), (cancel_text, "cancel")],
+        buttons=[(confirm_text, confirm_role), (cancel_text, "cancel")],
         danger=danger,
     )
     dialog.exec()
-    return dialog.result_role() == "accept"
+    return dialog.result_role() in ("accept", "destructive")
 
 

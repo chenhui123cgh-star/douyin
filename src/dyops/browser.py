@@ -1337,9 +1337,16 @@ class EdgeBrowserService:
         if provider is None:
             return ""
         try:
-            return str(provider(str(account_id or "")) or "").strip()
+            address = str(provider(str(account_id or "")) or "").strip()
         except Exception:  # noqa: BLE001 - 取代理失败不能影响开浏览器
             return ""
+        # 老数据里可能残留非法地址：宁可报错也不静默直连。
+        # 否则用户以为挂着代理，实际是裸奔，比直接失败更危险。
+        if address and parse_proxy(address) is None:
+            raise RuntimeError(
+                "代理地址无效：{}（请到系统设置 → 代理里重新填写）".format(address)
+            )
+        return address
 
     def set_mute_audio(self, enabled: bool) -> None:
         """运行抖音时是否静音浏览器（默认静音，避免刷视频时突然出声）。"""

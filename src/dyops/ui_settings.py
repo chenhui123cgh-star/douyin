@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -25,11 +26,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import proxy as proxy_module
-from .config import AppConfig
 from .database import Database
 from . import hardware
-from .profile_manager import ProfileManager, executable_version, profile_root
-from .ui_common import ConfirmDialog, show_confirm_dialog, show_floating_toast
+from .ui_common import show_confirm_dialog, show_floating_toast
 
 
 def _format_time_text(raw) -> str:
@@ -41,9 +40,17 @@ def _format_time_text(raw) -> str:
 
 
 class SettingsPage(QWidget):
-    """系统设置：标签式布局（代理IP / 全局代理 / 自动验证 / 浏览器环境）。"""
+    """系统设置：只留两个页签 ——「代理」和「运行」。
+
+    刻意不展示的东西（用户不需要、只会造成困惑）：
+    - 浏览器内核 / 版本 / 环境目录：那是排障信息，不是设置项；
+    - 日志保留条数：默认 2000 条已经够用，暴露出来只会让人反复调。
+    这两块的能力仍在代码里（默认值照旧生效），只是不再占界面。
+    """
 
     proxy_list_changed = Signal(list)
+    # 「自动分配」把代理写进了账号，请求主窗口刷新账号表
+    accounts_proxy_assigned = Signal()
     auto_solve_changed = Signal(bool)
     mute_audio_changed = Signal(bool)
     log_retention_changed = Signal(int)
@@ -68,80 +75,13 @@ class SettingsPage(QWidget):
         self.tabs.setDocumentMode(True)
         root.addWidget(self.tabs, 1)
 
-        # ---------- Tab1: 代理IP管理 ----------
+        # ---------- Tab1: 代理（全局默认 + IP 池，合成一页） ----------
         tab1 = QWidget()
         t1 = QVBoxLayout(tab1)
         t1.setContentsMargins(4, 16, 4, 4)
         t1.setSpacing(12)
 
-        fetch_card = QFrame()
-        fetch_card.setObjectName("collectionControls")
-        fetch_lay = QVBoxLayout(fetch_card)
-        fetch_lay.setContentsMargins(16, 14, 16, 14)
-        fetch_lay.setSpacing(10)
-        title = QLabel("代理提取")
-        title.setObjectName("panelTitle")
-        fetch_lay.addWidget(title)
-
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.proxy_api_url = QLineEdit()
-        self.proxy_api_url.setPlaceholderText("粘贴服务商提取 API 链接")
-        self.proxy_type = QComboBox()
-        self.proxy_type.addItems(["HTTP", "HTTPS", "SOCKS5"])
-        self.proxy_type.setFixedWidth(120)
-        self.proxy_timeout = QSpinBox()
-        self.proxy_timeout.setRange(5, 60)
-        self.proxy_timeout.setValue(15)
-        self.proxy_timeout.setMaximumWidth(110)
-        form.addRow("提取链接", self.proxy_api_url)
-        form.addRow("代理类型", self.proxy_type)
-        form.addRow("超时（秒）", self.proxy_timeout)
-        fetch_lay.addLayout(form)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self.fetch_btn = QPushButton("提取 IP")
-        self.fetch_btn.setObjectName("primaryButton")
-        self.add_proxy_btn = QPushButton("手动添加")
-        self.add_proxy_btn.setObjectName("secondaryButton")
-        self.verify_all_btn = QPushButton("验证全部")
-        self.verify_all_btn.setObjectName("secondaryButton")
-        self.clear_dead_btn = QPushButton("清空失效")
-        self.clear_dead_btn.setObjectName("secondaryButton")
-        btn_row.addWidget(self.fetch_btn)
-        btn_row.addWidget(self.add_proxy_btn)
-        btn_row.addStretch(1)
-        btn_row.addWidget(self.verify_all_btn)
-        btn_row.addWidget(self.clear_dead_btn)
-        fetch_lay.addLayout(btn_row)
-        t1.addWidget(fetch_card)
-
-        self.proxy_table = QTableWidget(0, 6)
-        self.proxy_table.setHorizontalHeaderLabels(
-            ["代理地址", "类型", "状态", "归属地", "延迟", "最后验证"]
-        )
-        self.proxy_table.verticalHeader().setVisible(False)
-        self.proxy_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        h = self.proxy_table.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.proxy_table.setColumnWidth(0, 180)
-        t1.addWidget(self.proxy_table, 1)
-
-        self.tabs.addTab(tab1, "代理IP管理")
-
-        # ---------- Tab2: 全局代理 ----------
-        tab2 = QWidget()
-        t2 = QVBoxLayout(tab2)
-        t2.setContentsMargins(4, 16, 4, 4)
-        t2.setSpacing(12)
-
+        # 全局默认代理放最上面：日常只需要选一个，不必再翻第二个页签。
         global_card = QFrame()
         global_card.setObjectName("collectionControls")
         global_lay = QVBoxLayout(global_card)
@@ -156,7 +96,7 @@ class SettingsPage(QWidget):
         self.global_proxy_combo = QComboBox()
         self.global_proxy_combo.addItem("不使用代理", "")
         gform.addRow("默认代理", self.global_proxy_combo)
-        gtip = QLabel("所有未单独绑定代理的账号默认使用此 IP；在账号管理中可为单个账号指定其他 IP。")
+        gtip = QLabel("所有未单独绑定代理的账号默认走这个 IP；账号管理里可以给单个账号另指定。")
         gtip.setObjectName("mutedLabel")
         gtip.setWordWrap(True)
         global_lay.addLayout(gform)
@@ -167,9 +107,104 @@ class SettingsPage(QWidget):
         self.save_global_btn.setObjectName("primaryButton")
         save_row.addWidget(self.save_global_btn)
         global_lay.addLayout(save_row)
-        t2.addWidget(global_card)
-        t2.addStretch(1)
-        self.tabs.addTab(tab2, "全局代理")
+        t1.addWidget(global_card)
+
+        fetch_card = QFrame()
+        fetch_card.setObjectName("collectionControls")
+        fetch_lay = QVBoxLayout(fetch_card)
+        fetch_lay.setContentsMargins(16, 14, 16, 14)
+        fetch_lay.setSpacing(10)
+        title = QLabel("代理提取")
+        title.setObjectName("panelTitle")
+        fetch_lay.addWidget(title)
+
+        intro = QLabel(
+            "代理 IP = 给账号换一个上网出口。不用也没关系：一个都不配，就是直接连网，"
+            "所有功能照常可用。\n"
+            "有代理服务商：把后台的「提取链接」粘进来点「提取 IP」；没有的话点「手动添加」"
+            "逐个填 IP:端口就行。"
+        )
+        intro.setObjectName("mutedLabel")
+        intro.setWordWrap(True)
+        fetch_lay.addWidget(intro)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.proxy_api_url = QLineEdit()
+        self.proxy_api_url.setPlaceholderText("粘贴代理服务商后台的提取链接，形如 https://...")
+        self.proxy_type = QComboBox()
+        self.proxy_type.addItems(["HTTP", "HTTPS", "SOCKS5"])
+        self.proxy_type.setFixedWidth(130)
+        self.proxy_timeout = QSpinBox()
+        self.proxy_timeout.setRange(5, 60)
+        self.proxy_timeout.setValue(15)
+        self.proxy_timeout.setFixedWidth(130)
+        form.addRow("提取链接", self.proxy_api_url)
+        form.addRow("代理类型", self.proxy_type)
+        form.addRow("网络超时（秒）", self.proxy_timeout)
+        fetch_lay.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.fetch_btn = QPushButton("提取 IP")
+        self.fetch_btn.setObjectName("primaryButton")
+        self.add_proxy_btn = QPushButton("手动添加")
+        self.add_proxy_btn.setObjectName("secondaryButton")
+        self.verify_all_btn = QPushButton("验证全部")
+        self.verify_all_btn.setObjectName("secondaryButton")
+        self.clear_dead_btn = QPushButton("清空失效")
+        self.clear_dead_btn.setObjectName("secondaryButton")
+        self.assign_proxy_btn = QPushButton("自动分配给账号")
+        self.assign_proxy_btn.setObjectName("secondaryButton")
+        self.assign_proxy_btn.setToolTip(
+            "把标记为「可用」的代理轮流分配给所有启用中的账号（多账号各走不同 IP）"
+        )
+        self.delete_proxy_btn = QPushButton("删除选中")
+        self.delete_proxy_btn.setObjectName("secondaryButton")
+        btn_row.addWidget(self.fetch_btn)
+        btn_row.addWidget(self.add_proxy_btn)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.verify_all_btn)
+        btn_row.addWidget(self.assign_proxy_btn)
+        btn_row.addWidget(self.delete_proxy_btn)
+        btn_row.addWidget(self.clear_dead_btn)
+        fetch_lay.addLayout(btn_row)
+        t1.addWidget(fetch_card)
+
+        # 列只留用户真看得懂的：「归属地」原来恒为空（没接 IP 库），
+        # 一直显示"—"反而像坏了，直接去掉。
+        self.proxy_table = QTableWidget(0, 5)
+        self.proxy_table.setHorizontalHeaderLabels(
+            ["代理地址", "类型", "状态", "延迟", "最后验证"]
+        )
+        self.proxy_table.verticalHeader().setVisible(False)
+        self.proxy_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.proxy_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        h = self.proxy_table.horizontalHeader()
+        # 地址列吃掉剩余宽度，其余列按内容固定，避免「HTTP」两侧大片空白。
+        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((1, 90), (2, 110), (3, 100), (4, 180)):
+            h.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.proxy_table.setColumnWidth(column, width)
+        # 空表格上方盖一句人话：小白看到一张空表不知道下一步该干嘛。
+        self.proxy_empty_hint = QLabel(
+            "还没有代理。\n\n"
+            "不懂代理可以不管这一页 —— 一个都不配，程序照样正常用。\n"
+            "要用的话：点左边「提取 IP」批量拉，或「手动添加」填一个 IP:端口。",
+            self.proxy_table.viewport(),
+        )
+        self.proxy_empty_hint.setObjectName("mutedLabel")
+        self.proxy_empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.proxy_empty_hint.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self.proxy_empty_hint.setVisible(False)
+        t1.addWidget(self.proxy_table, 1)
+
+        self.tabs.addTab(tab1, "代理")
 
         # ---------- Tab3: 自动验证 ----------
         tab3 = QWidget()
@@ -250,91 +285,7 @@ class SettingsPage(QWidget):
         mute_lay.addLayout(mute_save_row)
         t3.addWidget(mute_card)
 
-        retention_card = QFrame()
-        retention_card.setObjectName("collectionControls")
-        r_lay = QVBoxLayout(retention_card)
-        r_lay.setContentsMargins(16, 14, 16, 14)
-        r_lay.setSpacing(10)
-        rtitle = QLabel("日志保留")
-        rtitle.setObjectName("panelTitle")
-        r_lay.addWidget(rtitle)
-        rform = QFormLayout()
-        rform.setSpacing(10)
-        rform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.log_keep_spin = QSpinBox()
-        self.log_keep_spin.setRange(100, 20000)
-        self.log_keep_spin.setSingleStep(100)
-        self.log_keep_spin.setValue(2000)
-        self.log_keep_spin.setMaximumWidth(170)
-        rform.addRow("每个列表保留（条）", self.log_keep_spin)
-        r_lay.addLayout(rform)
-        rtip = QLabel(
-            "自动回复的「回复记录 / 会话用户」、自动养号的「养号记录 / 逐条事件」，"
-            "以及各页面底部运行日志，都只保留最新这么多条，超出的自动删除。"
-            "采集到的视频、评论、私信目标和模板不受影响。"
-        )
-        rtip.setObjectName("mutedLabel")
-        rtip.setWordWrap(True)
-        r_lay.addWidget(rtip)
-        r_save_row = QHBoxLayout()
-        r_save_row.addStretch(1)
-        self.save_retention_btn = QPushButton("保存并立即清理")
-        self.save_retention_btn.setObjectName("primaryButton")
-        r_save_row.addWidget(self.save_retention_btn)
-        r_lay.addLayout(r_save_row)
-        t3.addWidget(retention_card)
-
-        # ---------- 浏览器环境 ----------
-        browser_card = QFrame()
-        browser_card.setObjectName("collectionControls")
-        b_lay = QVBoxLayout(browser_card)
-        b_lay.setContentsMargins(16, 14, 16, 14)
-        b_lay.setSpacing(10)
-        btitle = QLabel("浏览器环境")
-        btitle.setObjectName("panelTitle")
-        b_lay.addWidget(btitle)
-        bform = QFormLayout()
-        bform.setSpacing(10)
-        bform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.browser_kernel_label = QLabel("—")
-        self.browser_kernel_label.setWordWrap(True)
-        self.browser_version_label = QLabel("—")
-        self.browser_profile_label = QLabel("—")
-        self.browser_profile_label.setWordWrap(True)
-        bform.addRow("内核", self.browser_kernel_label)
-        bform.addRow("版本", self.browser_version_label)
-        bform.addRow("环境目录", self.browser_profile_label)
-        b_lay.addLayout(bform)
-
-        b_row = QHBoxLayout()
-        b_row.setSpacing(8)
-        b_row.addWidget(QLabel("账号"))
-        self.browser_account_combo = QComboBox()
-        self.browser_account_combo.setMinimumWidth(220)
-        b_row.addWidget(self.browser_account_combo, 1)
-        self.reset_browser_env_btn = QPushButton("重置该账号浏览器环境")
-        self.reset_browser_env_btn.setObjectName("secondaryButton")
-        b_row.addWidget(self.reset_browser_env_btn)
-        b_lay.addLayout(b_row)
-        btip = QLabel(
-            "内核优先用程序目录下随包自带的 Chromium（runtime/browser），找不到才退到本机 "
-            "Playwright 缓存、系统 Chrome、系统 Edge——三条路径互不干扰，也不会改动你已装的浏览器。"
-            "每个账号有固定的屏幕环境档案（分辨率 / 缩放），跨天不变；遇到登录态异常可对着该账号"
-            "点「重置」，下次运行会重新建档。"
-        )
-        btip.setObjectName("mutedLabel")
-        btip.setWordWrap(True)
-        b_lay.addWidget(btip)
-        t3.addWidget(browser_card)
-
-        t3.addStretch(1)
-        self.tabs.addTab(tab3, "自动验证")
-
-        # ---------- 运行性能 / 多账号并行 ----------
-        tab4 = QWidget()
-        t4 = QVBoxLayout(tab4)
-        t4.setContentsMargins(14, 14, 14, 14)
-        t4.setSpacing(12)
+        # 多账号并行（原「运行性能」页签）：和自动验证同属运行配置，合到一页
 
         parallel_card = QFrame()
         parallel_card.setObjectName("collectionControls")
@@ -394,21 +345,21 @@ class SettingsPage(QWidget):
         self.save_parallel_btn.setObjectName("primaryButton")
         p_row.addWidget(self.save_parallel_btn)
         p_lay.addLayout(p_row)
-        t4.addWidget(parallel_card)
-        t4.addStretch(1)
-        self.tabs.addTab(tab4, "运行性能")
+        t3.addWidget(parallel_card)
+        t3.addStretch(1)
+        self.tabs.addTab(tab3, "运行")
 
         # 信号
         self.save_global_btn.clicked.connect(self._on_save_global)
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
         self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
-        self.save_retention_btn.clicked.connect(self._on_save_log_retention)
         self.save_parallel_btn.clicked.connect(self._on_save_parallel)
         self.recommend_parallel_btn.clicked.connect(self._apply_recommend_channels)
-        self.reset_browser_env_btn.clicked.connect(self._on_reset_browser_env)
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
         self.verify_all_btn.clicked.connect(self._on_verify)
+        self.assign_proxy_btn.clicked.connect(self._on_auto_assign)
+        self.delete_proxy_btn.clicked.connect(self._on_delete_selected)
         self.clear_dead_btn.clicked.connect(self._on_clear_dead)
 
     def set_database(self, database: Database) -> None:
@@ -424,11 +375,6 @@ class SettingsPage(QWidget):
         self.auto_solve_check.setChecked(enabled)
         muted = self._database.get_setting("mute_browser_audio", "1") == "1"
         self.mute_audio_check.setChecked(muted)
-        try:
-            keep = int(self._database.get_setting("log_retain_limit", "2000") or 2000)
-        except (TypeError, ValueError):
-            keep = 2000
-        self.log_keep_spin.setValue(max(100, min(20000, keep)))
         # 多账号并行设置
         try:
             self.parallel_check.setChecked(
@@ -442,7 +388,6 @@ class SettingsPage(QWidget):
         self.auto_reply_channels_spin.setValue(max(0, min(6, auto_channels)))
         self.nurture_channels_spin.setValue(max(0, min(4, nurture_channels)))
         self.refresh_hardware_hint()
-        self.refresh_browser_environment()
 
     def refresh_hardware_hint(self) -> None:
         """显示本机配置与推荐并发（读不到配置就显示「未知」，不抛异常）。"""
@@ -478,91 +423,6 @@ class SettingsPage(QWidget):
                 auto_value, nurture_value
             )
         show_floating_toast(self, message, "success")
-
-    def refresh_browser_environment(self) -> None:
-        """显示当前内核、版本与环境目录，并刷新账号下拉。"""
-        config = AppConfig()
-        executable = config.resolved_browser_executable()
-        if executable:
-            source = config.browser_source()
-            # 内核路径很长，直接铺在界面上会把这一行撑成好几行、卡片被挤瘪，
-            # 这里只显示「来源 + 内核名」，完整路径放 tooltip。
-            self.browser_kernel_label.setText(
-                "{} · {}".format(
-                    "Edge" if config.resolved_browser_kind() == "edge" else "Chromium",
-                    source,
-                )
-            )
-            self.browser_kernel_label.setToolTip(str(executable))
-            version = executable_version(executable) or "未知"
-            kind = config.resolved_browser_kind()
-            self.browser_version_label.setText(
-                "{}（{}）".format(version, "Edge 内核" if kind == "edge" else "Chromium 内核")
-            )
-        else:
-            self.browser_kernel_label.setText("未找到可用浏览器内核")
-            self.browser_kernel_label.setToolTip("")
-            self.browser_version_label.setText("—")
-        # 环境目录同理：只显示最后几级目录，完整路径放 tooltip
-        root_text = str(profile_root())
-        segments = root_text.replace("\\", "/").split("/")
-        short = root_text if len(root_text) <= 56 else "…/" + "/".join(segments[-3:])
-        self.browser_profile_label.setText(short)
-        self.browser_profile_label.setToolTip(root_text)
-
-        current = self.browser_account_combo.currentData()
-        self.browser_account_combo.blockSignals(True)
-        self.browser_account_combo.clear()
-        if self._database is not None:
-            try:
-                accounts = self._database.list_accounts()
-            except Exception:
-                accounts = []
-            for account in accounts:
-                label = account.display_name or account.nickname or account.id
-                self.browser_account_combo.addItem(label, account.id)
-        if self.browser_account_combo.count() == 0:
-            self.browser_account_combo.addItem("暂无账号", "")
-        index = self.browser_account_combo.findData(current) if current else -1
-        self.browser_account_combo.setCurrentIndex(max(0, index))
-        self.browser_account_combo.blockSignals(False)
-        self.reset_browser_env_btn.setEnabled(
-            bool(self.browser_account_combo.currentData())
-        )
-
-    def _on_reset_browser_env(self) -> None:
-        account_id = self.browser_account_combo.currentData()
-        if not account_id:
-            show_floating_toast(self, "请先选择账号。", "error")
-            return
-        label = self.browser_account_combo.currentText()
-        confirmed = show_confirm_dialog(
-            self,
-            "重置浏览器环境",
-            "将删除「{}」的浏览器环境目录（Cookie 缓存、指纹种子）。\n"
-            "账号列表里的登录态不受影响，下次运行会重新建立环境。".format(label),
-            confirm_text="重置",
-        )
-        if not confirmed:
-            return
-        removed = ProfileManager().reset(account_id)
-        self.browser_env_reset.emit(account_id)
-        show_floating_toast(
-            self,
-            "已重置「{}」的浏览器环境".format(label) if removed else "该账号还没有环境目录，无需重置",
-        )
-
-    def _sync_global_combo(self) -> None:
-        current = self.global_proxy_combo.currentData()
-        self.global_proxy_combo.blockSignals(True)
-        self.global_proxy_combo.clear()
-        self.global_proxy_combo.addItem("不使用代理", "")
-        for addr in self._proxies:
-            self.global_proxy_combo.addItem(addr, addr)
-        idx = self.global_proxy_combo.findData(current)
-        self.global_proxy_combo.setCurrentIndex(max(0, idx))
-        self.global_proxy_combo.blockSignals(False)
-        self.proxy_list_changed.emit(list(self._proxies))
 
     # ------------------------------------------------------------------ 代理
 
@@ -608,18 +468,75 @@ class SettingsPage(QWidget):
         self.proxy_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             latency = int(row.get("latency_ms") or 0)
+            address = str(row.get("address") or "")
             values = (
-                str(row.get("address") or ""),
+                address,
                 str(row.get("kind") or "http").upper(),
                 status_text.get(str(row.get("status") or "unknown"), "未验证"),
-                str(row.get("region") or "—"),
                 "{} ms".format(latency) if latency else "—",
                 _format_time_text(row.get("last_checked_at")),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, address)
                 self.proxy_table.setItem(index, column, item)
+        self._sync_proxy_empty_hint()
+
+    def _sync_proxy_empty_hint(self) -> None:
+        """表格为空时把提示盖在表格可视区上；有数据就藏起来。"""
+        hint = getattr(self, "proxy_empty_hint", None)
+        if hint is None:
+            return
+        empty = self.proxy_table.rowCount() == 0
+        hint.setVisible(empty)
+        if empty:
+            # 父控件是 viewport，所以直接用它的 rect（相对坐标）
+            hint.setGeometry(self.proxy_table.viewport().rect())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # 布局算完之前 viewport().rect() 还是旧尺寸，延到下一轮事件再摆位置
+        QTimer.singleShot(0, self._sync_proxy_empty_hint)
+
+    def _selected_proxy_addresses(self) -> List[str]:
+        """取表格里选中的代理地址（按行去重，保持顺序）。"""
+        model = self.proxy_table.selectionModel()
+        if model is None:
+            return []
+        addresses: List[str] = []
+        for index in model.selectedRows():
+            item = self.proxy_table.item(index.row(), 0)
+            if item is None:
+                continue
+            address = str(item.data(Qt.ItemDataRole.UserRole) or item.text() or "").strip()
+            if address and address not in addresses:
+                addresses.append(address)
+        return addresses
+
+    def _on_delete_selected(self) -> None:
+        """删除选中的代理（原来只能清空「失效」的，好的删不掉）。"""
+        if self._database is None:
+            return
+        addresses = self._selected_proxy_addresses()
+        if not addresses:
+            show_floating_toast(self, "请先在表格里选中要删除的代理。", "warning")
+            return
+        if not show_confirm_dialog(
+            self,
+            "删除代理",
+            "确定删除选中的 {} 个代理吗？\n\n已绑定这些代理的账号会回到「跟随全局」。".format(
+                len(addresses)
+            ),
+            confirm_text="删除",
+            cancel_text="取消",
+            danger=True,
+        ):
+            return
+        removed = self._database.delete_proxies(addresses)
+        self._load_proxies()
+        show_floating_toast(self, "已删除 {} 个代理".format(removed))
 
     def _on_fetch(self) -> None:
         """按提取链接拉一批代理入库。"""
@@ -658,12 +575,21 @@ class SettingsPage(QWidget):
         )
         if not accepted or not str(text).strip():
             return
-        added = self._database.add_proxies([str(text)], self._proxy_kind())
+        raw = str(text).strip()
+        normalized = proxy_module.normalize(raw, self._proxy_kind())
+        if not normalized:
+            show_floating_toast(
+                self,
+                "这个地址格式不对。正确写法：1.2.3.4:8080（IP:端口）",
+                "error",
+            )
+            return
+        added = self._database.add_proxies([normalized], self._proxy_kind())
         self._load_proxies()
         if added:
-            show_floating_toast(self, "已添加代理")
+            show_floating_toast(self, "已添加代理 {}".format(normalized))
         else:
-            show_floating_toast(self, "地址不合法或已存在。", "error")
+            show_floating_toast(self, "这个代理已经在列表里了。", "warning")
 
     def _on_verify(self) -> None:
         """逐个测活：真发一次请求，结果写回库。"""
@@ -690,6 +616,53 @@ class SettingsPage(QWidget):
             QApplication.restoreOverrideCursor()
         self._load_proxies()
         show_floating_toast(self, "验证完成：可用 {} 个，失效 {} 个".format(alive, dead))
+
+    def _on_auto_assign(self) -> None:
+        """把「可用」的代理轮流分配给所有启用中的账号。
+
+        多个账号要各走不同 IP 时，一个个点下拉太费劲；这里按顺序轮流绑，
+        代理比账号少就循环复用，账号比代理多也不会漏。
+        """
+        if self._database is None:
+            return
+        alive = [
+            str(row.get("address") or "")
+            for row in self._database.list_proxies()
+            if str(row.get("status") or "") == "alive"
+        ]
+        if not alive:
+            show_floating_toast(
+                self,
+                "没有「可用」的代理。先点「验证全部」，测通的才会参与分配。",
+                "warning",
+            )
+            return
+        try:
+            accounts = [item for item in self._database.list_accounts() if item.enabled]
+        except Exception:  # noqa: BLE001
+            accounts = []
+        if not accounts:
+            show_floating_toast(self, "没有启用中的账号。", "warning")
+            return
+        if not show_confirm_dialog(
+            self,
+            "自动分配代理",
+            "将把 {} 个可用代理轮流分配给 {} 个启用账号。\n\n"
+            "账号原来单独指定的代理会被覆盖；「不使用代理」的账号也会被改成走代理。".format(
+                len(alive), len(accounts)
+            ),
+            confirm_text="开始分配",
+            cancel_text="取消",
+            danger=False,
+        ):
+            return
+        for index, account in enumerate(accounts):
+            self._database.set_account_proxy(account.id, alive[index % len(alive)])
+        self.accounts_proxy_assigned.emit()
+        show_floating_toast(
+            self,
+            "已给 {} 个账号分配代理（{} 个 IP 轮流使用）".format(len(accounts), len(alive)),
+        )
 
     def _on_clear_dead(self) -> None:
         if self._database is None:
@@ -734,30 +707,6 @@ class SettingsPage(QWidget):
         show_floating_toast(
             self,
             "已保存：以后打开的浏览器{}".format("静音" if enabled else "会播放声音"),
-        )
-
-    def _on_save_log_retention(self) -> None:
-        if self._database is None:
-            return
-        keep = int(self.log_keep_spin.value())
-        self._database.set_setting("log_retain_limit", str(keep))
-        removed = {"records": 0, "conversations": 0, "runs": 0, "events": 0}
-        try:
-            removed.update(self._database.trim_auto_reply_history(keep))
-        except Exception:
-            pass
-        try:
-            removed.update(self._database.trim_nurture_history(keep))
-        except Exception:
-            pass
-        self.log_retention_changed.emit(keep)
-        show_floating_toast(
-            self,
-            "已保存：各列表保留最新 {} 条；本次清理 {}".format(
-                keep,
-                removed.get("records", 0) + removed.get("conversations", 0)
-                + removed.get("runs", 0) + removed.get("events", 0),
-            ),
         )
 
     def _on_save_auto_solve(self) -> None:

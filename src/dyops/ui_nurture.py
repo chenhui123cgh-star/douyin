@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
-    QSlider, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -31,10 +31,15 @@ from .nurture_store import (
     normalize_nurture_config,
     parse_nurture_keywords,
 )
-from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
+from .ui_common import (
+    AccountPickerDialog,
+    CollectionLogPanel,
+    FlowLayout,
+    show_confirm_dialog,
+    show_floating_toast,
+)
 
 
-EVENT_COLUMNS = ("序号", "时间", "账号", "类型", "内容", "详情")
 RUN_COLUMNS = ("序号", "开始时间", "账号", "模式", "状态", "视频", "点赞", "收藏", "评论", "主页", "原因")
 
 
@@ -378,29 +383,13 @@ class NurturePage(QWidget):
         form.addLayout(action_row)
         root.addWidget(controls)
 
-        self.tabs = QTabWidget()
-        runs_tab = QWidget()
-        runs_layout = QVBoxLayout(runs_tab)
-        runs_layout.setContentsMargins(0, 0, 0, 0)
+        # 只剩「养号记录」一张表，没必要再套一层页签（一个标签孤零零挂着很怪）。
         self.run_table = QTableWidget(0, len(RUN_COLUMNS))
         self.run_table.setObjectName("denseResultTable")
         self.run_table.setHorizontalHeaderLabels(list(RUN_COLUMNS))
         _configure_table(self.run_table, (56, 150, 130, 100, 80, 60, 60, 60, 60, 60, 220))
-        runs_layout.addWidget(self.run_table)
-        self.tabs.addTab(runs_tab, "养号记录")
-
-        # 「逐条事件」不再作为页签展示：底部「运行日志」已经实时播报同样的进度
-        # （观看第 N 条、点赞、看评论…），再单开一张表纯属重复、还把界面撑得很满。
-        # 事件数据仍然逐条落库（nurture_events），排查时直接查库即可，不占界面。
-        self.event_table = QTableWidget(0, len(EVENT_COLUMNS))
-        self.event_table.setObjectName("denseResultTable")
-        self.event_table.setHorizontalHeaderLabels(list(EVENT_COLUMNS))
-        _configure_table(self.event_table, (56, 150, 130, 80, 320, 300))
-        self.event_table.setVisible(False)
-        # 两个表格都建好之后再挂右键菜单
         _install_context_menu(self.run_table, self._run_table_menu)
-        _install_context_menu(self.event_table, self._event_table_menu)
-        root.addWidget(self.tabs, 1)
+        root.addWidget(self.run_table, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。
         self.log_panel = CollectionLogPanel(self, draggable=False)
@@ -538,26 +527,7 @@ class NurturePage(QWidget):
         except Exception:
             pass
 
-        # 「逐条事件」表格已不对用户展示（底部运行日志覆盖同样信息），
-        # 隐藏时不再往里灌数据，省掉每次刷新 500 行的无谓开销。
-        if self.event_table.isVisible():
-            events = self.database.list_nurture_events(limit=500)
-            self.event_table.setRowCount(len(events))
-            for index, row in enumerate(events):
-                values = (
-                    str(index + 1),
-                    _format_time(row.get("created_at")),
-                    str(row.get("account_name") or ""),
-                    NURTURE_EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "")),
-                    str(row.get("message") or ""),
-                    str(row.get("detail") or ""),
-                )
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    item.setToolTip(value)
-                    if column == 1:
-                        item.setData(Qt.ItemDataRole.UserRole, row.get("id"))
-                    self.event_table.setItem(index, column, item)
+        # 「逐条事件」不再展示：底部运行日志已实时播报同样进度，数据仍逐条落库。
 
     def _run_table_menu(self, position) -> None:
         if self.database is None:
@@ -570,31 +540,33 @@ class NurturePage(QWidget):
         delete_action.setEnabled(bool(model.selectedRows()) if model else False)
         chosen = menu.exec(self.run_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
-            removed = self.database.delete_nurture_runs(_selected_keys(self.run_table, 1))
+            keys = _selected_keys(self.run_table, 1)
+            if not keys:
+                return
+            if not show_confirm_dialog(
+                self,
+                "删除养号记录",
+                "确定删除选中的 {} 条养号记录吗？".format(len(keys)),
+                confirm_text="删除",
+                cancel_text="取消",
+                danger=True,
+            ):
+                return
+            removed = self.database.delete_nurture_runs(keys)
             self.append_collection_log("已删除 {} 条养号记录".format(removed))
             self.refresh_records()
         elif chosen is clear_action:
+            if not show_confirm_dialog(
+                self,
+                "清空养号记录",
+                "确定清空全部养号记录吗？此操作不可恢复。",
+                confirm_text="全部清空",
+                cancel_text="取消",
+                danger=True,
+            ):
+                return
             removed = self.database.clear_nurture_runs()
             self.append_collection_log("已清空养号记录（{} 条）".format(removed))
-            self.refresh_records()
-
-    def _event_table_menu(self, position) -> None:
-        if self.database is None:
-            return
-        menu = QMenu(self)
-        delete_action = menu.addAction("删除选中事件")
-        menu.addSeparator()
-        clear_action = menu.addAction("清空全部逐条事件")
-        model = self.event_table.selectionModel()
-        delete_action.setEnabled(bool(model.selectedRows()) if model else False)
-        chosen = menu.exec(self.event_table.viewport().mapToGlobal(position))
-        if chosen is delete_action:
-            removed = self.database.delete_nurture_events(_selected_keys(self.event_table, 1))
-            self.append_collection_log("已删除 {} 条事件".format(removed))
-            self.refresh_records()
-        elif chosen is clear_action:
-            removed = self.database.clear_nurture_events()
-            self.append_collection_log("已清空逐条事件（{} 条）".format(removed))
             self.refresh_records()
 
     def resizeEvent(self, event) -> None:

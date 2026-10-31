@@ -31,7 +31,7 @@ from dyops.ui_main import MainWindow  # noqa: E402
 
 OUT = PROJECT_ROOT / "data" / "diagnostics"
 OUT.mkdir(parents=True, exist_ok=True)
-TABS = ["proxy", "global", "verify", "perf"]
+TABS = ["proxy", "run"]
 
 
 def main():

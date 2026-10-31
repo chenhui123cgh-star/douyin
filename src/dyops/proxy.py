@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import socket
 import time
@@ -24,12 +25,46 @@ _ADDRESS_RE = re.compile(
 
 _SUPPORTED_SCHEMES = ("http", "https", "socks5", "socks5h")
 
+# 域名：至少两段、后缀是字母（proxy.example.com、example.cn）
+_DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$"
+)
+# 单段主机名：内网代理常见写法（proxy:3128 / h:1），允许但不允许中文
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?$")
+
+
+def _valid_host(host: str) -> bool:
+    """host 必须是合法 IP（v4/v6）、localhost 或域名。
+
+    踩过的坑：以前 normalize 只补 scheme 不校验，手抖输入「这不是一个地址」
+    也会被存成 ``http://这不是一个地址``。这种地址 parse() 拿不到 port，
+    浏览器会静默走直连——用户以为挂着代理，其实裸奔。
+    """
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if _DOMAIN_RE.match(host):
+        return True
+    # 单段主机名（proxy / proxy01 这种内网机器名）也放行；
+    # 但没有端口的中文串、带空格的串都会被端口校验拦在外面。
+    return bool(_HOSTNAME_RE.match(host))
+
 # 测活时优先访问抖音（代理通常只放行目标站点），失败再退到通用地址
 _PROBE_URLS = ("https://www.douyin.com/", "http://www.gstatic.com/generate_204")
 
 
 def normalize(address: str, kind: str = "http") -> str:
-    """补全 scheme，返回 ``scheme://[user:pass@]host:port``（空值原样返回空）。"""
+    """补全 scheme 并校验，返回 ``scheme://[user:pass@]host:port``。
+
+    不合法（没端口、端口越界、host 不是 IP/域名、协议不支持）一律返回空字符串，
+    调用方据此判断「这个地址不能用」，而不是把垃圾存进库。
+    """
     text = str(address or "").strip()
     if not text:
         return ""
@@ -38,6 +73,20 @@ def normalize(address: str, kind: str = "http") -> str:
         if scheme not in _SUPPORTED_SCHEMES:
             scheme = "http"
         text = scheme + "://" + text
+    try:
+        parsed = urlparse(text)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:      # 端口写成 abc / 超出 65535 都会抛
+        return ""
+    if not host or not port:
+        return ""
+    if not (1 <= port <= 65535):
+        return ""
+    if (parsed.scheme or "").lower() not in _SUPPORTED_SCHEMES:
+        return ""
+    if not _valid_host(host):
+        return ""
     return text
 
 

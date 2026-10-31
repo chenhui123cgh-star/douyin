@@ -49,6 +49,7 @@ from .ui_common import (
     FramelessTitleBar,
     PlaceholderPage,
     navigation_icon,
+    show_confirm_dialog,
     show_floating_toast,
     NAVIGATION_ICONS,
 )
@@ -356,6 +357,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
         self.accounts_page.enabled_changed.connect(self.set_account_enabled)
         self.accounts_page.proxy_changed.connect(self.set_account_proxy)
+        self.accounts_page.reset_env_requested.connect(self.reset_account_browser_env)
         self.accounts_page.enable_all_requested.connect(self.set_all_accounts_enabled)
         self.accounts_page.refresh_requested.connect(self.refresh_accounts)
         self.accounts_page.stop_requested.connect(self.stop_current_task)
@@ -392,6 +394,7 @@ class MainWindow(QMainWindow):
         self.nurture_page.stop_requested.connect(self.stop_current_task)
         self.nurture_page.refresh_requested.connect(self.refresh_nurture_page)
         self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
+        self.settings_page.accounts_proxy_assigned.connect(self.refresh_accounts)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
         self.video_page.push_new_requested.connect(self.push_new_videos_to_comments)
 
@@ -1048,12 +1051,12 @@ class MainWindow(QMainWindow):
         selected = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
         if not selected:
             return
-        choice = QMessageBox.question(
-            self, "确认删除视频ID", "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        choice = self._confirm_destructive(
+            "移出采集列表",
+            "将从评论采集列表移除 {} 条视频，是否继续？".format(len(selected)),
+            confirm_text="移除",
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        if not choice:
             return
         removed = self.database.remove_comment_queue_items(selected)
         self.refresh_comment_page()
@@ -1067,24 +1070,23 @@ class MainWindow(QMainWindow):
             count = self.database.count_comments()
             if not count:
                 return
-            choice = QMessageBox.question(
-                self, "确认删除评论", "将永久删除全部 {} 条评论数据，是否继续？".format(count),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+            choice = self._confirm_destructive(
+                "清空评论",
+                "将永久删除全部 {} 条评论数据，此操作不可恢复。".format(count),
+                confirm_text="全部删除",
             )
-            if choice != QMessageBox.StandardButton.Yes:
+            if not choice:
                 return
             deleted = self.database.delete_all_comments()
         else:
             selected = list(keys) if isinstance(keys, (list, tuple)) else []
             if not selected:
                 return
-            choice = QMessageBox.question(
-                self, "确认删除评论", "将永久删除选中的 {} 条评论数据，是否继续？".format(len(selected)),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+            choice = self._confirm_destructive(
+                "删除评论",
+                "将永久删除选中的 {} 条评论数据，此操作不可恢复。".format(len(selected)),
             )
-            if choice != QMessageBox.StandardButton.Yes:
+            if not choice:
                 return
             deleted = self.database.delete_comments(selected)
         self.comment_page.refresh_comments()
@@ -1498,14 +1500,9 @@ class MainWindow(QMainWindow):
             if aweme_ids is not None
             else "确定从累计视频结果中永久删除全部 {} 条视频吗？".format(count)
         )
-        choice = QMessageBox.question(
-            self,
-            "删除视频结果",
-            prompt + "\n\n删除后将从结果库及其关键词关联中移除。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if choice != QMessageBox.StandardButton.Yes:
+        if not self._confirm_destructive(
+            "删除视频结果", prompt + "\n\n删除后将从结果库及其关键词关联中移除。"
+        ):
             return
         deleted = self.database.delete_all_video_results(aweme_ids)
         self.refresh_video_results()
@@ -1521,16 +1518,12 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._show_warning("无法删除", "请先停止或等待当前采集完成。")
             return
-        choice = QMessageBox.question(
-            self,
+        if not self._confirm_destructive(
             "删除采集记录",
             "确定删除选中的 {} 条采集记录吗？\n\n视频基础数据仍保留用于全库去重。".format(
                 len(selected_ids)
             ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if choice != QMessageBox.StandardButton.Yes:
+        ):
             return
         deleted = self.database.delete_video_tasks(selected_ids)
         self.video_page.set_selected_task_ids([])
@@ -1560,16 +1553,16 @@ class MainWindow(QMainWindow):
                     for keyword in keywords
                     if keyword in previous_counts
                 )
-                choice = QMessageBox.question(
+                if not show_confirm_dialog(
                     self,
                     "关键词已有采集记录",
                     "以下关键词以前采集过：\n\n{}\n\n是否继续？继续后新结果会追加到累计结果中，并按视频 ID 去重。".format(
                         details
                     ),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if choice != QMessageBox.StandardButton.Yes:
+                    confirm_text="继续采集",
+                    cancel_text="取消",
+                    danger=False,
+                ):
                     return
             account_id, available_at = self.database.reserve_available_account_usage(
                 "keyword_video",
@@ -1912,8 +1905,59 @@ class MainWindow(QMainWindow):
         """账号页选了代理：写库。'' = 跟随全局，direct = 不用代理，其它 = 具体地址。"""
         try:
             self.database.set_account_proxy(str(account_id), str(choice or ""))
+            # 手动输入的地址顺手收进代理库：否则下次刷新账号表，
+            # 这个地址不在候选里，下拉会显示成「已删除」。
+            if choice and choice not in ("", "direct"):
+                if not any(
+                    str(row.get("address") or "") == choice
+                    for row in self.database.list_proxies()
+                ):
+                    self.database.add_proxies([choice], "http")
+                    addresses = [
+                        str(row.get("address") or "")
+                        for row in self.database.list_proxies()
+                    ]
+                    # 只刷新下拉候选，不重建整张账号表：
+                    # 重建会把用户刚操作的那个下拉框销毁，手感上会闪一下。
+                    self.accounts_page.set_proxy_options(addresses)
+                    try:
+                        self.settings_page._load_proxies()
+                    except Exception:  # noqa: BLE001 - 设置页同步失败不影响账号保存
+                        pass
         except Exception as error:  # noqa: BLE001 - 写库失败只提示
             self.statusBar().showMessage("保存代理失败：{}".format(error), 6000)
+
+    def reset_account_browser_env(self, account_id: str) -> None:
+        """重置某账号的浏览器环境目录（原来在系统设置里，属于针对单账号的操作）。
+
+        登录态存在账号表里、不在环境目录，所以删环境不会掉登录；
+        下次运行会重新建档（屏幕档案 / 指纹种子）。
+        """
+        account = self.database.get_account(account_id)
+        label = (
+            (account.display_name or account.nickname or account_id)
+            if account is not None
+            else account_id
+        )
+        if not self._confirm_destructive(
+            "重置浏览器环境",
+            "将删除「{}」的浏览器环境目录（缓存、指纹种子）。\n"
+            "账号登录态不受影响，下次运行会重新建立环境。".format(label),
+            confirm_text="重置",
+        ):
+            return
+        try:
+            manager = getattr(self.browser_service, "profile_manager", None)
+            removed = manager.reset(account_id) if manager is not None else False
+        except Exception as error:  # noqa: BLE001 - 删目录失败只提示
+            show_floating_toast(self, "重置失败：{}".format(error), "error")
+            return
+        show_floating_toast(
+            self,
+            "已重置「{}」的浏览器环境".format(label)
+            if removed
+            else "该账号还没有环境目录，无需重置",
+        )
 
     def set_account_enabled(self, account_id: str, enabled: bool) -> None:
         account = self.database.get_account(account_id)
@@ -2412,4 +2456,26 @@ class MainWindow(QMainWindow):
 
     def _show_warning(self, title: str, message: str) -> None:
         show_floating_toast(self, message, "warning")
+
+    def _confirm_destructive(
+        self,
+        title: str,
+        message: str,
+        confirm_text: str = "删除",
+    ) -> bool:
+        """所有「删除 / 清空 / 不可恢复」操作统一走这里。
+
+        以前一半用 QMessageBox.question（系统弹窗、方角、和界面主题不搭），
+        一半用 ConfirmDialog，同一个软件里两套删除弹窗，很掉档次。
+        现在统一成无边框圆角的 ConfirmDialog + 危险样式。
+        """
+        return show_confirm_dialog(
+            self,
+            title,
+            message,
+            confirm_text=confirm_text,
+            cancel_text="取消",
+            danger=True,
+        )
+
 

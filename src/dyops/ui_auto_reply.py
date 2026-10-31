@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-    QScrollArea, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
+    QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -31,7 +31,13 @@ from .auto_reply_store import (
     parse_keyword_lines,
 )
 from .models import AccountRecord, SessionStatus
-from .ui_common import AccountPickerDialog, CollectionLogPanel, FlowLayout, show_floating_toast
+from .ui_common import (
+    AccountPickerDialog,
+    CollectionLogPanel,
+    FlowLayout,
+    show_confirm_dialog,
+    show_floating_toast,
+)
 
 
 RECORD_COLUMNS = ("序号", "时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
@@ -685,10 +691,30 @@ class AutoReplyPage(QWidget):
         chosen = menu.exec(self.record_table.viewport().mapToGlobal(position))
         if chosen is delete_action:
             keys = [value for value in _selected_keys(self.record_table, 1) if value is not None]
+            if not keys:
+                return
+            if not show_confirm_dialog(
+                self,
+                "删除回复记录",
+                "确定删除选中的 {} 条回复记录吗？".format(len(keys)),
+                confirm_text="删除",
+                cancel_text="取消",
+                danger=True,
+            ):
+                return
             removed = self.database.delete_auto_reply_records(keys)
             self.append_collection_log("已删除 {} 条回复记录".format(removed))
             self.refresh_records()
         elif chosen is clear_action:
+            if not show_confirm_dialog(
+                self,
+                "清空回复记录",
+                "确定清空全部回复记录吗？此操作不可恢复。",
+                confirm_text="全部清空",
+                cancel_text="取消",
+                danger=True,
+            ):
+                return
             removed = self.database.clear_auto_reply_records()
             self.append_collection_log("已清空回复记录（{} 条）".format(removed))
             self.refresh_records()
@@ -696,7 +722,17 @@ class AutoReplyPage(QWidget):
     def _clear_records(self) -> None:
         if self.database is None:
             return
-        self.database.clear_auto_reply_records()
+        if not show_confirm_dialog(
+            self,
+            "清空回复记录",
+            "确定清空全部回复记录吗？此操作不可恢复。",
+            confirm_text="全部清空",
+            cancel_text="取消",
+            danger=True,
+        ):
+            return
+        removed = self.database.clear_auto_reply_records()
+        self.append_collection_log("已清空回复记录（{} 条）".format(removed))
         self.refresh_records()
 
 

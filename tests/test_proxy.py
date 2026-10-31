@@ -45,6 +45,34 @@ class ProxyParseTests(unittest.TestCase):
         self.assertEqual(proxy.normalize("http://h:1"), "http://h:1")
         self.assertEqual(proxy.normalize("h:1", "socks5"), "socks5://h:1")
 
+    def test_normalize_rejects_garbage(self):
+        """手抖输入的东西不能被当成代理存进库。
+
+        以前 normalize 只补 scheme 不校验，「这不是一个地址」会变成
+        http://这不是一个地址 存进库；这种地址 parse 不出来，
+        浏览器静默走直连——用户以为挂代理，其实裸奔。
+        """
+        for bad in (
+            "这不是一个地址",
+            "随便写点什么:8080",
+            "1.2.3.4",          # 没端口
+            "1.2.3.4:99999",    # 端口越界
+            "abc:def",          # 端口不是数字
+            "",
+            "http://",
+        ):
+            self.assertEqual(proxy.normalize(bad), "", "应拒绝: {!r}".format(bad))
+
+    def test_normalize_accepts_real_world_forms(self):
+        for good in (
+            "127.0.0.1:7890",
+            "proxy:3128",                  # 内网单段主机名
+            "proxy.example.com:8080",
+            "user:pass@1.2.3.4:8080",
+            "socks5://u:p@5.6.7.8:1080",
+        ):
+            self.assertTrue(proxy.normalize(good), "应接受: {!r}".format(good))
+
     def test_extract_plain_text(self):
         found = proxy.extract("1.1.1.1:8080\n2.2.2.2:9090")
         self.assertEqual(found, ["http://1.1.1.1:8080", "http://2.2.2.2:9090"])

@@ -15,7 +15,7 @@ from . import window_layout
 from .ui_common import (
     STATUS_COLORS,
     STATUS_LABELS,
-    ConfirmDialog,
+    show_confirm_dialog,
     show_floating_toast,
 )
 
@@ -35,6 +35,8 @@ class AccountsPage(QWidget):
     enabled_changed = Signal(str, bool)
     # 账号级代理选择变化：(账号ID, 选择值)。由主窗口落库。
     proxy_changed = Signal(str, str)
+    # 重置某账号的浏览器环境目录（排障用，登录态不受影响）
+    reset_env_requested = Signal(str)
     enable_all_requested = Signal(bool)
     refresh_requested = Signal()
     stop_requested = Signal()
@@ -202,6 +204,7 @@ class AccountsPage(QWidget):
             proxy_combo.addItem("不使用代理", "direct")
             for addr in getattr(self, "_proxy_options", []):
                 proxy_combo.addItem(addr, addr)
+            proxy_combo.addItem("手动输入…", "__manual__")
             saved = str(getattr(account, "proxy", "") or "")
             if saved and saved not in getattr(self, "_proxy_options", []):
                 # 代理已被从设置里删除时，仍然把账号原来的选择显示出来，
@@ -210,6 +213,9 @@ class AccountsPage(QWidget):
             saved_index = proxy_combo.findData(saved)
             if saved_index >= 0:
                 proxy_combo.setCurrentIndex(saved_index)
+            # 记住「库里真实值」：用户点「手动输入…」又取消/输错时要退回到它，
+            # 否则下拉显示「跟随全局」而库里还是旧代理，两边对不上。
+            proxy_combo.setProperty("saved_proxy", saved)
             proxy_combo.blockSignals(False)
             proxy_combo.currentIndexChanged.connect(
                 lambda _i=False, aid=account.id, name=full_name, c=proxy_combo:
@@ -253,13 +259,60 @@ class AccountsPage(QWidget):
                 combo.addItem("不使用代理", "direct")
                 for addr in self._proxy_options:
                     combo.addItem(addr, addr)
+                combo.addItem("手动输入…", "__manual__")
                 idx = combo.findData(current)
+                if idx < 0 or current == "__manual__":
+                    # 当前停在「手动输入…」说明上次没填成功，恢复成库里的值
+                    idx = combo.findData(str(combo.property("saved_proxy") or ""))
                 combo.setCurrentIndex(max(0, idx))
                 combo.blockSignals(False)
+
+    @staticmethod
+    def _restore_proxy_choice(combo: QComboBox) -> None:
+        """把下拉退回到「库里真实保存的值」（取消输入 / 输错地址时用）。"""
+        saved = str(combo.property("saved_proxy") or "")
+        index = combo.findData(saved)
+        if index < 0:
+            index = combo.findData("")
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(0, index))
+        combo.blockSignals(False)
 
     def _on_proxy_changed(self, account_id: str, name: str, combo: QComboBox) -> None:
         """账号级代理选择写入数据库：'' = 跟随全局，direct = 不用代理，其它 = 具体地址。"""
         choice = str(combo.currentData() or "")
+        if choice == "__manual__":
+            text, accepted = QInputDialog.getText(
+                self,
+                "手动指定代理（{}）".format(name),
+                "填 host:port，也可带账号密码（user:pass@host:port）：\n"
+                "例：1.2.3.4:8080 或 user:pass@1.2.3.4:8080",
+            )
+            address = str(text or "").strip()
+            if not accepted or not address:
+                # 取消：退回库里真实值（不是一律退回「跟随全局」）
+                self._restore_proxy_choice(combo)
+                return
+            from . import proxy as proxy_module
+
+            normalized = proxy_module.normalize(address, "http")
+            if not normalized:
+                show_floating_toast(
+                    self, "地址格式不对，正确写法：1.2.3.4:8080（IP:端口）", "error"
+                )
+                self._restore_proxy_choice(combo)
+                return
+            combo.blockSignals(True)
+            index = combo.findData(normalized)
+            if index < 0:
+                combo.addItem(normalized, normalized)
+                index = combo.count() - 1
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+            combo.setProperty("saved_proxy", normalized)
+            choice = normalized
+        else:
+            combo.setProperty("saved_proxy", choice)
         self.proxy_changed.emit(str(account_id), choice)
         label = "跟随全局" if not choice else ("不使用代理" if choice == "direct" else choice)
         show_floating_toast(
@@ -403,6 +456,11 @@ class AccountsPage(QWidget):
         act_copy_essential.setEnabled(len(rows) == 1)
         act_copy_cookie = menu.addAction("复制全部 Cookie")
         act_copy_cookie.setEnabled(len(rows) == 1)
+        act_reset_env = menu.addAction("重置该账号浏览器环境")
+        act_reset_env.setToolTip(
+            "删掉这个账号的浏览器环境目录（缓存、指纹种子），下次运行重新建档；登录态不受影响"
+        )
+        act_reset_env.setEnabled(len(rows) == 1)
         menu.addSeparator()
 
         # 刷新与删除
@@ -427,6 +485,10 @@ class AccountsPage(QWidget):
             account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self._request_cookie_relogin(str(account_id))
+        elif chosen == act_reset_env and len(rows) == 1:
+            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            if account_id:
+                self.reset_env_requested.emit(str(account_id))
         elif chosen in (act_copy_essential, act_copy_cookie) and len(rows) == 1:
             account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
             if account_id:
@@ -436,14 +498,14 @@ class AccountsPage(QWidget):
                 )
         elif chosen == act_delete and rows:
             names = [self.table.item(r, 0).text() for r in rows]
-            confirm = ConfirmDialog(
-                self, title="删除所选账号",
-                message="确定删除 {} 个账号？\n{}".format(len(rows), "\n".join(names[:5])),
-                buttons=[("删除", "destructive"), ("取消", "cancel")],
+            if show_confirm_dialog(
+                self,
+                "删除所选账号",
+                "确定删除 {} 个账号？\n{}".format(len(rows), "\n".join(names[:5])),
+                confirm_text="删除",
+                cancel_text="取消",
                 danger=True,
-            )
-            confirm.exec()
-            if confirm.result_role() == "destructive":
+            ):
                 # 批量已确认：走独立信号，避免再触发单账号 delete_account 的二次确认
                 account_ids = [
                     str(self.table.item(r, 0).data(Qt.ItemDataRole.UserRole))
@@ -453,14 +515,14 @@ class AccountsPage(QWidget):
                 if account_ids:
                     self.delete_selected_confirmed.emit(account_ids)
         elif chosen == act_delete_all:
-            confirm = ConfirmDialog(
-                self, title="删除全部账号",
-                message="确定删除全部 {} 个账号？此操作不可恢复！".format(len(self._accounts)),
-                buttons=[("全部删除", "destructive"), ("取消", "cancel")],
+            if show_confirm_dialog(
+                self,
+                "删除全部账号",
+                "确定删除全部 {} 个账号？此操作不可恢复！".format(len(self._accounts)),
+                confirm_text="全部删除",
+                cancel_text="取消",
                 danger=True,
-            )
-            confirm.exec()
-            if confirm.result_role() == "destructive":
+            ):
                 self.delete_all_requested.emit()
         elif chosen == act_refresh:
             self.refresh_requested.emit()
