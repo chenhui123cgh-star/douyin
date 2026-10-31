@@ -747,6 +747,7 @@ def _run_state_label(state: str) -> str:
         "completed": "已完成",
         "stopped": "已停止",
         "failed": "失败",
+        "interrupted": "已中断",
     }.get(state, state or "—")
 
 

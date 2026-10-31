@@ -1276,7 +1276,18 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             ).fetchall()
             return self._enqueue_comment_videos(connection, [str(row[0]) for row in videos])
 
-    def enqueue_new_comment_videos(self) -> Tuple[int, int]:
+    def enqueue_comment_videos(self, aweme_ids: Sequence[str]) -> Tuple[int, int]:
+        """只入队指定的这些视频（视频页筛选后按当前结果推送用）。"""
+        ids = [str(item) for item in aweme_ids if str(item or "").strip()]
+        if not ids:
+            return (0, 0)
+        with self.connect() as connection:
+            return self._enqueue_comment_videos(connection, ids)
+
+    def enqueue_new_comment_videos(
+        self, aweme_ids: Optional[Sequence[str]] = None
+    ) -> Tuple[int, int]:
+        """入队尚未进过队列的视频；给了 aweme_ids 就只在这些里挑。"""
         with self.connect() as connection:
             videos = connection.execute(
                 """
@@ -1286,7 +1297,11 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 ORDER BY v.first_collected_at DESC, v.rowid DESC
                 """
             ).fetchall()
-            return self._enqueue_comment_videos(connection, [str(row[0]) for row in videos])
+            ids = [str(row[0]) for row in videos]
+            if aweme_ids is not None:
+                allowed = {str(item) for item in aweme_ids}
+                ids = [item for item in ids if item in allowed]
+            return self._enqueue_comment_videos(connection, ids)
 
     @staticmethod
     def _enqueue_comment_videos(

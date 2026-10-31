@@ -285,6 +285,19 @@ class NurtureStoreMixin:
             )
             return int(cursor.lastrowid or 0)
 
+    def recover_nurture_runs(self) -> int:
+        """上次进程被杀/崩溃留下的 running 记录，标记为中断。
+
+        不处理的话，养号记录里会永远挂着一条「运行中、计数全 0」的幽灵记录。
+        """
+        with self._nurture_commit() as connection:
+            cursor = connection.execute(
+                "UPDATE nurture_runs SET state = 'interrupted', reason = ?, finished_at = ? "
+                "WHERE state = 'running'",
+                ("上次进程中断，这次运行没有正常结束", utc_now()),
+            )
+            return int(cursor.rowcount or 0)
+
     def finish_nurture_run(self, run_id: int, state: str, reason: str = "", counters=None) -> None:
         counters = counters or {}
         with self._nurture_commit() as connection:

@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QPlainTextEdit, QSizePolicy, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
     AccountRecord,
@@ -41,8 +41,8 @@ class VideoCollectionPage(QWidget):
     delete_requested = Signal(object)
     select_all_requested = Signal()
     result_delete_requested = Signal(object)
-    push_all_requested = Signal()
-    push_new_requested = Signal()
+    push_all_requested = Signal(list)
+    push_new_requested = Signal(list)
     resume_requested = Signal(str)
 
     def __init__(self, parent=None) -> None:
@@ -53,6 +53,9 @@ class VideoCollectionPage(QWidget):
         self.task_total = 0
         self._selected_task_ids = set()
         self._active_result_task_id: Optional[str] = None
+        # 结果全量 / 当前筛选后可见的部分：推送只按「看得见的」走
+        self._result_rows: List[Dict[str, object]] = []
+        self._visible_rows: List[Dict[str, object]] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 14, 20, 18)
@@ -203,7 +206,25 @@ class VideoCollectionPage(QWidget):
         result_layout.setSpacing(2)
         count_row = QHBoxLayout()
         count_row.setContentsMargins(0, 0, 0, 0)
-        count_row.setSpacing(0)
+        count_row.setSpacing(8)
+        # 筛选：只按「评论数」过滤。评论为 0 的视频推过去也是白采，
+        # 填 1 就筛掉 0 评论的，填更多就是「至少 N 条评论」。
+        filter_label = QLabel("评论数 ≥")
+        filter_label.setObjectName("mutedLabel")
+        count_row.addWidget(filter_label)
+        self.min_comment_spin = QSpinBox()
+        self.min_comment_spin.setRange(0, 999999)
+        self.min_comment_spin.setSpecialValueText("不限")
+        self.min_comment_spin.setFixedWidth(96)
+        self.min_comment_spin.setToolTip(
+            "只显示评论数达到这个数的视频。填 1 = 筛掉 0 评论；填 50 = 只留 50 条评论以上。"
+        )
+        count_row.addWidget(self.min_comment_spin)
+        self.reset_filter_button = QPushButton("重置")
+        self.reset_filter_button.setObjectName("secondaryButton")
+        self.reset_filter_button.setFixedSize(60, 28)
+        self.reset_filter_button.setToolTip("清空筛选，恢复显示全部结果")
+        count_row.addWidget(self.reset_filter_button)
         count_row.addStretch(1)
         self.result_count_label = QLabel("共 0 条")
         self.result_count_label.setObjectName("resultCountLabel")
@@ -212,6 +233,8 @@ class VideoCollectionPage(QWidget):
         )
         count_row.addWidget(self.result_count_label)
         result_layout.addLayout(count_row)
+        self.min_comment_spin.valueChanged.connect(self._apply_result_filter)
+        self.reset_filter_button.clicked.connect(lambda: self.min_comment_spin.setValue(0))
         self.result_table = QTableWidget(0, 15)
         self.result_table.setObjectName("denseResultTable")
         self.result_table.setHorizontalHeaderLabels(
@@ -383,7 +406,41 @@ class VideoCollectionPage(QWidget):
         self._sync_action_state()
 
     def set_results(self, rows: List[Dict[str, object]]) -> None:
-        self.result_count_label.setText("累计 {} 条".format(len(rows)))
+        self._result_rows = list(rows)
+        self._apply_result_filter()
+
+    def min_comment_threshold(self) -> int:
+        """当前筛选门槛：0 表示不限。"""
+        return int(self.min_comment_spin.value())
+
+    def _apply_result_filter(self, *_args) -> None:
+        threshold = self.min_comment_threshold()
+        if threshold:
+            visible = [
+                row for row in self._result_rows
+                if int(row.get("comment_count") or 0) >= threshold
+            ]
+        else:
+            visible = list(self._result_rows)
+        self._visible_rows = visible
+        # 序号按「当前看到的顺序」从 1 重排，筛完不会出现 1、5、9 这种跳号
+        self._render_result_rows(visible)
+        if threshold:
+            self.result_count_label.setText(
+                "筛选 {}/{} 条".format(len(visible), len(self._result_rows))
+            )
+        else:
+            self.result_count_label.setText("累计 {} 条".format(len(self._result_rows)))
+
+    def visible_result_ids(self) -> List[str]:
+        """当前筛选结果里的 aweme_id（推送用；没有筛选就是全部）。"""
+        return [
+            str(row.get("aweme_id") or "")
+            for row in self._visible_rows
+            if str(row.get("aweme_id") or "")
+        ]
+
+    def _render_result_rows(self, rows: List[Dict[str, object]]) -> None:
         self.result_table.setRowCount(len(rows))
         for row, item in enumerate(rows):
             description = str(item.get("description") or "-")
@@ -553,8 +610,12 @@ class VideoCollectionPage(QWidget):
         menu = QMenu(self.result_table)
         select_all_action = menu.addAction("全选全部结果")
         menu.addSeparator()
-        push_all_action = menu.addAction("推送全部到评论采集")
-        push_new_action = menu.addAction("推送新视频到评论采集")
+        push_all_action = menu.addAction(
+            "推送当前结果到评论采集（{} 条）".format(len(self._visible_rows))
+        )
+        push_new_action = menu.addAction(
+            "推送当前结果里的新视频（{} 条）".format(len(self._visible_rows))
+        )
         menu.addSeparator()
         # 视频链接列默认收起，所以这里给一条能用的入口，链接不会丢。
         link = ""
@@ -573,6 +634,10 @@ class VideoCollectionPage(QWidget):
         select_all_action.setEnabled(self.result_table.rowCount() > 0)
         delete_selected_action.setEnabled(bool(selected_rows))
         delete_all_action.setEnabled(self.result_table.rowCount() > 0)
+        # 筛选后一条都不剩时别让人以为「推了 0 条」
+        has_visible = bool(self._visible_rows)
+        push_all_action.setEnabled(has_visible)
+        push_new_action.setEnabled(has_visible)
         chosen = menu.exec(self.result_table.viewport().mapToGlobal(position))
         if chosen == select_all_action:
             self.result_table.selectAll()
@@ -585,9 +650,9 @@ class VideoCollectionPage(QWidget):
             for column in range(self.result_table.columnCount()):
                 self.result_table.setColumnHidden(column, False)
         elif chosen == push_all_action:
-            self.push_all_requested.emit()
+            self.push_all_requested.emit(self.visible_result_ids())
         elif chosen == push_new_action:
-            self.push_new_requested.emit()
+            self.push_new_requested.emit(self.visible_result_ids())
         elif chosen == delete_selected_action:
             aweme_ids = []
             for index in self.result_table.selectionModel().selectedRows():

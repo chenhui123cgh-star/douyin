@@ -101,6 +101,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.database = database
         self.database.recover_private_message_runs()
+        # 同上：上次被强关的话，养号记录会永远停在「运行中、计数全 0」。
+        try:
+            self.database.recover_nurture_runs()
+        except Exception:  # noqa: BLE001 - 恢复失败不该挡住启动
+            pass
         self.credentials = credentials
         self.browser_service = browser_service
         # 启动窗口里拿到的公告，原样搬到侧边栏顶部（拿不到就显示「暂无公告」）
@@ -1033,11 +1038,22 @@ class MainWindow(QMainWindow):
                 pass
         self._comment_cursor_rowid = max_rowid
 
-    def push_all_videos_to_comments(self) -> None:
+    def push_all_videos_to_comments(self, aweme_ids: object = None) -> None:
+        """把视频页「当前筛选结果」推到评论采集队列。
+
+        aweme_ids 由视频页给出（就是表格里看得见的那批）；没给就退回全部视频。
+        """
         if self.worker and self.worker.isRunning():
             self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
             return
-        added, existing = self.database.enqueue_all_comment_videos()
+        ids = [str(item) for item in aweme_ids] if isinstance(aweme_ids, list) else []
+        if isinstance(aweme_ids, list) and not ids:
+            self.video_page.show_toast("当前筛选结果为空，没有可推送的视频")
+            return
+        if ids:
+            added, existing = self.database.enqueue_comment_videos(ids)
+        else:
+            added, existing = self.database.enqueue_all_comment_videos()
         self.refresh_comment_page()
         self.comment_page.operation_status.setText(
             "已推送 {} 条视频；{} 条已在队列中。".format(added, existing)
@@ -1046,14 +1062,22 @@ class MainWindow(QMainWindow):
             "已推送 {} 条视频，{} 条已在队列中".format(added, existing)
         )
 
-    def push_new_videos_to_comments(self) -> None:
+    def push_new_videos_to_comments(self, aweme_ids: object = None) -> None:
+        """只把「还没进过评论队列」的推过去；给了筛选结果就只在这些里挑。"""
         if self.worker and self.worker.isRunning():
             self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
             return
-        added, _existing = self.database.enqueue_new_comment_videos()
+        if isinstance(aweme_ids, list):
+            ids = [str(item) for item in aweme_ids]
+            if not ids:
+                self.video_page.show_toast("当前筛选结果为空，没有可推送的视频")
+                return
+            added, existing = self.database.enqueue_new_comment_videos(ids)
+        else:
+            added, existing = self.database.enqueue_new_comment_videos()
         self.refresh_comment_page()
         self.comment_page.operation_status.setText(
-            "已按最近采集顺序推送 {} 条尚未入队的视频。".format(added)
+            "已推送 {} 条尚未入队的视频；{} 条已在队列中。".format(added, existing)
         )
         self.video_page.show_toast("已推送 {} 条新视频到评论采集".format(added))
 

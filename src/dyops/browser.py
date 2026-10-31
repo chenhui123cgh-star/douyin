@@ -1342,9 +1342,20 @@ class EdgeBrowserService:
             return ""
         # 老数据里可能残留非法地址：宁可报错也不静默直连。
         # 否则用户以为挂着代理，实际是裸奔，比直接失败更危险。
-        if address and parse_proxy(address) is None:
+        config = parse_proxy(address) if address else None
+        if address and config is None:
             raise RuntimeError(
                 "代理地址无效：{}（请到系统设置 → 代理里重新填写）".format(address)
+            )
+        # Playwright/内核不支持 socks5 带账号密码（会直接抛
+        # "Browser does not support socks5 proxy authentication"）。
+        # 这里提前报人话，免得用户只看到内核的英文报错。
+        if config and config.get("server", "").startswith("socks") and config.get("username"):
+            raise RuntimeError(
+                "socks5 代理不支持账号密码认证：{}。"
+                "请改用 HTTP 代理，或在该服务商后台把本机 IP 加进白名单后填免密地址。".format(
+                    address
+                )
             )
         return address
 

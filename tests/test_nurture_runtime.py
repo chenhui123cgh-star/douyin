@@ -187,6 +187,34 @@ class NurtureRunnerTests(unittest.TestCase):
         events = self.database.list_nurture_events()
         self.assertEqual(sum(1 for event in events if event["kind"] == "skip"), 1)
 
+    def test_endless_live_does_not_spin_forever(self):
+        """一直停在直播页时不能无限刷「当前是直播」：换内容源，仍不行就结束本轮。"""
+        transport = FakeNurtureTransport(live_pattern=[True] * 20)
+        summary = self._run(transport, {
+            "video_limit": 5, "like_chance": 0, "collect_chance": 0,
+            "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertEqual(len(transport.watched), 0)
+        # 只在第一次按 ArrowDown，后面应该改成重新打开内容源
+        self.assertLessEqual(transport.skip_live_calls, 1)
+        self.assertGreaterEqual(transport.opened_recommend, 2)
+        self.assertEqual(summary["state"], "completed")
+        runs = self.database.list_nurture_runs()
+        self.assertIn("直播", runs[0]["reason"])
+        # 循环次数被控制住，不是几百次空转
+        skips = [e for e in self.database.list_nurture_events() if e["kind"] == "skip"]
+        self.assertLessEqual(len(skips), 6)
+
+
+    def test_orphan_running_run_is_marked_interrupted(self):
+        """上次被强关留下的 running 记录要能收尾，不能永远显示「运行中」。"""
+        self.database.start_nurture_run(self.account_id, "养号账号", "recommend", "")
+        recovered = self.database.recover_nurture_runs()
+        self.assertGreaterEqual(recovered, 1)
+        runs = self.database.list_nurture_runs()
+        self.assertEqual(runs[0]["state"], "interrupted")
+        self.assertIn("中断", runs[0]["reason"])
+
     def test_actions_follow_probability(self):
         transport = FakeNurtureTransport()
         self._run(transport, {

@@ -73,7 +73,7 @@ class NurtureRunner:
         keywords = parse_nurture_keywords(config.get("keywords"))
         counters = {
             "videos": 0, "likes": 0, "collects": 0, "comments": 0,
-            "profiles": 0, "live_skipped": 0,
+            "profiles": 0, "live_skipped": 0, "live_streak": 0,
         }
 
         account = self.database.get_account(account_id)
@@ -155,7 +155,35 @@ class NurtureRunner:
 
                 if self.transport.live_current(account_id):
                     counters["live_skipped"] += 1
+                    counters["live_streak"] = counters.get("live_streak", 0) + 1
+                    streak = counters["live_streak"]
                     self._log(account_id, account_name, "skip", "跳过直播")
+                    # 直播页里按 ArrowDown 常常滑不动（整页就是一个直播间），
+                    # 只在原地重试会一直刷「当前是直播」。连续两次就换内容源。
+                    if streak >= 2:
+                        progress("[{}] 连续 {} 次停在直播页，重新打开内容源".format(
+                            account_name, streak))
+                        opened = self._open_source(
+                            account_id, account_name, mode, keywords, keyword_cursor,
+                            stop_event, progress,
+                        )
+                        if not opened.get("ok"):
+                            reason = str(opened.get("error") or "重新打开内容源失败")
+                            state = "failed"
+                            self._log(account_id, account_name, "error", reason)
+                            progress("[{}] {}，养号结束".format(account_name, reason))
+                            break
+                        if mode == "keyword" and keywords:
+                            keyword_cursor = (keyword_cursor + 1) % len(keywords)
+                        if streak >= 4:
+                            # 换了内容源还是直播：抖音此刻推荐的整屏都是直播，
+                            # 继续耗下去只会空转，直接正常结束（不算失败）。
+                            reason = "连续 {} 次遇到直播，本次养号结束".format(streak)
+                            state = "completed"
+                            self._log(account_id, account_name, "skip", reason)
+                            progress("[{}] {}，稍后再跑".format(account_name, reason))
+                            break
+                        continue
                     progress("[{}] 当前是直播，跳过（不计入刷视频条数）".format(account_name))
                     self.transport.skip_live(account_id, stop_event, self.pause)
                     continue
@@ -178,6 +206,7 @@ class NurtureRunner:
                     continue
                 counters["page_empty"] = 0
                 counters["videos"] += 1
+                counters["live_streak"] = 0
                 watch_seconds = self.rng.uniform(watch_min, watch_max)
                 video_id = str(getattr(self.transport, "video_signature", lambda _a: "") (account_id) or "")
                 desc = self.transport.current_video_desc(account_id)
@@ -192,6 +221,7 @@ class NurtureRunner:
                 # 看完再确认一次：停留期间滑到直播就跳过，不再做互动动作。
                 if self.transport.live_current(account_id):
                     counters["live_skipped"] += 1
+                    counters["live_streak"] = counters.get("live_streak", 0) + 1
                     self._log(account_id, account_name, "skip", "观看后确认是直播，跳过互动")
                     self.transport.skip_live(account_id, stop_event, self.pause)
                     continue
