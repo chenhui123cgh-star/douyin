@@ -274,5 +274,65 @@ class AutoReplyRunnerTests(unittest.TestCase):
         self.assertEqual(len(transport.sent), 2)
 
 
+    def test_empty_snippet_still_replies_when_peer_spoke_last(self):
+        """列表摘要读不到时不能直接当没消息：要进会话看最后一条是谁发的。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "这个能便宜点吗", unread=0)])
+        self._run(transport, self._job(lines=lines))                     # 基线
+        transport.conversations = [conversation("张三", "", unread=0)]    # 摘要读不到
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 1)                            # 对方最后说话 → 要回
+        self.assertEqual(len(transport.opened), 1)
+        self.assertEqual(len(transport.sent), 1)
+        # 同一状态再来一轮：已经回过这条摘要，不能再回
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        self.assertEqual(len(transport.sent), 1)
+
+    def test_empty_snippet_with_own_last_message_does_not_reply(self):
+        """摘要读不到 + 会话里最后一条是自己发的 → 不回，也不每轮重复打开。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "在吗", unread=0)])
+        self._run(transport, self._job(lines=lines))                     # 基线
+        transport.conversations = [conversation("张三", "", unread=1)]
+        transport.last_peer = "你好，在的"
+        transport.last_is_self = True
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        self.assertEqual(transport.sent, [])
+        opened = len(transport.opened)
+        self._run(transport, self._job(lines=lines))
+        self.assertEqual(len(transport.opened), opened)                   # 第二轮不再打开
+
+    def test_same_text_again_with_higher_unread_replies(self):
+        """对方把同一句话又发一遍时，未读数涨了说明确实是新消息，不能漏回。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "多少钱", unread=0)])
+        self._run(transport, self._job(lines=lines))                     # 基线
+        transport.conversations = [conversation("张三", "多少钱", unread=1)]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        transport.conversations = [conversation("张三", "多少钱", unread=2)]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        transport.conversations = [conversation("张三", "多少钱", unread=2)]
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 0)
+        self.assertEqual(len(transport.sent), 2)
+        self.assertTrue(any("按新消息处理" in line for line in self.logs))
+
+    def test_self_sent_message_is_not_reopened_every_round(self):
+        """最后一条是自己手打的话（不在话术里）时，跳过也要记指纹，别每轮开一次会话。"""
+        lines = ["你好，在的", "价格 199"]
+        transport = FakeTransport([conversation("张三", "在吗", unread=0)])
+        self._run(transport, self._job(lines=lines))                     # 基线
+        transport.conversations = [conversation("张三", "晚点联系你", unread=1)]
+        transport.last_peer = "晚点联系你"
+        transport.last_is_self = True
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        opened = len(transport.opened)
+        self._run(transport, self._job(lines=lines))
+        self.assertEqual(len(transport.opened), opened)                   # 第二轮不再打开
+        self.assertEqual(len(transport.sent), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

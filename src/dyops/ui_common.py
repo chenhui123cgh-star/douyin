@@ -8,7 +8,7 @@ from html import escape
 from typing import Dict
 
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
@@ -454,22 +454,42 @@ class _TickCheckBox(QCheckBox):
 
 
 class NoticeTicker(QFrame):
-    """侧边栏顶部公告条：一行文字，放不下时从右向左循环滚动，放得下就静止。
+    """窗口顶部公告条：喇叭图标 + 标签「公告：」+ 一行内容，放不下时向左循环滚动。
 
-    颜色全部走 theme 语义色（浅色/夜间各自一套），所以切换主题不会出现
-    「深底上写深字」这类撞色。
+    三层各自不同、但只有一层用强调色，避免 49px 内出现两块同色标记：
+        图标  强调色 + 18px      —— 唯一的视觉锚点
+        标签  「公告：」次要灰、不加粗 —— 给图标配个名字
+        正文  muted 灰           —— 真正要读的内容，比主文字柔和
+    图标排在标签左边，因为扫描顺序是「先看到一个东西，再读到它叫什么」。
+
+    背景透明、不画边框也不画强调竖条：它贴在标题栏上，自带底色会和浅色/夜间
+    两套配色打架。所有颜色取当前主题语义色，切换主题时重算。
+
+    没有公告时整条退化成一句浅灰的「暂无公告」：不再挂标签和图标，否则会出现
+    「公告 📢 暂无公告」这种自己重复自己的样子。
     """
 
-    _INSET = 12   # 左右内边距
-    _BAR = 3      # 左侧强调竖条宽度
+    _INSET = 2          # 左侧内边距（贴近窗口最左边）
+    _TITLE = "公告："
+    _EMPTY_TEXT = "暂无公告"
+    _TITLE_GAP = 7      # 图标与标签间距
+    _ICON = 18          # 喇叭图标边长
+    _GAP = 6            # 标签与正文间距
     _HOLD_FRAMES = 50   # 每轮开头静置 50 帧（约 1.5 秒）再开始滚
+
+    # 矢量图标（viewBox 24，描边风格，与侧边栏图标一致；不是 emoji）
+    _ICON_BODY = (
+        '<path d="M3 10v4a1 1 0 0 0 1 1h2l4 3V6L6 9H4a1 1 0 0 0-1 1z"/>'
+        '<path d="M14 8a5 5 0 0 1 0 8"/>'
+    )
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("noticeTicker")
         self.setFixedHeight(30)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._text = (text or "").strip() or "暂无公告"
+        self._empty = not (text or "").strip()
+        self._text = self._EMPTY_TEXT if self._empty else (text or "").strip()
         self._offset = 0.0
         self._speed = 0.7      # 每 30ms 左移 0.7px ≈ 23px/s，慢速不晃眼
         self._hold = 0         # 每轮开头先停住显示的帧数（30ms/帧）
@@ -481,7 +501,8 @@ class NoticeTicker(QFrame):
 
     # ---------------------------------------------------------------- 文本
     def set_text(self, text: str) -> None:
-        self._text = (text or "").strip() or "暂无公告"
+        self._empty = not (text or "").strip()
+        self._text = self._EMPTY_TEXT if self._empty else (text or "").strip()
         self._offset = 0.0
         self._hold = self._HOLD_FRAMES
         self.setToolTip(self._text)
@@ -494,8 +515,22 @@ class NoticeTicker(QFrame):
     def _text_width(self) -> int:
         return self.fontMetrics().horizontalAdvance(self._text)
 
+    def _title_font(self) -> QFont:
+        # 不加粗：强调已经交给左边的图标，标签再加粗就成了第二个视觉重点
+        return QFont(self.font())
+
+    def _title_width(self) -> int:
+        return QFontMetrics(self._title_font()).horizontalAdvance(self._TITLE)
+
+    def _text_left(self) -> int:
+        if self._empty:
+            # 空公告不画图标和标签，文字直接从左边起
+            return self._INSET
+        return (self._INSET + self._ICON + self._TITLE_GAP
+                + self._title_width() + self._GAP)
+
     def _available(self) -> int:
-        return max(0, self.width() - self._INSET * 2 - self._BAR)
+        return max(0, self.width() - self._text_left() - self._INSET)
 
     def _needs_scroll(self) -> bool:
         return self._text_width() > self._available()
@@ -539,30 +574,58 @@ class NoticeTicker(QFrame):
     def refresh_theme(self) -> None:
         from . import theme as _theme
 
-        self._bg = _theme.color("accent_soft")
-        self._border = _theme.color("card_border")
-        # 深色底上用亮一点的主文字，浅色底上用次文字，两边都能看清
-        self._text_color = QColor(_theme.color("text" if _theme.is_dark() else "subtext"))
-        self._bar_color = QColor(_theme.color("accent"))
-        self.setStyleSheet(
-            "QFrame#noticeTicker{background:%s;border:1px solid %s;border-radius:7px;}"
-            % (self._bg, self._border)
-        )
+        # 不设背景、不设边框：贴在标题栏上，自带底色会和两套主题打架
+        self.setStyleSheet("QFrame#noticeTicker{background:transparent;border:none;}")
+        # 只有图标用强调色。标签走次色、正文走 muted（比主文字柔和、比次色再淡一档）
+        # —— 蓝色只出现一处，三层轻重分开：图标(蓝) > 正文(muted) > 标签(次色)。
+        self._icon_color = QColor(_theme.color("accent"))
+        self._title_color = QColor(_theme.color("subtext"))
+        self._text_color = QColor(_theme.color("muted"))
+        self._icon_cache = self._render_icon()
         self.update()
 
+    def _render_icon(self) -> QPixmap:
+        """把喇叭图标按当前主题色渲染成位图（矢量，不用 emoji）。"""
+        pixmap = QPixmap(self._ICON, self._ICON)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
+            'viewBox="0 0 24 24" fill="none" stroke="{}" stroke-width="1.8" '
+            'stroke-linecap="round" stroke-linejoin="round">{}</svg>'
+        ).format(self._icon_color.name(), self._ICON_BODY)
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        renderer.render(painter)
+        painter.end()
+        return pixmap
+
     def paintEvent(self, event) -> None:
-        super().paintEvent(event)   # 底色、圆角、描边交给样式表
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._bar_color)
-        painter.drawRoundedRect(
-            QRect(1, 6, self._BAR, max(0, self.height() - 12)), 1.5, 1.5
-        )
 
-        rect = QRect(self._INSET + self._BAR, 0, self._available(), self.height())
+        if not self._empty:
+            # 喇叭图标放在最左：它是整条里唯一的强调色，先看到它再读到名字
+            painter.drawPixmap(
+                self._INSET, (self.height() - self._ICON) // 2, self._icon_cache
+            )
+
+            # 标签「公告」：次要色、不加粗
+            title_font = self._title_font()
+            painter.setFont(title_font)
+            painter.setPen(self._title_color)
+            title_metrics = QFontMetrics(title_font)
+            title_baseline = (
+                self.height() + title_metrics.ascent() - title_metrics.descent()
+            ) // 2
+            title_x = self._INSET + self._ICON + self._TITLE_GAP
+            painter.drawText(title_x, title_baseline, self._TITLE)
+
+        # 正文：图标/标签右侧，超宽时向左滚动。没有公告时用次要色，弱化成一句提示
+        rect = QRect(self._text_left(), 0, self._available(), self.height())
         painter.setClipRect(rect)
-        painter.setPen(self._text_color)
+        painter.setFont(self.font())
+        painter.setPen(self._title_color if self._empty else self._text_color)
         metrics = painter.fontMetrics()
         y = (self.height() + metrics.ascent() - metrics.descent()) // 2
         x = rect.left() + (int(self._offset) if self._needs_scroll() else 0)
@@ -869,8 +932,25 @@ class FramelessTitleBar(QFrame):
         self.max_button.clicked.connect(self._toggle_maximize)
         self.close_button.clicked.connect(self._window.close)
 
-    def _minimize_window(self) -> None:
-        self._window.showMinimized()
+    def set_center_widget(self, widget) -> None:
+        """把控件放进标题栏左侧空白处，占满标题文字与右侧按钮之间的空间。
+
+        用来放公告条：窗口最顶部那一行、贴着最左边，而不是塞在侧边栏里
+        （那样会被标题栏压在下面，看起来不在「最顶上」）。
+        """
+        layout = self.layout()
+        if layout is None:
+            return
+        # 原来的弹簧（addStretch）会让控件只拿到一半宽度，这里去掉，
+        # 改由控件自己占满剩余空间。
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item is not None and item.spacerItem() is not None:
+                layout.takeAt(index)
+                break
+        layout.insertWidget(0, widget, 1)
+
+    def _minimize_window(self) -> None:        self._window.showMinimized()
 
     def _toggle_maximize(self) -> None:
         if self._window.isMaximized():

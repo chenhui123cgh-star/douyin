@@ -18,7 +18,11 @@ import threading
 from typing import Callable, Dict, Iterable, List
 
 # 汇总时 state 的优先级：越靠后越"差"，合并取最差的，避免"部分失败"被写成完成
-_STATE_ORDER = {"completed": 0, "partial": 1, "stopped": 2, "failed": 3}
+# live_skipped / skipped 表示「这轮没做成但不是故障」，排在 completed 之后。
+_STATE_ORDER = {
+    "completed": 0, "live_skipped": 1, "skipped": 1,
+    "partial": 2, "stopped": 3, "failed": 4,
+}
 
 
 def split_round_robin(jobs: List[Dict], channels: int) -> List[List[Dict]]:

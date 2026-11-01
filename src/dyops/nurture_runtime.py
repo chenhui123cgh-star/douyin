@@ -30,6 +30,11 @@ from .models import SessionStatus
 from .nurture_store import parse_nurture_keywords
 from .private_message_runtime import MessageCancelled, PauseControl
 
+# 连续几次「进到直播间又出不来」就结束本轮。给 3 次：第一次是偶发（推荐流
+# 偶尔推直播，正常看完就能继续），连三次都拿不到播放页说明当下的流量确实
+# 全是直播，继续耗只是空转。
+LIVE_LEAVE_LIMIT = 3
+
 
 class NurtureRunner:
     def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
@@ -42,7 +47,12 @@ class NurtureRunner:
     # ------------------------------------------------------------------ 主循环
 
     def run(self, jobs: List[Dict[str, object]], stop_event, progress) -> Dict[str, object]:
-        summary = {"accounts": 0, "videos": 0, "likes": 0, "skipped": 0, "state": "completed"}
+        summary = {
+            "accounts": 0, "videos": 0, "likes": 0, "skipped": 0,
+            "live_skipped": 0, "state": "completed",
+        }
+        failed = 0
+        done = 0
         try:
             with self.transport:
                 for job in jobs:
@@ -50,17 +60,30 @@ class NurtureRunner:
                         break
                     self.pause.checkpoint(stop_event)
                     stats = self._run_account(job, stop_event, progress)
+                    state = stats.get("state")
                     summary["accounts"] += 1
                     summary["videos"] += stats.get("videos", 0)
                     summary["likes"] += stats.get("likes", 0)
-                    if stats.get("state") == "skipped":
+                    if state == "skipped":
                         summary["skipped"] += 1
-                    if stats.get("state") == "failed":
-                        summary["state"] = "partial"
+                    elif state == "live_skipped":
+                        summary["live_skipped"] += 1
+                    elif state == "failed":
+                        failed += 1
+                    elif state == "completed":
+                        done += 1
         except MessageCancelled as error:
             progress("养号已停止：{}".format(error))
             summary["state"] = "stopped"
             return summary
+        if failed:
+            summary["state"] = "partial" if done else "failed"
+        elif done:
+            summary["state"] = "completed"
+        elif summary["live_skipped"]:
+            summary["state"] = "live_skipped"
+        elif summary["skipped"]:
+            summary["state"] = "skipped"
         return summary
 
     # ------------------------------------------------------------------ 单账号
@@ -74,6 +97,7 @@ class NurtureRunner:
         counters = {
             "videos": 0, "likes": 0, "collects": 0, "comments": 0,
             "profiles": 0, "live_skipped": 0, "live_streak": 0,
+            "live_leave_ok": 0, "live_leave_fail": 0, "repeat_same": 0, "repeat_reopen": 0,
         }
 
         account = self.database.get_account(account_id)
@@ -116,6 +140,8 @@ class NurtureRunner:
         watch_min = int(config.get("watch_seconds_min") or 5)
         watch_max = max(watch_min, int(config.get("watch_seconds_max") or 20))
         keyword_cursor = 0
+        need_source = True
+        last_signature = ""
         reason = "正常结束"
         state = "completed"
 
@@ -139,8 +165,11 @@ class NurtureRunner:
                         break
                     progress("[{}] 验证处理完成，继续养号".format(account_name))
 
-                # 每刷 reseed_every 条重新取一次内容源
-                if counters["videos"] % reseed_every == 0:
+                # 首次一定取一次内容源；之后只在「每刷 reseed_every 条」的节点重取。
+                # 原来写的是 videos % reseed_every == 0，videos 为 0 时恒真 ——
+                # 开头一旦落进直播间，每轮都重新打开首页，一步也走不出去。
+                reseed_due = bool(counters["videos"]) and counters["videos"] % reseed_every == 0
+                if need_source or reseed_due:
                     opened = self._open_source(
                         account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
                     )
@@ -152,40 +181,40 @@ class NurtureRunner:
                         break
                     if mode == "keyword" and keywords:
                         keyword_cursor = (keyword_cursor + 1) % len(keywords)
+                    need_source = False
 
                 if self.transport.live_current(account_id):
                     counters["live_skipped"] += 1
                     counters["live_streak"] = counters.get("live_streak", 0) + 1
                     streak = counters["live_streak"]
-                    self._log(account_id, account_name, "skip", "跳过直播")
-                    # 直播页里按 ArrowDown 常常滑不动（整页就是一个直播间），
-                    # 只在原地重试会一直刷「当前是直播」。连续两次就换内容源。
-                    if streak >= 2:
-                        progress("[{}] 连续 {} 次停在直播页，重新打开内容源".format(
-                            account_name, streak))
-                        opened = self._open_source(
-                            account_id, account_name, mode, keywords, keyword_cursor,
-                            stop_event, progress,
-                        )
-                        if not opened.get("ok"):
-                            reason = str(opened.get("error") or "重新打开内容源失败")
-                            state = "failed"
-                            self._log(account_id, account_name, "error", reason)
-                            progress("[{}] {}，养号结束".format(account_name, reason))
-                            break
-                        if mode == "keyword" and keywords:
-                            keyword_cursor = (keyword_cursor + 1) % len(keywords)
-                        if streak >= 4:
-                            # 换了内容源还是直播：抖音此刻推荐的整屏都是直播，
-                            # 继续耗下去只会空转，直接正常结束（不算失败）。
-                            reason = "连续 {} 次遇到直播，本次养号结束".format(streak)
-                            state = "completed"
-                            self._log(account_id, account_name, "skip", reason)
-                            progress("[{}] {}，稍后再跑".format(account_name, reason))
-                            break
-                        continue
-                    progress("[{}] 当前是直播，跳过（不计入刷视频条数）".format(account_name))
-                    self.transport.skip_live(account_id, stop_event, self.pause)
+                    marker = ""
+                    if hasattr(self.transport, "live_reason"):
+                        marker = str(self.transport.live_reason(account_id) or "")[:120]
+                    self._log(account_id, account_name, "skip", "跳过直播", detail=marker)
+                    if streak > LIVE_LEAVE_LIMIT:
+                        # 连退带换都试过了还是直播间：收尾要诚实 —— 这种一帧
+                        # 视频都没看成的轮次不能写「已完成」，用户会以为养过了。
+                        leave_fail = int(counters.get("live_leave_fail") or 0)
+                        reason = "连续 {} 次进到直播间都拿不到播放页".format(streak)
+                        if leave_fail:
+                            reason += "（离开直播间失败 {} 次）".format(leave_fail)
+                        # 换过页面仍是直播 = 抖音此刻直播多；一次都没离开 = 页面卡住
+                        state = "live_skipped" if counters.get("live_leave_ok") else "failed"
+                        self._log(account_id, account_name, "error", reason)
+                        progress("[{}] {}，养号结束".format(account_name, reason))
+                        break
+                    progress("[{}] 当前是直播，离开直播间（第 {}/{} 次）".format(
+                        account_name, streak, LIVE_LEAVE_LIMIT))
+                    # 直播间里滚轮/方向键都不生效，原地重试只会每 7~8 秒刷一行
+                    # 「跳过直播」，必须换页面出去（详见 leave_live）。
+                    if self._leave_live(account_id, account_name, stop_event, progress):
+                        counters["live_leave_ok"] = int(counters.get("live_leave_ok") or 0) + 1
+                    else:
+                        counters["live_leave_fail"] = int(counters.get("live_leave_fail") or 0) + 1
+                    # 直播挡在两条视频中间时，离开后本来就会回到同一条视频 ——
+                    # 那是直播造成的回滑，不是页面卡住，不算进「连续换源」次数。
+                    counters["repeat_same"] = 0
+                    counters["repeat_reopen"] = 0
                     continue
 
                 # 先确认画面上真的有在播的视频；没有就别谎报「看了一条」
@@ -205,10 +234,49 @@ class NurtureRunner:
                         break
                     continue
                 counters["page_empty"] = 0
+                # 同一条视频不能重复计数。实测：直播挡在两条视频中间时，后退
+                # 离开直播会回到**同一条**视频上，再前进又撞进直播 —— 来回几次
+                # 就把一条算成十条（日志里连着 9 条同样的文案）。
+                signature = str(
+                    getattr(self.transport, "video_signature", lambda _a: "")(account_id) or ""
+                )
+                if signature and signature == last_signature:
+                    counters["repeat_same"] = int(counters.get("repeat_same") or 0) + 1
+                    self._log(account_id, account_name, "skip", "还是同一条，不重复计数",
+                              detail=signature)
+                    if counters["repeat_same"] >= 2:
+                        counters["repeat_same"] = 0
+                        counters["repeat_reopen"] = int(counters.get("repeat_reopen") or 0) + 1
+                        if counters["repeat_reopen"] >= 3:
+                            # 连续三次都滑不动：再耗下去就是空转，收尾
+                            reason = "连续 3 次换内容源都回到同一条视频，本轮结束"
+                            state = "failed"
+                            self._log(account_id, account_name, "error", reason)
+                            progress("[{}] {}，养号结束".format(account_name, reason))
+                            break
+                        progress("[{}] 连续两次滑回同一条视频，重新取内容源（第 {}/3 次）".format(
+                            account_name, counters["repeat_reopen"]))
+                        opened = self._open_source(
+                            account_id, account_name, mode, keywords, keyword_cursor,
+                            stop_event, progress,
+                        )
+                        if not opened.get("ok"):
+                            reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
+                            break
+                    else:
+                        progress("[{}] 还是上一条视频（不算新的一条），往下滑一条".format(account_name))
+                        self.transport.next_video(account_id, stop_event, self.pause)
+                    continue
+                counters["repeat_same"] = 0
+                # 「连续」是字面意思：只要成功看到一条新视频，之前的卡顿次数就清零。
+                # 原来这个计数只加不减，一轮里三次零星卡顿会累加成「连续 3 次」，
+                # 整轮养号被误判失败（真机：18 条视频、12 分钟，只因三次零星回滑就结束）。
+                counters["repeat_reopen"] = 0
+                last_signature = signature
                 counters["videos"] += 1
                 counters["live_streak"] = 0
                 watch_seconds = self.rng.uniform(watch_min, watch_max)
-                video_id = str(getattr(self.transport, "video_signature", lambda _a: "") (account_id) or "")
+                video_id = signature
                 desc = self.transport.current_video_desc(account_id)
                 progress("[{}] 观看第 {} 条 {:.0f} 秒{}".format(
                     account_name, counters["videos"], watch_seconds,
@@ -219,11 +287,11 @@ class NurtureRunner:
                           detail="{}|{}".format(video_id, desc))
 
                 # 看完再确认一次：停留期间滑到直播就跳过，不再做互动动作。
+                # 这里不自己按方向键/滚轮（直播间里滑不动），统一交给下一轮
+                # 循环头的 live 分支处理，避免同一场景两套退出逻辑。
                 if self.transport.live_current(account_id):
-                    counters["live_skipped"] += 1
-                    counters["live_streak"] = counters.get("live_streak", 0) + 1
                     self._log(account_id, account_name, "skip", "观看后确认是直播，跳过互动")
-                    self.transport.skip_live(account_id, stop_event, self.pause)
+                    progress("[{}] 这条其实是直播，跳过互动".format(account_name))
                     continue
 
                 self._maybe_actions(account_id, account_name, config, counters, stop_event, progress)
@@ -320,6 +388,25 @@ class NurtureRunner:
         if result.get("ok"):
             progress("[{}] 已回到推荐页".format(account_name))
         return result
+
+    def _leave_live(self, account_id, account_name, stop_event, progress) -> bool:
+        """让 transport 离开直播间，返回是否真的离开了。
+
+        浏览器层有 leave_live（点关闭 → 导航回推荐页 → 复查是否还在直播）；
+        老 transport 只有 skip_live 时退回到它，保证测试替身和旧实现不炸。
+        """
+        leave = getattr(self.transport, "leave_live", None)
+        try:
+            if leave is not None:
+                return bool(leave(account_id, stop_event, self.pause, progress))
+            return bool(self.transport.skip_live(account_id, stop_event, self.pause))
+        except MessageCancelled:
+            raise
+        except Exception as error:  # noqa: BLE001 - 离开失败要计数，不能中断整轮
+            detail = str(error).splitlines()[0][:160] if str(error) else error.__class__.__name__
+            self._log(account_id, account_name, "error", "离开直播间失败：{}".format(detail))
+            progress("[{}] 离开直播间出错：{}".format(account_name, detail))
+            return False
 
     def _maybe_actions(self, account_id, account_name, config, counters, stop_event, progress) -> None:
         """按概率抽签出本条的互动动作，然后打乱顺序执行（参考实现同款）。"""

@@ -43,7 +43,7 @@ class FakeCredentials:
 
 
 class FakeNurtureTransport:
-    def __init__(self, live_pattern=None) -> None:
+    def __init__(self, live_pattern=None, leave_ok=True, live_reason="") -> None:
         self.opened_recommend = 0
         self.searched = []
         self.watched = []
@@ -53,6 +53,9 @@ class FakeNurtureTransport:
         self.profiles = 0
         self.next_calls = 0
         self.skip_live_calls = 0
+        self.leave_live_calls = 0
+        self.leave_ok = leave_ok
+        self.live_reason_text = live_reason
         self.live_pattern = list(live_pattern or [])
         self._video_seq = 0
 
@@ -80,9 +83,19 @@ class FakeNurtureTransport:
         return "测试作品"
 
     def live_current(self, account_id):
-        if self.live_pattern:
-            return self.live_pattern.pop(0)
-        return False
+        self._live_now = bool(self.live_pattern.pop(0)) if self.live_pattern else False
+        return self._live_now
+
+    def live_reason(self, account_id):
+        return self.live_reason_text if getattr(self, "_live_now", False) else ""
+
+    def leave_live(self, account_id, stop=None, pause=None, progress=None):
+        self.leave_live_calls += 1
+        return self.leave_ok
+
+    def leave_live(self, account_id, stop=None, pause=None, progress=None):
+        self.leave_live_calls += 1
+        return self.leave_ok
 
     def watch(self, account_id, seconds, stop, pause, progress=None):
         self.watched.append(round(float(seconds), 2))
@@ -182,29 +195,74 @@ class NurtureRunnerTests(unittest.TestCase):
             "video_limit": 1, "like_chance": 0, "collect_chance": 0,
             "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
         })
-        self.assertEqual(transport.skip_live_calls, 1)
+        # 遇到直播是「离开直播间」，不是原地按方向键
+        self.assertEqual(transport.leave_live_calls, 1)
+        self.assertEqual(transport.skip_live_calls, 0)
         self.assertEqual(len(transport.watched), 1)
         events = self.database.list_nurture_events()
         self.assertEqual(sum(1 for event in events if event["kind"] == "skip"), 1)
 
     def test_endless_live_does_not_spin_forever(self):
-        """一直停在直播页时不能无限刷「当前是直播」：换内容源，仍不行就结束本轮。"""
+        """一直停在直播间时：每次换页面出去，连试 3 次都不行就结束本轮。"""
         transport = FakeNurtureTransport(live_pattern=[True] * 20)
         summary = self._run(transport, {
             "video_limit": 5, "like_chance": 0, "collect_chance": 0,
             "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
         })
         self.assertEqual(len(transport.watched), 0)
-        # 只在第一次按 ArrowDown，后面应该改成重新打开内容源
-        self.assertLessEqual(transport.skip_live_calls, 1)
-        self.assertGreaterEqual(transport.opened_recommend, 2)
-        self.assertEqual(summary["state"], "completed")
+        self.assertEqual(transport.leave_live_calls, 3)
+        self.assertEqual(transport.skip_live_calls, 0)
+        # 首轮取一次内容源，之后不再因为 videos == 0 反复重开
+        self.assertEqual(transport.opened_recommend, 1)
+        # 换过页面还是直播 = 抖音此刻直播多，不算失败但也不能写「已完成」
+        self.assertEqual(summary["state"], "live_skipped")
         runs = self.database.list_nurture_runs()
+        self.assertEqual(runs[0]["state"], "live_skipped")
         self.assertIn("直播", runs[0]["reason"])
-        # 循环次数被控制住，不是几百次空转
         skips = [e for e in self.database.list_nurture_events() if e["kind"] == "skip"]
-        self.assertLessEqual(len(skips), 6)
+        self.assertEqual(len(skips), 4)
 
+    def test_live_leave_failure_is_reported_as_failed(self):
+        """一次都没能离开直播间：是页面卡住，要报失败而不是悄悄结束。"""
+        transport = FakeNurtureTransport(live_pattern=[True] * 20, leave_ok=False)
+        summary = self._run(transport, {
+            "video_limit": 5, "like_chance": 0, "collect_chance": 0,
+            "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertEqual(summary["state"], "failed")
+        runs = self.database.list_nurture_runs()
+        self.assertEqual(runs[0]["state"], "failed")
+        self.assertIn("离开直播间失败", runs[0]["reason"])
+
+    def test_live_reason_is_recorded_in_event_detail(self):
+        """日志要留下判定依据，下次出问题才能分清真直播和误判。"""
+        transport = FakeNurtureTransport(
+            live_pattern=[True, False], live_reason="marker:[class*='liveBadge']",
+        )
+        self._run(transport, {
+            "video_limit": 1, "like_chance": 0, "collect_chance": 0,
+            "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
+        })
+        details = [e["detail"] for e in self.database.list_nurture_events()
+                   if e["kind"] == "skip"]
+        self.assertTrue(any("liveBadge" in (d or "") for d in details))
+
+
+    def test_same_video_is_not_counted_twice(self):
+        """同一条视频被反复回到原位时不能重复计数（实测被算成过 10 条）。"""
+        transport = FakeNurtureTransport()
+        # 签名恒定 = 永远是同一条视频；next_video 永远「成功」也走不出去
+        transport.video_signature = lambda account_id: "desc:同一条视频|作者"
+        transport.next_video = lambda account_id, stop=None, pause=None: True
+        summary = self._run(transport, {
+            "video_limit": 3, "like_chance": 0, "collect_chance": 0,
+            "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertEqual(summary["videos"], 1)
+        runs = self.database.list_nurture_runs()
+        self.assertEqual(runs[0]["videos_watched"], 1)
+        self.assertEqual(runs[0]["state"], "failed")
+        self.assertIn("同一条视频", runs[0]["reason"])
 
     def test_orphan_running_run_is_marked_interrupted(self):
         """上次被强关留下的 running 记录要能收尾，不能永远显示「运行中」。"""
@@ -297,6 +355,56 @@ class AdoptedSessionCleanupTests(unittest.TestCase):
         transport = NurtureBrowserTransport(browser_service=object())
         transport.close_account("missing")
         self.assertEqual(transport._adopted, {})
+
+
+class ScriptedSignatureTransport(FakeNurtureTransport):
+    """按脚本返回视频签名，用来复现「滑回同一条视频」。"""
+
+    def __init__(self, script) -> None:
+        super().__init__()
+        self.script = list(script)
+        self.seen = 0
+
+    def video_signature(self, account_id):
+        value = self.script[min(self.seen, len(self.script) - 1)]
+        self.seen += 1
+        return value
+
+
+class NurtureRepeatCounterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.database = Database(Path(self._temp.name) / "repeat.db")
+        self.database.initialize()
+        self.account_id = self.database.create_account(
+            "养号账号", b"state", AccountProfile(nickname="养号账号"),
+        )
+        self.stop = threading.Event()
+        self.logs = []
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def test_scattered_stuck_moments_do_not_end_the_run(self):
+        """零星「滑回同一条」不能累加成「连续 3 次」：18 条视频被误判失败就是这个。"""
+        transport = ScriptedSignatureTransport(
+            ["A", "A", "A", "B", "B", "B", "C", "C", "C", "D"]
+        )
+        self.database.save_nurture_config(self.account_id, {
+            "video_limit": 4, "watch_seconds_min": 2, "watch_seconds_max": 2,
+            "like_chance": 0, "collect_chance": 0, "comment_chance": 0,
+            "profile_chance": 0, "rest_every": 0, "reseed_every": 50,
+        })
+        jobs = build_jobs(self.database, [self.account_id])
+        runner = NurtureRunner(
+            self.database, FakeCredentials(), transport, pause=NoWaitPause(), rng=random.Random(3),
+        )
+        summary = runner.run(jobs, self.stop, self.logs.append)
+        # 三次零星卡顿分属三条不同视频，每条之后都成功看到了新视频
+        self.assertEqual(summary["videos"], 4)
+        self.assertEqual(summary["state"], "completed")
+        runs = self.database.list_nurture_runs()
+        self.assertIn("上限", runs[0]["reason"])
 
 
 if __name__ == "__main__":

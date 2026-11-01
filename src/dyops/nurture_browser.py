@@ -106,6 +106,8 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         self._adopted: Dict[str, Dict[str, object]] = {}
         # 网格页当前点到第几张卡片（换视频用）
         self._grid_index: Dict[str, int] = {}
+        # 换条判定上一次读到的身份（连续两次一致才算真换了）
+        self._poll_identity: Dict[str, Dict[str, str]] = {}
 
     # ---------------------------------------------------------------- 生命周期
 
@@ -976,21 +978,65 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         所以再加一道「作品描述 + 作者名」的兜底签名——不然签名恒为空，
         next_video 永远判定「没换条」，养号会卡在第一条并报「切不到下一条」。
         """
+    def _video_identity(self, account_id: str) -> Dict[str, str]:
+        """当前这条视频的身份：媒体源 / 作品描述 / 作者。
+
+        为什么不用单一字符串签名：实测同一段文案在两次读数之间会多一个空格、
+        或多出「展开」两个字（页面按钮渲染），字符串一比就「换了」；而两条
+        不同视频又可能文案完全相同（同一部剧相邻两集），字符串一比又「没换」。
+        拆成字段分别比，才能两头都不误判。
+        """
         session = self._contexts.get(account_id)
         if not session:
-            return ""
+            return {}
         try:
             info = session[1].evaluate(_CURRENT_VIDEO_SCRIPT) or {}
         except (PlaywrightError, PlaywrightTimeoutError):
-            return ""
-        if info.get("id"):
-            return "id:" + str(info["id"])
+            return {}
         src = str(info.get("src") or "")
-        if src:
-            return "src:" + src.rsplit("/", 1)[-1].split("?")[0][:40]
-        desc = str(info.get("desc") or "").strip()
-        if desc:
-            return "desc:{}|{}".format(desc, str(info.get("author") or ""))[:80]
+        desc = "".join(str(info.get("desc") or "").split())
+        author = "".join(str(info.get("author") or "").split())
+        # 「展开 / 收起」是文案下方的按钮文字，会随渲染出现或消失，不是文案本身
+        for tail in ("展开", "收起"):
+            if desc.endswith(tail):
+                desc = desc[: -len(tail)]
+        return {
+            "id": str(info.get("id") or ""),
+            "src": src.rsplit("/", 1)[-1].split("?")[0][:40] if src else "",
+            "desc": desc[:60],
+            "author": author[:20],
+        }
+
+    def _video_verdict(self, left: Dict[str, str], right: Dict[str, str]) -> str:
+        """比两条身份：``same`` / ``diff`` / ``unknown``（判不出来）。
+
+        必须是三态：页面偶发读不到文案时是 unknown，既不能当 same（会漏判换条），
+        也不能当 diff（会把还没换的那一刻当成换了，条数虚高）。
+        """
+        if not left or not right:
+            return "unknown"
+        if left.get("id") and right.get("id"):
+            return "same" if left["id"] == right["id"] else "diff"
+        if left.get("src") and right.get("src"):
+            # 媒体源是每次加载唯一的 blob uuid：相等就是同一条
+            return "same" if left["src"] == right["src"] else "diff"
+        if left.get("desc") and right.get("desc"):
+            if left["desc"] != right["desc"]:
+                return "diff"
+            if left.get("author") and right.get("author"):
+                return "same" if left["author"] == right["author"] else "diff"
+            return "same"
+        return "unknown"
+
+    def _video_signature(self, account_id: str) -> str:
+        """当前作品的稳定标识（给日志看）：aweme id → 视频源 → 作品描述+作者。"""
+        identity = self._video_identity(account_id)
+        if identity.get("id"):
+            return "id:" + identity["id"]
+        if identity.get("src"):
+            return "src:" + identity["src"]
+        if identity.get("desc"):
+            return "desc:{}|{}".format(identity["desc"], identity.get("author") or "")[:80]
         return ""
 
     def current_video_desc(self, account_id: str) -> str:
@@ -1007,31 +1053,39 @@ class NurtureBrowserTransport(MessageVerificationMixin):
 
         早期版本扫整页文本里的「直播中」，侧栏导航一直有「直播」字样，
         结果整轮养号都在「跳过直播」，一条视频都没看 —— 这里必须收紧。
+        判定依据由 :meth:`live_reason` 给出，便于日志里追是 URL 还是标记命中。
+        """
+        return bool(self.live_reason(account_id))
+
+    def live_reason(self, account_id: str) -> str:
+        """返回判定成直播的依据（``url:...`` / ``marker:...``），不是直播返回空串。
+
+        养号卡在直播页时，日志里只有一句「跳过直播」，事后没法区分
+        「真进了直播间」和「标记误判」，所以把命中的东西一起带出来。
         """
         session = self._contexts.get(account_id)
         if not session:
-            return False
+            return ""
         page = session[1]
         try:
             url = page.url or ""
             if "/live" in url or "room_id=" in url:
-                return True
-            return bool(
-                page.evaluate(
-                    """() => {
-                    const markers = ["[data-e2e*='living']", "[data-e2e*='live-badge']",
-                                     "[class*='livingBadge']", "[class*='liveBadge']"];
-                    for (const sel of markers) {
-                      for (const el of document.querySelectorAll(sel)) {
-                        const r = el.getBoundingClientRect();
-                        if (r.width > 30 && r.height > 14) return true;
-                      }
-                    }
-                    return false; }"""
-                )
+                return "url:" + url[:120]
+            marker = page.evaluate(
+                """() => {
+                const markers = ["[data-e2e*='living']", "[data-e2e*='live-badge']",
+                                 "[class*='livingBadge']", "[class*='liveBadge']"];
+                for (const sel of markers) {
+                  for (const el of document.querySelectorAll(sel)) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 30 && r.height > 14) return sel;
+                  }
+                }
+                return ""; }"""
             )
+            return ("marker:" + str(marker)) if marker else ""
         except (PlaywrightError, PlaywrightTimeoutError):
-            return False
+            return ""
 
     def has_playable_video(self, account_id: str) -> bool:
         """画面上是否真的有一个在播的视频（宽高够大且已开始播放）。"""
@@ -1454,13 +1508,67 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 return False
         return True
 
+    def playing_progress(self, account_id: str) -> float:
+        """当前正在播的视频播放到第几秒（没有在播的返回 0）。
+
+        用来补签名判不出换条的漏洞：相邻两条文案完全一样时签名会撞车，
+        但播放进度会从 0 重来。
+        """
+        session = self._contexts.get(account_id)
+        if not session:
+            return 0.0
+        try:
+            return float(
+                session[1].evaluate(
+                    """() => {
+                    let best = 0;
+                    for (const v of document.querySelectorAll('video')) {
+                      const r = v.getBoundingClientRect();
+                      if (r.width < 200 || r.height < 150) continue;
+                      if (v.paused) continue;
+                      const t = v.currentTime || 0;
+                      if (t > best) best = t;
+                    }
+                    return best; }"""
+                )
+                or 0
+            )
+        except (PlaywrightError, PlaywrightTimeoutError, TypeError, ValueError):
+            return 0.0
+
+    def _moved_now(self, account_id: str, before: Dict[str, str], before_progress: float) -> bool:
+        """这一瞬间是否已经换到下一条。"""
+        now = self._video_identity(account_id)
+        verdict = self._video_verdict(before, now)
+        previous = self._poll_identity.get(account_id)
+        self._poll_identity[account_id] = now
+        if verdict == "diff":
+            # 单次读数不算数：切换瞬间脚本会挑到另一条预加载的 video 元素，
+            # 实测同一条视频不动也能连续 12 次读到「不同身份」。必须连续两次
+            # 读到同一个新身份，才算真的换了（多花 0.4 秒，换条数不虚高）。
+            return bool(previous) and self._video_verdict(previous, now) == "same"
+        if verdict == "unknown":
+            return False  # 刚切换/页面抖动时读不出来，继续等，别急着判
+        # 身份只靠文案比（拿不到媒体源）时，用播放进度兜底：真的换条会从 0 重播。
+        # 反之，有媒体源可比就**不能**用进度 —— 实测过同一条播完自动重播，
+        # 进度也会归零，那会把一条算成两条（条数虚高）。
+        weak = not (before.get("id") or before.get("src"))
+        if weak and before_progress >= 2.0 and self.playing_progress(account_id) <= 0.8:
+            return True
+        # 滑进了直播间（实测 before=/?recommend=1、after=/root/live/xxx，
+        # 文案还停在上一条）。这不是「卡住」而是「切到直播」，交给主循环
+        # 走「离开直播间」—— 判成 False 会白重开一次内容源（20~30 秒）。
+        return bool(self.live_reason(account_id))
+
     def next_video(self, account_id: str, stop=None, pause=None) -> bool:
         """下一条：先试 ArrowDown（沉浸式播放器），不行就换网格里的下一张卡片。"""
         session = self._contexts.get(account_id)
         if not session:
             return False
         page = session[1]
-        before = self._video_signature(account_id)
+        before = self._video_identity(account_id)
+        before_progress = self.playing_progress(account_id)
+        self._poll_identity.pop(account_id, None)
         # 弹窗播放器要先点一下视频区域拿到焦点，ArrowDown 才生效
         try:
             box = page.evaluate(
@@ -1486,10 +1594,21 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             page.wait_for_timeout(400)
             if pause:
                 pause.checkpoint(stop or _NO_STOP, lambda: page.wait_for_timeout(50))
-            after = self._video_signature(account_id)
-            if after and after != before:
+            if self._moved_now(account_id, before, before_progress):
                 return True
-        # 签名完全不可用（推荐流把 id/src/文案都藏起来）时的兜底：切换后画面上
+        # ArrowDown 偶尔被吞掉（实测 8 次里 1 次：进度 4.7→10 秒，视频根本没换）。
+        # 再按一次比直接重开内容源便宜得多（1.2 秒 vs 25 秒）。
+        try:
+            page.keyboard.press(KEY_NEXT)
+        except PlaywrightError:
+            pass
+        for _ in range(3):
+            page.wait_for_timeout(400)
+            if pause:
+                pause.checkpoint(stop or _NO_STOP, lambda: page.wait_for_timeout(50))
+            if self._moved_now(account_id, before, before_progress):
+                return True
+        # 身份完全取不到（推荐流把 id/src/文案都藏起来）时的兜底：切换后画面上
         # 仍有可播放的视频，就认为切过去了。宁可偶发重复看一条，也不要因为
         # 「判定不出换了没有」连续失败 3 次把整轮养号终止。
         if not before and self.has_playable_video(account_id):
@@ -1509,8 +1628,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             self._grid_index[account_id] = index
             if not self._wait_playable(account_id, page, stop, pause, timeout=10.0):
                 continue
-            after = self._video_signature(account_id)
-            if after and after != before:
+            if self._video_verdict(before, self._video_identity(account_id)) == "diff":
                 return True
             try:
                 page.keyboard.press("Escape")
@@ -1522,8 +1640,51 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             page.wait_for_timeout(1200)
         except PlaywrightError:
             return False
-        after = self._video_signature(account_id)
-        return bool(after and after != before)
+        return self._video_verdict(before, self._video_identity(account_id)) == "diff"
+
+    def leave_live(self, account_id: str, stop=None, pause=None, progress=None) -> bool:
+        """离开直播间：优先「后退」（实测 1.2 秒），不行再整页回推荐页（约 16 秒）。
+
+        实测两种直播间形态（`live.douyin.com/<id>` 和推荐流里的
+        `/root/live/<id>`）画面上**都没有关闭按钮**——只有头像、昵称、关注、
+        在线人数、聊天区，`fullscreen-back` 也只在直播广场那种形态出现。
+        所以别在这儿找关闭键：滚轮和方向键带不走它，只能换页面出去。
+        """
+        session = self._contexts.get(account_id)
+        if not session:
+            return False
+        page = session[1]
+        # 本来就不在直播：直接算成功，别白跑一趟推荐页（实测白跑要 15 秒）
+        if not self.live_reason(account_id):
+            return True
+
+        # 1) 后退：从推荐流点进直播时，历史里的上一条就是推荐页
+        try:
+            page.go_back(wait_until="commit")
+            page.wait_for_timeout(1200)
+        except (PlaywrightError, PlaywrightTimeoutError):
+            pass
+        if pause is not None and stop is not None:
+            pause.checkpoint(stop)
+        page = self._page_of(account_id) or page
+        if not self.live_reason(account_id):
+            self._wait_playable(account_id, page, stop, pause, timeout=5.0)
+            return not self.live_reason(account_id)
+
+        # 2) 后退回不去（历史里还是直播页 / 从直播广场进来的）：
+        #    走完整的「回推荐页」流程（等 feed → 点左侧推荐 → 兜底 URL）。
+        #    注意不能裸 goto /recommend —— 实测会被重定向到 /jingxuan 精选
+        #    网格页，那里根本不自动播放，等于换个地方继续空转。
+        result = self.open_recommend(account_id, stop, pause, progress)
+        if not result.get("ok"):
+            return False
+        page = self._page_of(account_id) or page
+        if pause is not None and stop is not None:
+            pause.checkpoint(stop)
+        if self.live_reason(account_id):
+            return False
+        self._wait_playable(account_id, page, stop, pause, timeout=8.0)
+        return not self.live_reason(account_id)
 
     def skip_live(self, account_id: str, stop=None, pause=None) -> bool:
         """直播跳过：ArrowDown + 800~1500ms 冷却（不计入刷视频条数）。"""

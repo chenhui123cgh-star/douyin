@@ -168,6 +168,16 @@ class MainWindow(QMainWindow):
 
         self.title_bar = FramelessTitleBar(self, "")
         root_v.addWidget(self.title_bar)
+        # 公告条要贴住窗口最左边：标题栏默认左内边距 20px，这里收窄到 8px。
+        self.title_bar.layout().setContentsMargins(8, 0, 6, 0)
+
+        # 公告条贴在窗口最顶部那一行（标题栏左侧空白处），贴着最左边：
+        # 一行文字，太长就向左滚动。
+        self.notice_bar = NoticeTicker(self._notice_text, self.title_bar)
+        self.notice_bar.setFixedHeight(26)
+        # 鼠标穿透：公告条铺在标题栏上，不穿透的话按住它拖不动窗口。
+        self.notice_bar.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.title_bar.set_center_widget(self.notice_bar)
 
         # 顶部状态标签（浏览器状态/账号/有效/待验证）已移除，标题栏右侧只保留
         # 主题切换按钮与窗口控制按钮。
@@ -228,15 +238,6 @@ class MainWindow(QMainWindow):
         brand_layout.addLayout(brand_text)
         brand_layout.addStretch(1)
         sidebar_layout.addWidget(brand_area)
-
-        # 公告条贴在侧边栏顶部（品牌栏正下方）：一行文字，太长就向左滚动。
-        self.notice_bar = NoticeTicker(self._notice_text, sidebar)
-        notice_wrap = QWidget(sidebar)
-        notice_wrap_layout = QVBoxLayout(notice_wrap)
-        notice_wrap_layout.setContentsMargins(4, 0, 4, 8)
-        notice_wrap_layout.setSpacing(0)
-        notice_wrap_layout.addWidget(self.notice_bar)
-        sidebar_layout.addWidget(notice_wrap)
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)

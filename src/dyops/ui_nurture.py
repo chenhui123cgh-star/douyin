@@ -485,10 +485,15 @@ class NurturePage(QWidget):
     def apply_run_result(self, result: object) -> None:
         data = result if isinstance(result, dict) else {}
         skipped = int(data.get("skipped") or 0)
+        live_skipped = int(data.get("live_skipped") or 0)
+        tail = ""
+        if skipped:
+            tail += "，{} 个账号因频率上限跳过".format(skipped)
+        if live_skipped:
+            tail += "，{} 个账号因一直进直播间提前结束".format(live_skipped)
         self.append_collection_log(
             "养号结束：{} 个账号，共刷 {} 条，点赞 {}{}。".format(
-                data.get("accounts", 0), data.get("videos", 0), data.get("likes", 0),
-                "，{} 个账号因频率上限跳过".format(skipped) if skipped else "",
+                data.get("accounts", 0), data.get("videos", 0), data.get("likes", 0), tail,
             )
         )
         self.set_busy(False)
@@ -748,6 +753,8 @@ def _run_state_label(state: str) -> str:
         "stopped": "已停止",
         "failed": "失败",
         "interrupted": "已中断",
+        "skipped": "已跳过",
+        "live_skipped": "直播多，已跳过",
     }.get(state, state or "—")
 
 

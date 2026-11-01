@@ -333,9 +333,9 @@ class AutoReplyStoreMixin:
     ) -> None:
         """记录一轮扫描结果：指纹用于判断「对方是否又发了新内容」，计数用于单会话上限。
 
-        ``replied_fingerprint`` 只在真正回出去时传：记下「我回的是哪一条摘要」，
-        下一轮列表里的未读角标要还没刷掉，就靠它认出「这条已经回过了」，
-        不再当成新消息重复回一遍。
+        ``replied_fingerprint`` 记的是「这条摘要已经处理过」：真正回出去时传，
+        跳过时也传（比如最后一条是自己发的、没什么可回），下一轮列表里的未读
+        角标要还没刷掉，就靠它认出「这条已经处理过了」，不再打开一次会话。
         """
         stamp = utc_now()
         with self._auto_commit(immediate=True) as connection:
@@ -357,7 +357,7 @@ class AutoReplyStoreMixin:
                     last_unread = excluded.last_unread,
                     last_reply_at = CASE WHEN excluded.reply_count > 0
                         THEN excluded.last_reply_at ELSE auto_reply_conversations.last_reply_at END,
-                    last_replied_fingerprint = CASE WHEN excluded.reply_count > 0
+                    last_replied_fingerprint = CASE WHEN excluded.last_replied_fingerprint <> ''
                         THEN excluded.last_replied_fingerprint
                         ELSE auto_reply_conversations.last_replied_fingerprint END,
                     updated_at = excluded.updated_at
@@ -367,7 +367,7 @@ class AutoReplyStoreMixin:
                     str(conversation_id or ""), str(fingerprint or ""), 1 if replied else 0,
                     1 if baseline_done else 0, int(unread or 0),
                     stamp if replied else None,
-                    str(replied_fingerprint or "") if replied else "",
+                    str(replied_fingerprint or ""),
                     stamp,
                     None if baseline_done is None else (1 if baseline_done else 0),
                 ),

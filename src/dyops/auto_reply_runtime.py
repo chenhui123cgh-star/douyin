@@ -235,6 +235,13 @@ class AutoReplyRunner:
             # 这条摘要已经回过了：列表里的未读角标常常要等页面刷新才消失，
             # 只认角标会让同一会话每轮都再回一遍（实测 34 秒内连回两次）。
             already_replied = bool(fingerprint) and fingerprint == last_replied_fingerprint
+            if already_replied and unread > int(state.get("last_unread") or 0):
+                # 对方把同一句话又发了一遍：摘要一个字都不差，但未读数涨了。
+                # 只认摘要会把这条新消息永久漏掉（实测连发两次「多少钱」只回一次）。
+                # 未读数增加说明确实又来了消息，本轮按新消息处理。
+                already_replied = False
+                progress("「{}」{}：摘要与上次相同但未读数 {}→{}，按新消息处理".format(
+                    account_name, name, int(state.get("last_unread") or 0), unread))
             if any(marker in name for marker in SYSTEM_NAME_MARKERS):
                 skip_reason = "系统会话"
             elif already_replied:
@@ -307,6 +314,16 @@ class AutoReplyRunner:
                 )
             else:
                 stats["skipped"] += 1
+                # 「最后一条是自己发的」走的是这里的 SKIPPED 分支：不写库的话，
+                # 下一轮未读角标还亮着、摘要又是新的，会再打开一次会话（3~5 秒），
+                # 打开后才看出是自己发的，周而复始。把这条摘要记成「已处理」，
+                # 下一轮就能在列表层直接跳过。
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread,
+                    replied_fingerprint=fingerprint,
+                )
             _ = reply_text
             # 会话之间 700ms（参考实现同款间隔），避免连续点击被判为脚本。
             self.pause.wait(0.7, stop_event)
@@ -334,8 +351,11 @@ class AutoReplyRunner:
         if messages.get("ok"):
             last_peer = str(messages.get("last_peer") or "")
             ordered = list(messages.get("messages") or [])
-            if ordered and ordered[-1].get("isSelf") and not last_peer:
-                # 最后一条确实是自己发的、且对方此前没说过话 → 不用回
+            if ordered and ordered[-1].get("isSelf"):
+                # 最后一条是我们自己发的：对方还没接着说，没什么可回的。
+                # 这里原来还要求「对方此前没说过话」才跳过，于是「对方说过话、我们
+                # 回完、列表未读角标还没刷掉」时，会对着自己的话再回一遍
+                # （真机复现：云旅国际机票-小李，最后一条是我方，重复回了 2 条）。
                 progress("「{}」{}：最后一条是自己发的，不用回复".format(account_name, name))
                 return REPLY_STATE_SKIPPED, ""
 
