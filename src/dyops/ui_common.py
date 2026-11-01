@@ -7,7 +7,7 @@ import time
 from html import escape
 from typing import Dict
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -469,13 +469,19 @@ class NoticeTicker(QFrame):
     「公告 📢 暂无公告」这种自己重复自己的样子。
     """
 
-    _INSET = 2          # 左侧内边距（贴近窗口最左边）
+    _INSET = 10         # 正文区左内边距（浅色底块里再留 8px，不贴着边框）
     _TITLE = "公告："
     _EMPTY_TEXT = "暂无公告"
     _TITLE_GAP = 7      # 图标与标签间距
     _ICON = 18          # 喇叭图标边长
     _GAP = 6            # 标签与正文间距
-    _HOLD_FRAMES = 50   # 每轮开头静置 50 帧（约 1.5 秒）再开始滚
+    _HOLD_FRAMES = 50       # 第一遍开头静置 50 帧（约 1.5 秒）再开始滚
+    _WINDOW_CHARS = 20      # 正文区固定 20 个字宽；≤20 字静止，>20 字滚动
+    # 浅色底块（把「图标 + 公告： + 20 字窗口」包起来）。不加底的话，正文右边
+    # 那一大片空白只是「剩下的地方」；包一层底，同一片空白就变成留白。
+    _PILL_INSET = 2         # 底块距控件左边缘
+    _PILL_PAD = 8           # 底块内右侧留白
+    _PILL_RADIUS = 7
 
     # 矢量图标（viewBox 24，描边风格，与侧边栏图标一致；不是 emoji）
     _ICON_BODY = (
@@ -529,17 +535,25 @@ class NoticeTicker(QFrame):
         return (self._INSET + self._ICON + self._TITLE_GAP
                 + self._title_width() + self._GAP)
 
-    def _available(self) -> int:
-        return max(0, self.width() - self._text_left() - self._INSET)
+    def _viewport_width(self) -> int:
+        """正文区宽度：固定 20 个字的宽度，不是整条标题栏的宽度。
+
+        用「国」字的宽度当一格（全角字宽），20 格就是这段正文的可见范围；
+        超出的部分不画，只在滚动时从右边进来。
+        """
+        return self.fontMetrics().horizontalAdvance("国" * self._WINDOW_CHARS)
 
     def _needs_scroll(self) -> bool:
-        return self._text_width() > self._available()
+        # 20 个字以内整句静止显示；超过 20 个字才滚。空态也静止。
+        if self._empty:
+            return False
+        return len(self._text) > self._WINDOW_CHARS
 
     # ---------------------------------------------------------------- 滚动
     def _sync_timer(self) -> None:
         if self._text and self._needs_scroll() and self.isVisible():
             if not self._timer.isActive():
-                # 先从头完整显示一小会儿再滚，否则一打开就是半截字
+                # 第一遍：从起点整句显示一小会儿再滚，否则一打开就是半截字
                 self._offset = 0.0
                 self._hold = self._HOLD_FRAMES
                 self._timer.start()
@@ -553,9 +567,11 @@ class NoticeTicker(QFrame):
             return
         self._offset -= self._speed
         if self._offset < -float(self._text_width()) - 8:
-            # 滚完一遍，回到开头再停一下，形成循环
-            self._offset = 0.0
-            self._hold = self._HOLD_FRAMES
+            # 第一遍整句滚完（出了左边）。第二遍起从正文区最右边 —— 也就是
+            # 第 20 个字的位置 —— 重新进入，文字从右边缘一个字一个字冒出来，
+            # 不再瞬间整句出现在起点。
+            self._offset = float(self._viewport_width())
+            self._hold = 0
         self.update()
 
     def resizeEvent(self, event) -> None:
@@ -581,6 +597,13 @@ class NoticeTicker(QFrame):
         self._icon_color = QColor(_theme.color("accent"))
         self._title_color = QColor(_theme.color("subtext"))
         self._text_color = QColor(_theme.color("muted"))
+        # 底块：浅色主题用淡蓝底 + 淡蓝边，深夜主题用深一档的 accent_soft。
+        # 都从主题取，切主题时跟着变，不写死两套常量。
+        self._pill_bg = QColor(_theme.color("accent_soft"))
+        self._pill_accent = QColor(_theme.color("accent"))
+        border = QColor(self._pill_accent)
+        border.setAlpha(90)
+        self._pill_border = border
         self._icon_cache = self._render_icon()
         self.update()
 
@@ -600,9 +623,37 @@ class NoticeTicker(QFrame):
         painter.end()
         return pixmap
 
+    def _pill_rect(self) -> QRectF:
+        """浅色底块的矩形：刚好包住 图标 + 「公告：」 + 可见正文。
+
+        正文可见宽度取「文字宽」和「20 字窗口宽」里的小者 —— 短公告的底块就
+        贴着自己的长度收窄，不会留一块 20 字宽的空壳。
+        """
+        content = min(self._text_width(), self._viewport_width())
+        left = float(self._PILL_INSET)
+        right = float(self._text_left() + content + self._PILL_PAD)
+        return QRectF(left, 1.0, max(0.0, right - left), self.height() - 2.0)
+
+    def _paint_pill(self, painter: QPainter) -> None:
+        """画底块：淡底 + 细边 + 左侧 3px 强调条（和登录窗口公告条同款）。"""
+        rect = self._pill_rect()
+        path = QPainterPath()
+        path.addRoundedRect(rect, self._PILL_RADIUS, self._PILL_RADIUS)
+        painter.fillPath(path, self._pill_bg)
+        painter.setPen(QPen(self._pill_border, 1.0))
+        painter.drawPath(path)
+        # 强调条裁进圆角里，否则左侧会露出方角
+        painter.save()
+        painter.setClipPath(path)
+        painter.fillRect(
+            QRectF(rect.left(), rect.top(), 3.0, rect.height()), self._pill_accent
+        )
+        painter.restore()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._paint_pill(painter)
 
         if not self._empty:
             # 喇叭图标放在最左：它是整条里唯一的强调色，先看到它再读到名字
@@ -621,8 +672,9 @@ class NoticeTicker(QFrame):
             title_x = self._INSET + self._ICON + self._TITLE_GAP
             painter.drawText(title_x, title_baseline, self._TITLE)
 
-        # 正文：图标/标签右侧，超宽时向左滚动。没有公告时用次要色，弱化成一句提示
-        rect = QRect(self._text_left(), 0, self._available(), self.height())
+        # 正文：图标/标签右侧，可见范围只有 20 个字宽（不是整条标题栏）。超过
+        # 20 个字就在这块窗口里从右向左过；≤20 个字静止。空态用次要色弱化。
+        rect = QRect(self._text_left(), 0, self._viewport_width(), self.height())
         painter.setClipRect(rect)
         painter.setFont(self.font())
         painter.setPen(self._title_color if self._empty else self._text_color)

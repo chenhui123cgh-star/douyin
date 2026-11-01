@@ -329,7 +329,10 @@ class _MarqueeLabel(QWidget):
         tw = self._text_w()
         y = (self.height() + fm.ascent() - fm.descent()) / 2 - 1
         if tw > self.width() - 2:
-            p.drawText(int(self._off), int(y), self._text)
+            # 用 translate 做亚像素偏移，别 int() 取整：0.9px 步长取整后会
+            # 在 0/1px 之间来回跳，视觉上就是一卡一卡（实测）。
+            p.translate(self._off, 0)
+            p.drawText(0, int(y), self._text)
         else:
             p.drawText(0, int(y), self._text)
         p.end()
