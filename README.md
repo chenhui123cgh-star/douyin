@@ -49,7 +49,7 @@ build.bat
 
 浏览器内核**随包分发**（完整 Chromium 143，在 `runtime\browser\chrome-win64\`），不再依赖本机 Edge。查找顺序：显式配置 → 随包内核 → 本机 Playwright 缓存 → 系统 Chrome → 系统 Edge。登录和需要用户处理的页面用可见窗口；会话校验、采集、私信固定用新无头（`--headless=new`），UA 由内核版本派生，不带 `HeadlessChrome`。
 
-每个账号还有一套固定的**设备档案**（屏幕、窗口、缩放、CPU 核数、内存、语言、时区），跨会话不变；`UA / navigator.userAgentData / Sec-CH-UA` 三处品牌版本一致（Google Chrome 143），并补齐 `window.chrome.runtime`。canvas / WebGL / Audio **刻意不动**——抖音滑块验证码就是 canvas 渲染的，加噪声会让验证流程卡死。详见 `docs/浏览器指纹环境方案.md`。
+每个账号还有一套固定的**设备档案**（屏幕、窗口、缩放、CPU 核数、内存、语言、时区），跨会话不变；`UA / navigator.userAgentData / Sec-CH-UA` 三处品牌版本一致（Google Chrome 143），并补齐 `window.chrome.runtime`。canvas / WebGL / Audio **刻意不动**——抖音滑块验证码就是 canvas 渲染的，加噪声会让验证流程卡死。实现见 `fingerprint.py` 与 `profile_manager.py`。
 
 ## 数据位置
 

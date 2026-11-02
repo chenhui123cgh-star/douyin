@@ -1365,7 +1365,7 @@ class EdgeBrowserService:
 
     # 反自动化特征。
     #
-    # 2026-10-29 实测结论（docs/浏览器指纹环境方案.md 第 2.4 节有完整数据）：
+    # 2026-10-29 实测结论（完整数据见 git 历史里的旧文档）：
     # 换用「Playwright 自带完整 Chromium + 新无头」之后，navigator.plugins（5）、
     # mimeTypes（2）、WebGL（ANGLE + 真实显卡）、permissions 全是真实值；
     # 再往上叠假的插件列表 / 「Intel Inc. + Intel Iris OpenGL Engine」这类经典伪装串，
