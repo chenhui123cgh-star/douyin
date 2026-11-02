@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
 
@@ -85,6 +85,28 @@ class _PersistingRunner:
                 pass
 
 
+class _RemoteGateThread(QThread):
+    """后台跑远程准入判定，避免网络慢时卡住界面。
+
+    远程函数调用最坏要等一次 HTTP 超时，放在主线程会让整个窗口假死，
+    所以这里单独开线程，结果用信号回主线程。
+    """
+
+    verdict = Signal(bool, str)
+
+    def __init__(self, guard, kind: str, parent=None) -> None:
+        super().__init__(parent)
+        self._guard = guard
+        self._kind = kind
+
+    def run(self) -> None:  # noqa: D401 - QThread 约定
+        try:
+            allowed, reason = self._guard.check_task(self._kind)
+        except Exception as exc:  # noqa: BLE001 - 判定异常一律按拒绝处理
+            allowed, reason = False, "授权校验出错：{}".format(exc)
+        self.verdict.emit(allowed, reason)
+
+
 class MainWindow(QMainWindow):
     video_record_saved = Signal(str)
     comment_batch_saved = Signal(str)
@@ -97,9 +119,16 @@ class MainWindow(QMainWindow):
         browser_service: EdgeBrowserService,
         edge_path: str,
         notice_text: str = "",
+        access: Optional[object] = None,
+        remote: Optional[object] = None,
     ) -> None:
         super().__init__()
         self.database = database
+        # 运行期授权凭据。None 表示不启用任务级校验（开发模式 / 未接入 Kauth）。
+        self._access = access
+        # 远程准入（策略 + 令牌 + 日限额）。None 表示不启用（未登录 / 已关闭）。
+        self._remote = remote
+        self._remote_gate: Optional[_RemoteGateThread] = None
         self.database.recover_private_message_runs()
         # 同上：上次被强关的话，养号记录会永远停在「运行中、计数全 0」。
         try:
@@ -2283,6 +2312,57 @@ class MainWindow(QMainWindow):
         self._on_worker_finished()
 
     def _start_worker(
+        self,
+        task,
+        success_handler: Callable[[object], None],
+        initial_message: str,
+        surface: Optional[QWidget] = None,
+    ) -> None:
+        # 第二道校验：启动时那次登录判断之外，任务真正要跑之前再核一次会话。
+        # 只补一处跳转不足以让任务跑起来。
+        if self._access is not None:
+            allowed, reason = self._access.allow()
+            if not allowed:
+                self._show_warning("无法启动任务", reason)
+                return
+        if self.worker and self.worker.isRunning():
+            self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
+            return
+        if self._remote is None:
+            self._launch_worker(task, success_handler, initial_message, surface)
+            return
+        # 第三道校验：远程函数签发准入令牌。网络调用放后台线程，别卡界面。
+        if self._remote_gate is not None and self._remote_gate.isRunning():
+            self._show_warning("请稍候", "上一次授权校验还没完成。")
+            return
+        self.statusBar().showMessage("正在校验授权…")
+        gate = _RemoteGateThread(self._remote, type(task).__name__, self)
+        gate.verdict.connect(
+            lambda ok, reason: self._on_remote_verdict(
+                ok, reason, task, success_handler, initial_message, surface
+            )
+        )
+        gate.finished.connect(gate.deleteLater)
+        self._remote_gate = gate
+        gate.start()
+
+    def _on_remote_verdict(
+        self,
+        allowed: bool,
+        reason: str,
+        task,
+        success_handler: Callable[[object], None],
+        initial_message: str,
+        surface: Optional[QWidget],
+    ) -> None:
+        self._remote_gate = None
+        if not allowed:
+            self.statusBar().clearMessage()
+            self._show_warning("无法启动任务", reason)
+            return
+        self._launch_worker(task, success_handler, initial_message, surface)
+
+    def _launch_worker(
         self,
         task,
         success_handler: Callable[[object], None],

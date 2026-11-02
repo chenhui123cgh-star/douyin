@@ -11,9 +11,27 @@ from .config import AppConfig
 from .database import Database
 from .fonts import load_chinese_ui_font
 from .kauth_client import KauthClient
+from .remote import RemoteGuard, RemoteSession
 from .security import CredentialStore
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
+
+
+def _print_remote_probe(guard) -> None:
+    """把三项远程能力的连通情况打到控制台。
+
+    后台没开通、key 名写错、函数不存在，表现都是同一句「连不上」，
+    这里把每项的真实状态和原因分开打出来，排查时不用再猜。
+    """
+    try:
+        rows = guard.probe()
+    except Exception:  # noqa: BLE001 - 自检失败不能影响启动
+        return
+    parts = ["{}={}({})".format(name, state, detail) for name, state, detail in rows]
+    try:
+        print("[远程自检] " + " | ".join(parts), flush=True)
+    except (OSError, UnicodeError):
+        pass
 
 
 def main() -> int:
@@ -56,39 +74,60 @@ def main() -> int:
     expire_text = ""
     need_update = False
     notice_text = ""
+    access_guard = None
+    remote_guard = None
     if kauth.available():
         act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
-        dev_mode = {"on": False}
-        act.dev_mode.connect(lambda: dev_mode.update(on=True))
-        result = act.exec()
-        if result != 1 and not dev_mode["on"]:
+        if act.exec() != 1:
             return 0
         # 启动窗口抓到的公告，主窗口侧边栏顶部接着滚同一条
         notice_text = getattr(act, "notice_text", "") or ""
-        if not dev_mode["on"]:
-            ok, msg = kauth.check_server_time()
+        ok, msg = kauth.check_server_time()
+        if not ok:
+            QMessageBox.warning(None, "时间异常", msg)
+        info = kauth.fetch_expire_info()
+        if info.get("expire_time"):
+            expire_text = "有效期至 " + info["expire_time"]
+        elif info.get("remain_count"):
+            expire_text = "剩余次数 " + str(info["remain_count"])
+
+        # 启动心跳保活
+        def _on_heartbeat_fail(reason):
+            # 心跳回调在 kauth 的子线程里，必须把弹窗/退出切回主线程
+            from PySide6.QtCore import QTimer
+
+            def _show():
+                QMessageBox.critical(
+                    None, "连接已断开",
+                    "心跳检测失败：{}，程序即将退出。".format(reason),
+                )
+                app.quit()
+
+            QTimer.singleShot(0, _show)
+        kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
+
+        # 任务级第二道校验的凭据：登录成功后才有，进程重启即失效。
+        if config.access_guard_enabled:
+            access_guard = kauth.access_guard(config.access_guard_ttl_hours)
+
+        # 远程策略 / 远程函数准入：登录后先看云端是否停机、是否要求更高版本。
+        # 这两项不合格直接退出，不进入主界面。
+        if config.remote_enabled:
+            remote_guard = RemoteGuard(
+                RemoteSession(
+                    kauth,
+                    cache_path=config.remote_cache_path,
+                    ttl_seconds=config.remote_cache_ttl_minutes * 60,
+                ),
+                app_version=config.app_version,
+                device_id=kauth.device_id(),
+                user_id=kauth.remote_user(),
+            )
+            ok, remote_msg = remote_guard.preflight()
             if not ok:
-                QMessageBox.warning(None, "时间异常", msg)
-            info = kauth.fetch_expire_info()
-            if info.get("expire_time"):
-                expire_text = "有效期至 " + info["expire_time"]
-            elif info.get("remain_count"):
-                expire_text = "剩余次数 " + str(info["remain_count"])
-
-            # 启动心跳保活
-            def _on_heartbeat_fail(reason):
-                # 心跳回调在 kauth 的子线程里，必须把弹窗/退出切回主线程
-                from PySide6.QtCore import QTimer
-
-                def _show():
-                    QMessageBox.critical(
-                        None, "连接已断开",
-                        "心跳检测失败：{}，程序即将退出。".format(reason),
-                    )
-                    app.quit()
-
-                QTimer.singleShot(0, _show)
-            kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
+                QMessageBox.critical(None, "无法启动", remote_msg)
+                return 0
+            _print_remote_probe(remote_guard)
     # ---------------------------------------------------
 
     try:
@@ -110,6 +149,8 @@ def main() -> int:
         browser_service=browser_service,
         edge_path=str(browser_path),
         notice_text=notice_text,
+        access=access_guard,
+        remote=remote_guard,
     )
     _style_all_comboboxes(window)
     window.show()
@@ -171,7 +212,7 @@ def main() -> int:
             QTimer.singleShot(2000, toast.close)
     window.check_update_btn.clicked.connect(_manual_check_update)
 
-    if kauth.available() and not dev_mode["on"]:
+    if kauth.available():
         window.user_name_label.setText(kauth.current_username or "已登录")
         if expire_text:
             window.user_expire_label.setText(expire_text)

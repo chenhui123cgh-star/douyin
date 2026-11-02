@@ -7,8 +7,7 @@
 - 无副标题；窗口控制按钮置于品牌区右上角。
 
 功能与信号契约与原版完全一致：账号登录 / 注册 / 卡密续费 / 解绑设备 /
-修改密码 / 以卡充卡 / 卡密解绑 / 记住密码 / 自动登录 / 忘记密码 /
-开发者入口 / 顶部公告栏。
+修改密码 / 以卡充卡 / 卡密解绑 / 记住密码 / 自动登录 / 忘记密码 / 顶部公告栏。
 """
 from __future__ import annotations
 
@@ -349,7 +348,6 @@ class ActivationWindow(QDialog):
     """启动激活窗口：kauth 登录/注册/续费/管理等，成功后发 accepted 信号。"""
 
     accepted = Signal(AuthSession)
-    dev_mode = Signal()
 
     def __init__(self, client: KauthClient, icon_path: Optional[str] = None):
         super().__init__()
@@ -455,11 +453,6 @@ class ActivationWindow(QDialog):
                 "color:#64748B;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
                 "min-height:30px;max-height:30px;}"
                 "QPushButton:hover{background:#F5E9E8;color:#A6423A;}"
-            ),
-            "dev": (
-                "QPushButton{border:none;color:#94A3B8;font-size:11px;"
-                "background:transparent;min-height:18px;padding:0 4px;}"
-                "QPushButton:hover{color:#2563EB;text-decoration:underline;}"
             ),
             "mcard": (
                 "QFrame#mCard{background:#FFFFFF;border:1px solid #DCE3EA;border-radius:7px;}"
@@ -567,22 +560,7 @@ class ActivationWindow(QDialog):
 
         v.addWidget(col, 0, Qt.AlignmentFlag.AlignHCenter)
         v.addStretch(1)
-        footer = self._build_bottom(panel)
-        footer.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        v.addLayout(footer)
         return panel
-
-    # ---- 底部（开发者入口） ----
-    def _build_bottom(self, parent: QWidget) -> QHBoxLayout:
-        h = QHBoxLayout()
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
-        dv = QPushButton("开发者入口", parent)
-        dv.setCursor(Qt.CursorShape.PointingHandCursor)
-        dv.setStyleSheet(self._qss["dev"])
-        dv.clicked.connect(self._enter_dev)
-        h.addWidget(dv, 0, Qt.AlignmentFlag.AlignCenter)
-        return h
 
     # ---- 公告横幅（完整宽度） ----
     def _build_notice(self, parent: QWidget) -> QFrame:
@@ -966,10 +944,6 @@ class ActivationWindow(QDialog):
         self._hint.setStyleSheet("font-size:12px;color:#DC2626;background:transparent;")
         self._hint.setText(m)
         return None
-
-    def _enter_dev(self):
-        self.dev_mode.emit()
-        self.accept()
 
     def _notice(self):
         n = self._c.fetch_program_notice() or "暂无公告，系统运行正常"

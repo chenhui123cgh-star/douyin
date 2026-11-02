@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -149,6 +149,25 @@ def browser_kind(executable: Optional[Path]) -> str:
     return "edge" if executable.name.lower() == "msedge.exe" else "chrome"
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """环境变量开关：空值用默认，其余按 1/true/yes/on 判定。"""
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    """环境变量整数：非法值退回默认，不让配置问题挡住启动。"""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class AppConfig:
     database_path: Path = DATABASE_PATH
@@ -167,6 +186,27 @@ class AppConfig:
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
     kauth_platform_type: str = "python_pc"
     app_version: str = "1.0.0"  # 本地版本号，与Kauth后台版本号对比，小于则提示更新
+
+    # 运行期授权校验（任务启动前二次核对会话）。默认开启。
+    # 排查问题时可用环境变量 DYOPS_ACCESS_GUARD=0 临时关闭，不需要改代码。
+    access_guard_enabled: bool = field(
+        default_factory=lambda: _env_flag("DYOPS_ACCESS_GUARD", True)
+    )
+    # 凭据有效期（小时）。会话仍有效时到期会自动续期，不会打断使用。
+    access_guard_ttl_hours: int = field(
+        default_factory=lambda: _env_int("DYOPS_ACCESS_TTL_HOURS", 6)
+    )
+
+    # 远程能力（远程变量 / 远程数据 / 远程函数）。默认开启，
+    # 排查网络问题时可用 DYOPS_REMOTE=0 临时关掉，不需要改代码。
+    remote_enabled: bool = field(
+        default_factory=lambda: _env_flag("DYOPS_REMOTE", True)
+    )
+    # 远程变量（云端策略）的本地缓存时长。到期才重新拉，避免每次启动都请求。
+    remote_cache_ttl_minutes: int = field(
+        default_factory=lambda: _env_int("DYOPS_REMOTE_TTL_MINUTES", 30)
+    )
+    remote_cache_path: Path = DATA_DIR / "remote_cache.json"
 
     def resolved_edge_executable(self) -> Optional[Path]:
         if self.edge_executable and self.edge_executable.is_file():
