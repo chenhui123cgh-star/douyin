@@ -11,15 +11,17 @@ from playwright.sync_api import Error as PlaywrightError, TimeoutError as Playwr
 
 from .browser import has_authenticated_session
 from .private_message_runtime import MessageCancelled
+from .selector_keys import sel
 
 
 # The reference tool hides the "save login info?" dialog permanently through CSS
 # and only keeps a short watcher as a fallback. Without it the dialog can sit on
 # top of the message editor or a CAPTCHA and swallow the click.
-TRUST_LOGIN_HIDE_CSS = (
-    ".trust-login-dialog-mask,.trust-login-dialog,[class*='trust-login-dialog']"
-    "{display:none !important;visibility:hidden !important;pointer-events:none !important;}"
-)
+def _trust_login_css():
+    """运行时拼样式：选择器本身不在代码里。"""
+    return sel("pm.trust_login") + (
+        "{display:none !important;visibility:hidden !important;pointer-events:none !important;}"
+    )
 
 
 def hide_trust_login(context):
@@ -27,7 +29,7 @@ def hide_trust_login(context):
         "document.addEventListener('DOMContentLoaded',()=>{"
         "if(document.getElementById('dyops-hide-trust-login'))return;"
         "const s=document.createElement('style');s.id='dyops-hide-trust-login';"
-        "s.textContent=" + json.dumps(TRUST_LOGIN_HIDE_CSS) + ";"
+        "s.textContent=" + json.dumps(_trust_login_css()) + ";"
         "(document.head||document.documentElement).appendChild(s);});"
     )
 
@@ -48,7 +50,7 @@ class MessageVerificationMixin:
         # Redirects/SPA navigation can briefly remove body. This is not proof
         # of either a challenge or a successful verification; callers deciding
         # readiness require nonempty content separately.
-        body = page.locator("body")
+        body = page.locator(sel("pm.body"))
         if not body.count():
             return ""
         try:
@@ -82,13 +84,7 @@ class MessageVerificationMixin:
         # Provider SDK/storage/preload frames can have "verifycenter" in their
         # URL without presenting a CAPTCHA. Inspect rendered challenge UI, not
         # frame URLs, document titles, or arbitrary chat/video text.
-        selectors = (
-            "#captcha_container", "#vc_captcha_box", "#captcha_verify_image",
-            "#nocaptcha-container", "[id*='nocaptcha']", "[class*='nocaptcha']",
-            ".secsdk-captcha-wrapper",
-            "[class*='captcha-verify']", "[class*='captcha_verify']",
-            "[class*='captcha_verify_container']", "[data-e2e='captcha']",
-        )
+        selectors = sel("pm.captcha")
         prompts = ("请完成验证", "拖动滑块", "完成安全验证", "请进行安全验证", "向右拖动")
         for frame in page.frames:
             try:
@@ -97,10 +93,10 @@ class MessageVerificationMixin:
                     box = element.bounding_box()
                     if not element.is_visible() or not box or box["width"] < 80 or box["height"] < 40:
                         continue
-                for root in self._visible(frame.locator(", ".join(selectors))):
+                for root in self._visible(frame.locator(selectors)):
                     text = root.inner_text(timeout=1000).strip()
                     if any(marker in text for marker in prompts) or self._visible(root.locator(
-                        "img, canvas, input, button, [role='slider']"
+                        sel("pm.captcha_media")
                     )):
                         return True
                 text = self._body_text(frame)
@@ -109,7 +105,7 @@ class MessageVerificationMixin:
                 if text in prompts:
                     return True
                 if any(marker in text for marker in prompts) and self._visible(frame.locator(
-                    "[role='slider'], .secsdk-captcha-drag-icon, [class*='captcha-drag']"
+                    sel("pm.captcha_slider")
                 )):
                     return True
             except PlaywrightError:
@@ -127,7 +123,7 @@ class MessageVerificationMixin:
         login-dialog 弹窗，只看弹窗会把失效登录态误判成「暂无会话」。这里再
         加一道整页登录文案的兜底。
         """
-        if self._visible(page.locator("[data-e2e='login-dialog'], [data-e2e='login-modal']")):
+        if self._visible(page.locator(sel("pm.login_dialog"))):
             return True
         try:
             text = self._body_text(page) or ""
@@ -197,9 +193,7 @@ class MessageVerificationMixin:
 
     def _challenge_clip(self, page):
         """Only capture the challenge surface, never the surrounding chat."""
-        selector = ("#captcha_container,#vc_captcha_box,#captcha_verify_image,"
-                    ".secsdk-captcha-wrapper,[class*='captcha-verify'],"
-                    "[class*='captcha_verify'],[data-e2e='captcha']")
+        selector = sel("pm.challenge_clip")
         viewport = page.viewport_size or page.evaluate("() => ({width:innerWidth,height:innerHeight})")
         for frame in page.frames:
             try:
@@ -348,7 +342,7 @@ class MessageVerificationMixin:
         # sessionStorage is not in Playwright storage_state; carry only the current origin.
         session_storage = original_page.evaluate("() => Object.fromEntries(Object.entries(sessionStorage))")
         source_origin = "{}://{}".format(parsed.scheme, parsed.netloc)
-        chat_was_open = bool(self._visible(original_page.locator("[data-e2e='im-dialog']")))
+        chat_was_open = bool(self._visible(original_page.locator(sel("pm.dialog"))))
         browser = context = page = None
         try:
             if stop.is_set():
@@ -367,7 +361,7 @@ class MessageVerificationMixin:
             # Reopen only the chat UI if the challenge originated there. Never fill
             # an editor or replay the send click in the verification browser.
             if chat_was_open and not self._has_challenge(page):
-                buttons = self._visible(page.get_by_role("button", name="私信", exact=True))
+                buttons = self._visible(page.get_by_role("button", name=sel("pm.entry_label"), exact=True))
                 if len(buttons) == 1:
                     buttons[0].click()
             page.bring_to_front()

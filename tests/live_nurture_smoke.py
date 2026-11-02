@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 from pathlib import Path
 import sys
@@ -40,9 +41,12 @@ def main() -> int:
     parser.add_argument("--keywords", default="")
     parser.add_argument("--videos", type=int, default=1)
     parser.add_argument("--visible", action="store_true")
+    parser.add_argument("--db", default="", help="指定数据库（例如打包版的 data/dyops.db）")
     args = parser.parse_args()
 
     config = AppConfig()
+    if args.db:
+        config = dataclasses.replace(config, database_path=str(Path(args.db)))
     database = Database(config.database_path)
     database.initialize()
     account = next(
@@ -63,7 +67,9 @@ def main() -> int:
             "collect_chance": 0,
             "comment_chance": 0,
             "profile_chance": 0,
-            "reseed_every": 0,
+            # reseed_every 下限是 1（0 会被 clamp 成 1，等于「每看一条就重新搜索」，
+            # 关键词模式下会每轮都打开同一条视频，误判成「换不到内容源」）
+            "reseed_every": 20,
             "rest_every": 0,
         }
     )

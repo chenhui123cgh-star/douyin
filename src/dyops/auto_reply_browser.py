@@ -2,19 +2,16 @@
 
 页面结构（2026-10 实测，抖音网页版私信 `https://www.douyin.com/chat`）：
 
-- 会话列表容器：`[class*='conversationConversationList']`（react-window 虚拟列表）；
-- 会话行本身带 `data-e2e="conversation-item"`，行内：
-  - 昵称 `[class~='conversationConversationItemtitle']`
-  - 摘要 `[class~='ConversationItemHinttextBox']`（群里会带「昵称：」前缀）
-  - 时间 `[class~='ConversationItemTagNextToTitletimeStr']`
-  - 未读 `[class~='ConversationItemUnReadCountim-saas-unreadCountBadge']`；
-    静音占位是 `ConversationItemUnReadCountmutedUnreadBadge`（空 div），**不能当成未读**；
-- 只有陌生人消息时，列表里只有「陌生人消息」聚合盒
-  （`[class*='conversationStrangerBoxwrapper']`），点开后才渲染真正的会话行；
-- 聊天面板：消息列表 `[class~='messageMessageListlist']`，
-  气泡 `[class~='MessageItemTextcontainer']`（左=对方、右=自己，按气泡中心对比列表中线判定）；
-- 输入框 `[data-e2e='msg-input']` → 内部的 `[contenteditable='true'][data-slate-editor]`；
-- 发送按钮 `svg.e2e-send-msg-btn`。
+- 会话列表是 react-window 虚拟列表，容器和会话行都靠属性定位；
+- 行内有昵称、摘要、时间、未读角标四块；未读角标里**静音占位是空 div，
+  不能当成未读**（按 class 里的 muted 区分）；
+- 只有陌生人消息时，列表里只有一个「陌生人消息」聚合盒，点开后才渲染会话行；
+- 聊天面板按气泡中心是否越过列表中轴判断自己/对方；
+- 输入框是 e2e 标记的富文本编辑器，发送按钮带 e2e 类名。
+
+具体选择器不在这里：它们加密存在 `selector_tables.py`，运行时由
+`selector_keys.sel()` 按别名取出（见该模块文档）。改选择器要改
+`selector_tables_src.py` 后重新生成密文。
 
 发送成功与否以「消息列表里出现自己发出的这条文本」为主证据（网页版私信走 WebSocket，
 不一定有 `/message/send` HTTP 回执），HTTP 回执只作为附加证据。
@@ -43,23 +40,12 @@ from .private_message_verification import (
     VerificationRequired,
     hide_trust_login,
 )
+from .selector_keys import sel
 
 
 CHAT_URL = DOUYIN_ORIGIN + "/chat"
 
-# 实测可用的结构选择器（见模块文档）
-CHAT_LIST_SELECTOR = "[class*='conversationConversationList']"
-STRANGER_BOX_SELECTOR = "[class*='conversationStrangerBoxwrapper']"
-ROW_SELECTOR = "[data-e2e='conversation-item']"
-ROW_TITLE_SELECTOR = "[class~='conversationConversationItemtitle']"
-ROW_SNIPPET_SELECTOR = "[class~='ConversationItemHinttextBox'], [class~='ConversationItemDeschintWrapper']"
-ROW_TIME_SELECTOR = "[class~='ConversationItemTagNextToTitletimeStr']"
-ROW_UNREAD_SELECTOR = "[class*='ConversationItemUnReadCount']"
-MESSAGE_LIST_SELECTOR = "[class~='messageMessageListlist'], [class*='messageMessageListwrapper']"
-MESSAGE_BUBBLE_SELECTOR = "[class~='MessageItemTextcontainer'], [class~='MessageItemImagecontainer']"
-EDITOR_SELECTOR = "[data-e2e='msg-input'] [contenteditable='true']"
-SEND_BUTTON_SELECTOR = "svg.e2e-send-msg-btn, .e2e-send-msg-btn"
-
+# 会话列表容器：运行时从选择器表取，代码里不留明文
 EMPTY_LIST_MARKERS = ("暂无会话",)
 SKIP_NAMES = re.compile(r"^(消息|搜索|联系人|聊天|私信|全部|未读|已读|系统通知|系统消息|陌生人消息)$")
 
@@ -214,21 +200,12 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         self._verified.add(account.id)
         return (context, page), None
 
-    SLIDER_MARKERS = (
-        "[class*='slide']", "[class*='slider']", "[class*='drag']",
-        "#captcha_verify_image", "[class*='captcha_verify_image']",
-        "[class*='captcha-verify-image']", ".secsdk-captcha-drag-wrapper",
-    )
-
     def _looks_like_slider(self, page) -> bool:
         """只有出现滑块/缺口元素才值得跑本地求解。"""
-        for selector in self.SLIDER_MARKERS:
-            try:
-                if page.locator(selector).count():
-                    return True
-            except Exception:
-                continue
-        return False
+        try:
+            return page.locator(sel("pm.slider_markers")).count() > 0
+        except Exception:
+            return False
 
     STRONG_TITLE_MARKERS = ("验证码", "安全验证", "中间页")
 
@@ -349,7 +326,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                     if (!wrap) return -1;
                     return (wrap.innerText || '').trim().length;
                     }""",
-                    CHAT_LIST_SELECTOR,
+                    sel("pm.chat_list"),
                 )
             )
         except (PlaywrightError, PlaywrightTimeoutError):
@@ -586,7 +563,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             except (PlaywrightError, PlaywrightTimeoutError):
                 scroller = 0
             if not scroller:
-                if attempt == 0 and page.locator(STRANGER_BOX_SELECTOR).count():
+                if attempt == 0 and page.locator(sel("pm.stranger_box")).count():
                     self._expand_stranger_box(page)
                 continue
 
@@ -609,13 +586,13 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 if self._try_click_visible_rows(page, target):
                     return True
 
-            if attempt == 0 and page.locator(STRANGER_BOX_SELECTOR).count():
+            if attempt == 0 and page.locator(sel("pm.stranger_box")).count():
                 self._expand_stranger_box(page)
         return False
 
     def _try_click_visible_rows(self, page: Page, target: str) -> bool:
         """在当前可视区的会话行里按昵称精确点击。找到返回 True。"""
-        rows = page.locator(ROW_SELECTOR)
+        rows = page.locator(sel("pm.row"))
         try:
             count = min(rows.count(), 200)
         except PlaywrightError:
@@ -623,7 +600,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         for index in range(count):
             row = rows.nth(index)
             try:
-                title = row.locator(ROW_TITLE_SELECTOR).first.inner_text(timeout=1200)
+                title = row.locator(sel("pm.row_title")).first.inner_text(timeout=1200)
             except (PlaywrightError, PlaywrightTimeoutError):
                 continue
             if normalize_message(title) != target:
@@ -640,7 +617,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 return True
             except (PlaywrightError, PlaywrightTimeoutError):
                 try:
-                    row.locator("[class*='rowArea2']").first.click(timeout=3500)
+                    row.locator(sel("pm.row_area2")).first.click(timeout=3500)
                     return True
                 except (PlaywrightError, PlaywrightTimeoutError):
                     continue
@@ -648,7 +625,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
 
     def _expand_stranger_box(self, page: Page) -> None:
         try:
-            page.locator(STRANGER_BOX_SELECTOR).first.click(timeout=5000)
+            page.locator(sel("pm.stranger_box")).first.click(timeout=5000)
             page.wait_for_timeout(1200)
         except (PlaywrightError, PlaywrightTimeoutError):
             pass
@@ -660,7 +637,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 raise MessageCancelled("自动回复已停止")
             if pause:
                 pause.checkpoint(stop, lambda: page.wait_for_timeout(60))
-            for selector in (EDITOR_SELECTOR, "[data-e2e='msg-input'] textarea", "textarea[placeholder*='发送']"):
+            for selector in (sel("pm.editor"), sel("pm.editor_textarea"), sel("pm.editor_placeholder")):
                 locator = page.locator(selector)
                 try:
                     count = min(locator.count(), 4)
@@ -857,7 +834,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 if pause:
                     pause.checkpoint(stop, lambda: page.wait_for_timeout(60))
                 clicked = False
-                buttons = page.locator(SEND_BUTTON_SELECTOR)
+                buttons = page.locator(sel("pm.send_btn_svg"))
                 try:
                     if buttons.count() and buttons.first.is_visible():
                         buttons.first.click(timeout=4000)
@@ -950,28 +927,38 @@ def _selector_list(selectors) -> str:
     return json.dumps(list(selectors), ensure_ascii=False)
 
 
+def _fill(script: str, mapping: dict) -> str:
+    """把脚本里的 __XXX__ 占位符换成实际值。长键先替，避免前缀相撞。"""
+    for key in sorted(mapping, key=len, reverse=True):
+        script = script.replace(key, str(mapping[key]))
+    return script
+
+
 def _build_scan_script(limit: int) -> str:
     """扫描会话行：必要时先展开「陌生人消息」，再按 data-e2e 行逐条解析。"""
-    return """
+    # 注意：这里必须先赋给 script，再由末尾的 _fill 统一替换占位符。
+    # 直接 return 字面量会让 __LIMIT__ 等占位符原样发给浏览器，
+    # 报 ReferenceError: __LIMIT__ is not defined。
+    script = """
     (async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const LIMIT = __LIMIT__;
-      const ROW = "[data-e2e='conversation-item']";
-      const TITLE = "[class~='conversationConversationItemtitle']";
-      const SNIPPET = "[class~='ConversationItemHinttextBox'], [class~='ConversationItemDeschintWrapper']";
-      const TIME = "[class~='ConversationItemTagNextToTitletimeStr']";
-      const UNREAD = "[class*='ConversationItemUnReadCount']";
+      const ROW = __ROW__;
+      const TITLE = __TITLE__;
+      const SNIPPET = __SNIPPET__;
+      const TIME = __TIME__;
+      const UNREAD = __UNREAD__;
 
       // 1) 只有陌生人消息时，先点开聚合盒，否则列表里一条会话行都没有
       let expanded = 0;
       for (let i = 0; i < 3; i++) {
-        const box = document.querySelector("[class*='conversationStrangerBoxwrapper']");
+        const box = document.querySelector(__STRANGER__);
         if (!box) break;
-        const area = box.querySelector("[class*='rowArea2']") || box;
+        const area = box.querySelector(__AREA2__) || box;
         try { area.click(); } catch (e) {}
         expanded++;
         await sleep(1000);
-        if (document.querySelector("[class*='conversationStrangerConversationList']")) break;
+        if (document.querySelector(__STRANGER_LIST__)) break;
       }
       await sleep(300);
 
@@ -1032,20 +1019,31 @@ def _build_scan_script(limit: int) -> str:
       }
       return { rows, expanded, totalRows: document.querySelectorAll(ROW).length };
     })()
-    """.replace("__LIMIT__", str(int(limit)))
+    """
+    return _fill(script, {
+        "__LIMIT__": int(limit),
+        "__ROW__": json.dumps(sel("pm.row")),
+        "__TITLE__": json.dumps(sel("pm.row_title")),
+        "__SNIPPET__": json.dumps(sel("pm.row_snippet")),
+        "__TIME__": json.dumps(sel("pm.row_time")),
+        "__UNREAD__": json.dumps(sel("pm.row_unread")),
+        "__STRANGER__": json.dumps(sel("pm.stranger_box")),
+        "__AREA2__": json.dumps(sel("pm.row_area2")),
+        "__STRANGER_LIST__": json.dumps(sel("pm.stranger_list")),
+    })
 
 
 def _build_read_script() -> str:
     """读消息列表最后若干条，按气泡中心是否越过列表中轴判断自己/对方。"""
-    return """
+    script = """
     (() => {
-      const box = document.querySelector("[class~='messageMessageListlist']")
-        || document.querySelector("[class*='messageMessageListwrapper']");
+      const box = document.querySelector(__MSG_LIST__)
+        || document.querySelector(__MSG_WRAP__);
       if (!box) return { messages: [], lastPeer: '', lastSelf: '', selfCount: 0 };
       const rect = box.getBoundingClientRect();
       const mid = rect.left + rect.width / 2;
       const nodes = [];
-      for (const el of document.querySelectorAll("[class~='MessageItemTextcontainer'], [class~='MessageItemImagecontainer']")) {
+      for (const el of document.querySelectorAll(__BUBBLE__)) {
         const r = el.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) continue;
         if (r.left < rect.left - 40 || r.left > rect.right + 40) continue;
@@ -1067,3 +1065,8 @@ def _build_read_script() -> str:
       return { messages, lastPeer, lastSelf, selfCount };
     })()
     """
+    return _fill(script, {
+        "__MSG_LIST__": json.dumps(sel("pm.message_list")),
+        "__MSG_WRAP__": json.dumps(sel("pm.message_wrapper")),
+        "__BUBBLE__": json.dumps(sel("pm.message_bubble")),
+    })

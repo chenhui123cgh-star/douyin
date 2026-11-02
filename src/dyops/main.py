@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QSharedMemory
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -13,6 +14,8 @@ from .fonts import load_chinese_ui_font
 from .kauth_client import KauthClient
 from .remote import RemoteGuard, RemoteSession
 from .security import CredentialStore
+from .selector_keys import bootstrap as bootstrap_selectors
+from . import selector_keys
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
 
@@ -34,6 +37,40 @@ def _print_remote_probe(guard) -> None:
         pass
 
 
+def _print_selector_probe() -> None:
+    """打一行选择器表状态，排查「表没装好导致找不到元素」时直接看这里。"""
+    try:
+        print(
+            "[选择器] 状态={} 明细={} 条数={}".format(
+                selector_keys.status(),
+                selector_keys.detail() or "-",
+                selector_keys.counts() or "-",
+            ),
+            flush=True,
+        )
+    except (OSError, UnicodeError):
+        pass
+
+
+def _acquire_single_instance(app) -> bool:
+    """同一台机器只允许跑一个副本，拿不到锁返回 False。
+
+    多开时后登录的会话会把前一个顶掉（服务端 token 失效），
+    前台的表现就是「用着用着弹账号已过期」。共享内存在进程退出时由系统释放，
+    不需要自己清理，进程崩了也不会留下死锁。
+    """
+    key = "dyops-single-instance-v1"
+    shared = QSharedMemory(key)
+    if shared.create(1):
+        # 必须留一个引用，否则对象被回收时锁就释放了
+        app._single_instance_lock = shared
+        return True
+    if shared.error() == QSharedMemory.SharedMemoryError.AlreadyExists:
+        return False
+    # 其它错误（权限等）不该阻塞启动
+    return True
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
@@ -48,6 +85,14 @@ def main() -> int:
     icon_path = Path(__file__).parent / "assets" / "whale.ico"
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
+
+    if not _acquire_single_instance(app):
+        QMessageBox.warning(
+            None,
+            "程序已在运行",
+            "抖鲸私信助手已经在运行了。\n请不要重复启动，重复登录会让前一个窗口掉线。",
+        )
+        return 1
 
     config = AppConfig()
     browser_path = config.resolved_browser_executable()
@@ -129,6 +174,26 @@ def main() -> int:
                 return 0
             _print_remote_probe(remote_guard)
     # ---------------------------------------------------
+
+    # 页面定位数据：源码环境用明文表，打包产物里只有密文，
+    # 必须用远程变量 dyops.key 的密钥解开。解不开不是弹窗拦截——
+    # 是查表全部落空，采集/私信/养号都找不到页面元素。
+    # 放在登录分支之外：未接 Kauth 的开发环境也要能装明文表。
+    selector_state = bootstrap_selectors(
+        kauth.remote_var if config.remote_enabled else None
+    )
+    _print_selector_probe()
+    if selector_state not in ("plain", "cipher"):
+        QMessageBox.critical(
+            None,
+            "功能未解锁",
+            "页面定位数据没有解开，采集、私信、养号都无法工作。\n\n"
+            "原因：{}\n\n请检查网络和授权状态后重新登录。".format(
+                selector_keys.detail() or "未知"
+            ),
+        )
+        return 4
+
 
     try:
         database = Database(config.database_path)
@@ -266,41 +331,71 @@ def main() -> int:
             overlay.raise_()
 
         from PySide6.QtCore import QTimer
+
+        # 连续失败次数：网络抖动不能当成到期处理（以前一超时就弹「已过期」并强退）
+        expire_net_fail = [0]
+
         def _check_expire():
             info = kauth.fetch_expire_info()
             if info.get("expired"):
-                QMessageBox.warning(None, "账号已到期", "您的账号已过期，请续费后重新登录。")
+                QMessageBox.warning(
+                    None, "账号已到期",
+                    "您的账号已过期，请续费后重新登录。\n\n服务端返回：{}".format(
+                        info.get("message") or "未说明原因"
+                    ),
+                )
                 kauth.logout()
                 app.quit()
                 return
+            if info.get("network_error"):
+                expire_net_fail[0] += 1
+                # 前两次按短间隔重试，之后回到正常节奏，全程不退出、不注销
+                QTimer.singleShot(15000 if expire_net_fail[0] < 3 else 60000, _check_expire)
+                return
+            expire_net_fail[0] = 0
             if info.get("expire_time"):
                 window.user_expire_label.setText("有效期至 " + info["expire_time"])
             QTimer.singleShot(60000, _check_expire)
         QTimer.singleShot(60000, _check_expire)
 
         # 每小时静默检查更新
+        def _ask_update(upd) -> bool:
+            """更新弹窗只有「立即更新」和关闭；点关闭视为不更新，直接退出程序。
+
+            返回 True 表示点了立即更新，False 表示用户关闭了弹窗（调用方需停止循环）。
+            """
+            import webbrowser
+            box = QMessageBox(None)
+            box.setWindowTitle("发现新版本")
+            box.setIcon(QMessageBox.Icon.NoIcon)
+            box.setText("发现新版本 {}，请更新后再使用".format(upd.get("version", "")))
+            description = str(upd.get("description") or "").strip()
+            if description:
+                box.setInformativeText("更新内容：\n" + description[:800])
+            box.setStandardButtons(QMessageBox.StandardButton.Yes)
+            box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
+            if box.exec() == QMessageBox.StandardButton.Yes:
+                url = kauth.get_update_download_url(upd.get("version", ""))
+                if url:
+                    webbrowser.open(url)
+                else:
+                    QMessageBox.information(None, "提示", "Kauth后台尚未配置下载地址，请联系开发者。")
+                return True
+            # 点右上角关闭 / 按 Esc：强制退出
+            app.quit()
+            return False
+
         def _hourly_update_check():
+            keep_running = True
             try:
                 upd = kauth.check_update()
                 if upd.get("has_update"):
-                    import webbrowser
-                    box = QMessageBox(None)
-                    box.setWindowTitle("发现新版本")
-                    box.setIcon(QMessageBox.Icon.NoIcon)
-                    box.setText("新版本 {}，是否立即更新？".format(upd.get("version", "")))
-                    description = str(upd.get("description") or "").strip()
-                    if description:
-                        box.setInformativeText("更新内容：\n" + description[:800])
-                    box.setStandardButtons(QMessageBox.StandardButton.Yes)
-                    box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
-                    if box.exec() == QMessageBox.StandardButton.Yes:
-                        url = kauth.get_update_download_url(upd.get("version", ""))
-                        if url:
-                            webbrowser.open(url)
+                    keep_running = _ask_update(upd)
             except Exception:
                 pass
             finally:
-                QTimer.singleShot(3600000, _hourly_update_check)
+                if keep_running:
+                    QTimer.singleShot(3600000, _hourly_update_check)
         QTimer.singleShot(3600000, _hourly_update_check)
 
     return app.exec()

@@ -23,8 +23,9 @@ from .private_message_verification import (
     MessageVerificationMixin, VerificationRequired, VerificationRestart, hide_trust_login,
 )
 from .private_message_identity import (
-    HEADER_SELECTOR, ACTIVE_SELECTOR, href_identity, evaluate_chat_evidence, collect_chat_evidence,
+    href_identity, evaluate_chat_evidence, collect_chat_evidence,
 )
+from .selector_keys import sel
 
 
 def identity_matches(payload, target):
@@ -491,8 +492,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
     def _dialog_failure(self, dialog, target, progress):
         evidence = collect_chat_evidence(dialog, self._visible)
         result = evaluate_chat_evidence(evidence, target, self.origin)
-        loading = bool(self._visible(dialog.locator("[class*='commonPageLoading'], [data-e2e='im-loading']")))
-        has_input = bool(self._visible(dialog.locator("[data-e2e='msg-input']")))
+        loading = bool(self._visible(dialog.locator(sel("pm.loading"))))
+        has_input = bool(self._visible(dialog.locator(sel("pm.msg_input"))))
         reason = (
             "私信面板仍停留在加载状态，未读取到会话；请检查网络后重试，尚未发送"
             if loading else
@@ -511,7 +512,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             try:
                 directory = Path(self.service.config.database_path).parent / "diagnostics"
                 directory.mkdir(parents=True, exist_ok=True)
-                nodes = dialog.locator(HEADER_SELECTOR + ", " + ACTIVE_SELECTOR)
+                nodes = dialog.locator(sel("pm.header") + ", " + sel("pm.active"))
                 structure = [
                     {"tag": node.evaluate("(el) => el.tagName"),
                      "class": (node.get_attribute("class") or "")[:240],
@@ -534,21 +535,21 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         This never retries a message submission. Unknown close controls and
         login/challenge UI fail closed rather than clicking guessed elements.
         """
-        dialogs = page.locator("[data-e2e='im-dialog']")
+        dialogs = page.locator(sel("pm.dialog"))
         dialog = self._one(dialogs, "私信会话")
         # A list-only panel never grows the editor, so waiting the full validation
         # timeout (45 s) only delays the single reopen that fixes it.
         timeout = self.timeout_ms
         self.timeout_ms = min(timeout, 8000)
         try:
-            ready = self._poll(page, lambda: self._visible(dialog.locator("[data-e2e='msg-input']")), stop, pause)
+            ready = self._poll(page, lambda: self._visible(dialog.locator(sel("pm.msg_input"))), stop, pause)
         finally:
             self.timeout_ms = timeout
         if ready:
             return dialog
-        if self._visible(dialog.locator("[class*='commonPageLoading'], [data-e2e='im-loading']")):
+        if self._visible(dialog.locator(sel("pm.loading"))):
             return dialog
-        controls = self._visible(dialog.locator("[class*='StackTitleBarrightArea'] > svg"))
+        controls = self._visible(dialog.locator(sel("pm.titlebar")))
         if len(controls) != 2:
             return dialog
         progress("私信只打开了会话列表，重新打开目标聊天一次；未输入或发送")
@@ -562,7 +563,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         if not self._poll(page, lambda: self._visible(dialogs), stop, pause):
             raise ValueError("重新打开目标聊天失败；未输入或发送")
         dialog = self._one(dialogs, "私信会话")
-        self._poll(page, lambda: self._visible(dialog.locator("[data-e2e='msg-input']")), stop, pause)
+        self._poll(page, lambda: self._visible(dialog.locator(sel("pm.msg_input"))), stop, pause)
         return dialog
 
     def send(self, account, storage, snapshot, before_dispatch, stop, pause, progress):
@@ -654,11 +655,11 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     target[field] = target.get(field) or profile.get(field)
             finally:
                 page.remove_listener("response", observe_profile)
-            buttons = page.get_by_role("button", name="私信", exact=True)
+            buttons = page.get_by_role("button", name=sel("pm.entry_label"), exact=True)
             if not self._poll(page, lambda: self._visible(buttons), stop, pause):
                 return SendOutcome("failed", "目标未开放私信或未找到私信按钮")
             self._one(buttons, "私信按钮").click()
-            dialogs = page.locator("[data-e2e='im-dialog']")
+            dialogs = page.locator(sel("pm.dialog"))
             if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):
                 # 真机实测约 1/3 次「点了没反应」：点击被页面渲染或浮层吃掉。
                 # 只在面板**完全没出现**时才补点一次；面板已存在（只是不可见）
@@ -676,7 +677,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             dialog = self._prepare_dialog(page, stop, pause, progress)
             if not self._poll(page, lambda: self._verify_dialog(dialog, target, page), stop, pause):
                 return self._dialog_failure(dialog, target, progress)
-            editor = self._one(dialog.locator("[data-e2e='msg-input'] [contenteditable='true']"), "消息输入框")
+            editor = self._one(dialog.locator(sel("pm.editor")), "消息输入框")
             self._check_gate(page)
             expected = normalize_message(snapshot["message"])
             # 记下「发之前面板上本来就有几处失败标记」：历史消息里挂着的
@@ -707,7 +708,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                     responses.append(response)
                     self._dump_receipt(response, progress)
 
-            send_buttons = self._visible(dialog.locator(".e2e-send-msg-btn"))
+            send_buttons = self._visible(dialog.locator(sel("pm.send_btn")))
             if len(send_buttons) > 1:
                 return SendOutcome("failed", "发送按钮不唯一")
             page.on("response", capture)
@@ -851,12 +852,20 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
     POST_HREF_RE = re.compile(r"(?:^|/)(?:video|note)/(\d+)")
     POST_MODAL_RE = re.compile(r"[?&]modal_id=(\d+)")
     POST_ID_ATTRS = ("data-aweme-id", "data-awemeid", "data-item-id", "data-id")
-    POST_ITEM_SELECTORS = (
-        "[data-e2e='user-post-list'] a",
-        "[data-e2e='user-post-list'] li",
-        "[data-e2e='user-tab-post'] a",
-        "[data-e2e='scroll-list'] a",
-    )
+
+    @staticmethod
+    def _post_item_selectors():
+        """作品列表的候选选择器。
+
+        运行时要现取：类属性在模块导入时求值，那时选择器表还没装好。
+        """
+        return (
+            sel("pm.post_item_1"),
+            sel("pm.post_item_2"),
+            sel("pm.post_item_3"),
+            sel("pm.post_item_4"),
+        )
+
     # 点赞/收藏只从最新这几条作品里随机挑一条，不往下翻。
     RECENT_POST_COUNT = 3
     # 最多看主页顶部这几格：留一点余量，跳过置顶合集/广告位，但绝不滚动加载。
@@ -890,7 +899,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 value = item.get_attribute(name)
                 if value and re.fullmatch(r"\d+", value):
                     return "video", value
-            inner = item.locator("a[href]").first
+            inner = item.locator(sel("pm.post_link")).first
             if inner.count():
                 return cls._post_target(inner.get_attribute("href"))
         except Exception:
@@ -928,7 +937,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
 
     def _recent_posts(self, page, stop, pause):
         """Newest posts visible at the top of the profile, without scrolling."""
-        combined = page.locator(", ".join(self.POST_ITEM_SELECTORS))
+        combined = page.locator(", ".join(self._post_item_selectors()))
         found = self._poll(
             page,
             lambda: self._post_candidates(combined),
@@ -939,7 +948,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             return found
         # A virtualised grid can still be filling in after the first sweep; one
         # extra pass per selector covers late rendering without another full wait.
-        for selector in self.POST_ITEM_SELECTORS:
+        for selector in self._post_item_selectors():
             found = self._post_candidates(page.locator(selector))
             if found:
                 return found
@@ -949,20 +958,20 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
     def _recent_post_reason(page):
         """Report what the grid actually contained, so a miss stays diagnosable."""
         try:
-            total = page.locator("[data-e2e='user-post-list'] li").count()
+            total = page.locator(sel("pm.post_count")).count()
         except Exception:
             total = 0
         if not total:
             try:
                 # The container itself is the render signal: an absent container
                 # means the profile never painted, an empty one means no posts.
-                rendered = page.locator("[data-e2e='user-post-list']").count() > 0
+                rendered = page.locator(sel("pm.post_list")).count() > 0
             except Exception:
                 rendered = False
             return "这个号没有能点开的作品" if rendered else "主页没加载出来，找不到作品"
         samples = []
         try:
-            anchors = page.locator("[data-e2e='user-post-list'] a")
+            anchors = page.locator(sel("pm.post_links"))
             for index in range(min(anchors.count(), 3)):
                 href = anchors.nth(index).get_attribute("href")
                 if href:
@@ -1007,7 +1016,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             # Waiting for the container first keeps the scan from reading an
             # empty shell.
             try:
-                page.wait_for_selector("[data-e2e='user-post-list']", timeout=self.timeout_ms)
+                page.wait_for_selector(sel("pm.post_list"), timeout=self.timeout_ms)
             except Exception:
                 pass
             candidates = self._recent_posts(page, stop, pause)
@@ -1033,8 +1042,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         full initialization cycle.
         """
         for selector in (
-            "[data-e2e='im-dialog'] [class*='closeImPage']",
-            "[data-e2e='im-dialog'] [class*='RightPanelHeader'] [class*='close']",
+            sel("pm.close_primary"),
+            sel("pm.close_secondary"),
         ):
             try:
                 button = page.locator(selector).first
@@ -1080,7 +1089,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         button is tagged, so the siblings are addressed by position
         (like=1, comment=2, collect=3).
         """
-        share = page.locator("[data-e2e='video-share-icon-container']")
+        share = page.locator(sel("pm.share_icon"))
         if not self._visible(share):
             return None
         index = 1 if action == "like" else 3
@@ -1181,7 +1190,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         if ignored:
             packed = packed.replace(ignored, "")
         try:
-            editor = dialog.locator("[data-e2e='msg-input']")
+            editor = dialog.locator(sel("pm.msg_input"))
             if editor.count():
                 editor_text = "".join(str(editor.first.inner_text(timeout=500) or "").split())
                 if editor_text:
@@ -1255,9 +1264,10 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         """
         try:
             text = page.evaluate(
-                "() => {const n = document.querySelectorAll('[class*=toast],[class*=Toast],[role=alert]');"
+                "(sel) => {const n = document.querySelectorAll(sel);"
                 "for (const e of n) {const t = (e.innerText || '').trim();"
-                "if (t && t.length <= 40 && !t.includes('\\n')) return t;} return '';}"
+                "if (t && t.length <= 40 && !t.includes('\\n')) return t;} return '';}",
+                sel("pm.toast"),
             )
         except Exception:
             return ""
@@ -1299,7 +1309,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         if restriction:
             return ("challenge" if self._has_challenge(page) else "rejected"), restriction.error
         control = self._wait_control(
-            page, ("[data-e2e='user-info-follow-btn']", "[data-e2e='user-follow-button']"),
+            page, (sel("pm.follow_1"), sel("pm.follow_2")),
             stop, pause, timeout_ms=10000,
         )
         if control is None:
@@ -1440,9 +1450,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                         outcome.actions[action] = "未执行：{}".format(chosen["reason"])
                         continue
                     selectors = (
-                        ("[data-e2e='video-player-digg']", "[data-e2e='note-player-digg']")
+                        (sel("pm.like_video"), sel("pm.like_note"))
                         if action == "like"
-                        else ("[data-e2e='video-player-collect']", "[data-e2e='note-player-collect']")
+                        else (sel("pm.favorite_video"), sel("pm.favorite_note"))
                     )
                     marker = "/commit/item/digg/" if action == "like" else "/collect/"
                 else:

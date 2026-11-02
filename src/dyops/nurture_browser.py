@@ -523,16 +523,28 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             try:
                 # 只认「真的有一个在播的视频」：以前用 data-e2e 数量判断，
                 # 精选/推荐网格页只有导航和搜索框也会被判成「就绪」，于是后面全是空转。
+                # 2026-11-02 补：光有在播视频还不够。精选门户的版式里，
+                # 大播放器确实在播，但点赞/评论/描述/换条这些控件全都没有
+                # （整页 data-e2e 只有 10 个），判成就绪会让后面点赞、看评论、
+                # 切下一条全部空转。所以还要求播放器互动栏存在；没有就让调用方
+                # 走「网格形态 → 点卡片进弹层播放器」那条路。
                 ready = bool(
                     page.evaluate(
                         """() => {
+                        let playing = false;
                         for (const v of document.querySelectorAll('video')) {
                           const r = v.getBoundingClientRect();
                           if (r.width < 200 || r.height < 150) continue;
                           if (v.paused && (v.currentTime || 0) === 0) continue;
-                          return true;
+                          playing = true;
+                          break;
                         }
-                        return false; }"""
+                        if (!playing) return false;
+                        return !!document.querySelector(
+                          "[data-e2e='video-player-digg'],"
+                          + "[data-e2e='video-desc'],"
+                          + "[data-e2e*='switch-next']"
+                        ); }"""
                     )
                 )
             except (PlaywrightError, PlaywrightTimeoutError):
@@ -812,7 +824,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         try:
             if progress:
                 progress("　└ 搜索关键词：{}".format(keyword))
-            page.goto(search_page_url(keyword), wait_until="commit", timeout=self.timeout_ms)
+            page = self._goto_search_page(page, keyword)
             if self._is_blocked(page):
                 # 搜索页被风控（常见是「验证码中间页」）：先自动求解，再转人工接管
                 if not self._resolve_challenge(page, "养号", stop, pause, progress, account_id=account_id):
@@ -900,6 +912,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             except (PlaywrightError, PlaywrightTimeoutError):
                 pass
             self._wait_feed_ready(page, stop, pause, timeout=15.0)
+            # 落地页不一定是「标准播放器」：实测搜索到的作品可能是直播间预告、
+            # 或弹层渲染比 feed 慢（打开 2 秒时 video 高度还是 0，第 4 秒才开播）。
+            # 这里必须再等「画面上真的有一个在播的视频」才返回，否则主循环一进来
+            # 就判「页面没有在播放的视频」，白白重开内容源。
+            self._wait_playable(account_id, page, stop, pause, timeout=8.0)
             return {"ok": True, "aweme_id": aweme_id, "is_note": is_note, "via": via}
         except VerificationRequired as error:
             return {"ok": False, "error": str(error), "need_human": True}
@@ -910,6 +927,56 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             if "crash" in detail.lower() and self._recover_after_crash(account_id):
                 return {"ok": False, "error": "浏览器页面崩溃，已重建会话，请重试本轮"}
             return {"ok": False, "error": "搜索失败：{}".format(detail)}
+
+    def _goto_search_page(self, page: Page, keyword: str) -> Page:
+        """打开搜索页：首字节慢不算失败，允许再试一次。
+
+        实测（2026-11-02 12:11/12:12 两次真机失败）：程序刚启动、浏览器缓存为空时，
+        连 `wait_until="commit"` 都可能 20 秒拿不到第一个字节，直接抛
+        「搜索失败：Page.goto: Timeout 20000ms exceeded」，整轮养号白跑。
+        超时有两种情况要分开处理：
+          a) 地址其实已经跳到搜索页，只是首字节/文档还没落定 → 当成功，交给
+             `_wait_search_page` 继续判断就绪；
+          b) 完全没跳过去（风控中间页 / 网络慢）→ 再试一次，超时放宽 50%。
+        """
+        url = search_page_url(keyword)
+        marker = quote(keyword, safe="")
+        last_error: Optional[Exception] = None
+        for attempt, timeout in enumerate((self.timeout_ms, int(self.timeout_ms * 1.5))):
+            try:
+                page.goto(url, wait_until="commit", timeout=timeout)
+                return page
+            except (PlaywrightError, PlaywrightTimeoutError) as error:
+                last_error = error
+                try:
+                    if marker and marker in (page.url or ""):
+                        return page
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    pass
+                # 超时的另一个常见原因是「验证码中间页」：抖音的验证页会一直挂着
+                # 不 commit，goto 必然超时。这种情况下要交给调用方的风控分支去求解，
+                # 不能当成「打不开」直接结束整轮。
+                try:
+                    if self._is_blocked(page):
+                        return page
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    pass
+                if attempt:
+                    break
+                # 第一次超时：等文档落定再判断，别把「正在跳转」误判成打不开
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=5000)
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    pass
+                try:
+                    if marker and marker in (page.url or ""):
+                        return page
+                except (PlaywrightError, PlaywrightTimeoutError):
+                    pass
+                page.wait_for_timeout(600)
+        if last_error is not None:
+            raise last_error
+        return page
 
     def _wait_search_page(self, page: Page, keyword: str, stop, pause) -> bool:
         """等搜索页就绪：地址里带关键词且已有结果容器（最长 15 秒）。"""

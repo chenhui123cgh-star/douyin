@@ -56,6 +56,11 @@ excludes = [
     "matplotlib",
     "pandas",
     "scipy",
+    # 选择器明文库绝不进产物：打包后只剩 selector_tables.py 里的密文，
+    # 必须用远程变量 dyops.key 解密。这里少一行，选择器就明文躺在 exe 里。
+    "dyops.selector_tables_src",
+    "selector_tables_src",
+    "tools",
     "PySide6.QtWebEngineCore",
     "PySide6.QtWebEngineWidgets",
     "PySide6.Qt3DCore",

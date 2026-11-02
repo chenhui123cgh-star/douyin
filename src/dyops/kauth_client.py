@@ -346,23 +346,37 @@ class KauthClient:
         return ""
 
     def fetch_expire_info(self) -> dict:
-        """登录后获取到期时间/剩余次数。"""
+        """登录后获取到期时间/剩余次数。
+
+        ``expired`` 只代表「服务端明确判定到期 / 会话失效」；链路问题单独放在
+        ``network_error`` 里。两者混在一起时，一次 10 秒超时就会被界面当成到期，
+        把人直接踢下线（网络一抖就弹「账号已过期」）。
+        """
         if self._sdk is None:
             return {}
         try:
             r = self._sdk.userInfo()
-            if getattr(r, "success", False):
-                return {
-                    "expire_time": getattr(r, "serverExpireTime", "") or "",
-                    "remain_count": getattr(r, "serverRemainNum", None),
-                    "server_type": getattr(r, "serverType", "") or "",
-                    "expired": False,
-                }
-            else:
-                return {"expired": True, "message": getattr(r, "msg", "")}
-        except Exception:  # noqa: BLE001
-            pass
-        return {}
+        except Exception as exc:  # noqa: BLE001
+            return {"network_error": "网络错误：{}".format(exc)}
+        if getattr(r, "success", False):
+            return {
+                "expire_time": getattr(r, "serverExpireTime", "") or "",
+                "remain_count": getattr(r, "serverRemainNum", None),
+                "server_type": getattr(r, "serverType", "") or "",
+                "expired": False,
+            }
+        msg = getattr(r, "msg", "") or ""
+        code = getattr(r, "code", None)
+        try:
+            code_int = int(code)
+        except (TypeError, ValueError):
+            code_int = None
+        # code=-1 / 「与服务器通讯失败」/ 签名失败：本地或链路问题，不是到期判定。
+        if code_int == -1 or "通讯失败" in msg or "签名" in msg:
+            return {
+                "network_error": "{}（code={}）".format(msg or "与服务器通讯失败", code)
+            }
+        return {"expired": True, "message": msg, "code": code}
 
     def recharge(self, login_name: str, card_key: str) -> AuthSession:
         """用卡密给账号续费。"""
