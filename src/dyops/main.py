@@ -142,7 +142,7 @@ def main() -> int:
     app.setOrganizationName("LocalTools")
     app.setStyle("Fusion")
     load_chinese_ui_font(app)
-    # 按持久化的主题应用样式（夜间/白天）。默认浅色。
+    # 按持久化的主题应用样式（夜间/白天）。没存过就用夜间。
     from . import theme as _theme
     from .styles import build_stylesheet as _build_stylesheet
     app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
