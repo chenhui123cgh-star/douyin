@@ -12,6 +12,10 @@ dependencies = [
     "playwright==1.48.0",
     "numpy>=1.19,<2",
     "Pillow>=7,<12",
+    # 卡密校验 SDK（src/dyops/kauth.py）要这三个，缺任一则启动报「验证服务未就绪」
+    "requests>=2.31,<3",
+    "rsa>=4.9,<5",
+    "pycryptodome>=3.19,<4",
 ]
 
 [project.scripts]
