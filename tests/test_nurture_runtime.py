@@ -178,6 +178,86 @@ class NurtureRunnerTests(unittest.TestCase):
         self.assertEqual(transport.searched, ["宠物", "美食"])
         self.assertEqual(transport.opened_recommend, 0)
 
+    def test_keyword_failure_tries_next_keyword(self):
+        """一个关键词搜不出来（搜索页没加载出来）不能直接判整轮失败。
+
+        真机：14:25 那次跑到 160 条，搜索页一次没就绪（not-on-search-page），
+        整轮 73 分钟白跑。正确做法是换下一个关键词接着刷。
+        """
+        transport = FakeNurtureTransport()
+
+        def _search(account_id, keyword, stop, pause, progress):
+            transport.searched.append(keyword)
+            if keyword == "宠物":
+                return {"ok": False, "error": "搜索页未就绪（not-on-search-page）"}
+            return {"ok": True, "aweme_id": "7300"}
+
+        transport.search_and_open_first = _search
+        summary = self._run(transport, {
+            "mode": "keyword", "keywords": "宠物\n美食", "video_limit": 1,
+            "like_chance": 0, "collect_chance": 0, "comment_chance": 0,
+            "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertEqual(transport.searched, ["宠物", "美食"])
+        self.assertEqual(summary["state"], "completed")
+        self.assertEqual(summary["videos"], 1)
+
+    def test_all_keywords_failing_falls_back_to_recommend(self):
+        """关键词全打不开也不该收工：退回推荐页，养号继续到数量上限。"""
+        transport = FakeNurtureTransport()
+
+        def _search(account_id, keyword, stop, pause, progress):
+            transport.searched.append(keyword)
+            return {"ok": False, "error": "搜索页未就绪（not-on-search-page）"}
+
+        transport.search_and_open_first = _search
+        summary = self._run(transport, {
+            "mode": "keyword", "keywords": "宠物\n美食", "video_limit": 2,
+            "like_chance": 0, "collect_chance": 0, "comment_chance": 0,
+            "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertGreaterEqual(transport.opened_recommend, 1)
+        self.assertEqual(summary["videos"], 2)
+        self.assertEqual(summary["state"], "completed")
+        messages = [e["message"] for e in self.database.list_nurture_events()]
+        self.assertIn("关键词都没打开，改刷推荐页", messages)
+
+    def test_keyword_feed_exhausted_rotates_instead_of_failing(self):
+        """关键词的作品刷完了 → 换下一个关键词接着刷，不是「连续 3 次切不到」收工。"""
+
+        class ShortFeed(FakeNurtureTransport):
+            """每个关键词只给 2 条视频，之后滑不动 = 这个关键词刷完了。"""
+
+            def __init__(self):
+                super().__init__()
+                self._left = 0
+
+            def search_and_open_first(self, account_id, keyword, stop, pause, progress):
+                self.searched.append(keyword)
+                self._left = 1
+                return {"ok": True, "aweme_id": "7300{}".format(len(self.searched))}
+
+            def next_video(self, account_id, stop=None, pause=None):
+                self.next_calls += 1
+                if self._left > 0:
+                    self._left -= 1
+                    self._video_seq += 1
+                    return True
+                return False
+
+        transport = ShortFeed()
+        summary = self._run(transport, {
+            "mode": "keyword", "keywords": "宠物\n美食", "video_limit": 5,
+            "like_chance": 0, "collect_chance": 0, "comment_chance": 0,
+            "profile_chance": 0, "rest_every": 0,
+        })
+        self.assertEqual(summary["videos"], 5)
+        self.assertEqual(summary["state"], "completed")
+        # 两个关键词来回换，说明「刷完」被当成换源信号处理了
+        self.assertEqual(transport.searched, ["宠物", "美食", "宠物"])
+        runs = self.database.list_nurture_runs()
+        self.assertIn("上限", runs[0]["reason"])
+
     def test_recommend_mode_reseeds_every_n(self):
         transport = FakeNurtureTransport()
         self._run(transport, {

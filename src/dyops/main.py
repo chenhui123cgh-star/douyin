@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSharedMemory
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -52,23 +52,88 @@ def _print_selector_probe() -> None:
         pass
 
 
-def _acquire_single_instance(app) -> bool:
-    """同一台机器只允许跑一个副本，拿不到锁返回 False。
+SINGLE_INSTANCE_NAME = "dyops-single-instance-v1"
 
-    多开时后登录的会话会把前一个顶掉（服务端 token 失效），
-    前台的表现就是「用着用着弹账号已过期」。共享内存在进程退出时由系统释放，
-    不需要自己清理，进程崩了也不会留下死锁。
+
+def _activate_running_instance(name: str = SINGLE_INSTANCE_NAME) -> bool:
+    """通知已经在跑的那个窗口「有人又点了一次图标」，返回是否通知到。
+
+    第二个进程连上本地管道就说明前一个还活着，写一句 ACTIVATE 让它自己
+    跳到前面，然后本进程立刻退出 —— 用户看到的效果跟微信、QQ 一样：
+    双击图标只会把已有窗口叫出来，不会多开、也不弹「程序已在运行」。
     """
-    key = "dyops-single-instance-v1"
-    shared = QSharedMemory(key)
-    if shared.create(1):
-        # 必须留一个引用，否则对象被回收时锁就释放了
-        app._single_instance_lock = shared
-        return True
-    if shared.error() == QSharedMemory.SharedMemoryError.AlreadyExists:
+    from PySide6.QtNetwork import QLocalSocket
+
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if not socket.waitForConnected(400):
         return False
-    # 其它错误（权限等）不该阻塞启动
+    try:
+        socket.write(b"ACTIVATE")
+        socket.flush()
+        socket.waitForBytesWritten(400)
+        socket.disconnectFromServer()
+    except Exception:  # noqa: BLE001 - 通知失败也不影响「已有实例」这个结论
+        pass
     return True
+
+
+def _claim_single_instance(app, name: str = SINGLE_INSTANCE_NAME):
+    """占住单实例管道：本进程是第一个就返回监听对象，否则返回 None。
+
+    多开时后登录的会话会把前一个顶掉（服务端 token 失效），前台表现就是
+    「用着用着弹账号已过期」，所以必须只跑一个。用本地管道而不是共享内存：
+    管道本身既能当锁、又能顺手把旧窗口叫到前面，不需要额外弹窗提示。
+    进程退出（含崩溃）时管道由系统回收，不会留下死锁。
+    """
+    from PySide6.QtNetwork import QLocalServer
+
+    if _activate_running_instance(name):
+        return None
+    server = QLocalServer()
+    # 上次异常退出可能残留同名管道文件，先清掉再监听
+    QLocalServer.removeServer(name)
+    if not server.listen(name):
+        # 两个实例同时启动时会撞在这里：能连上就说明另一个抢先了
+        if _activate_running_instance(name):
+            return None
+        # 连不上又监不了（权限等）：不阻塞启动
+    app._activation_server = server
+    return server
+
+
+def _bind_activation(server, window) -> None:
+    """把「又启动了一次」的信号绑到窗口上：还原 → 提到最前 → 闪烁任务栏。"""
+
+    def _on_new_connection() -> None:
+        while server.hasPendingConnections():
+            socket = server.nextPendingConnection()
+            if socket is not None:
+                try:
+                    socket.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            restore = getattr(window, "_restore_from_tray", None)
+            if callable(restore):
+                # 窗口可能被收进托盘了（hide 起来），走窗口自己的还原逻辑
+                restore(None)
+            else:
+                if not window.isVisible():
+                    window.show()
+                window.showNormal()
+                window.raise_()
+                window.activateWindow()
+            # Windows 上窗口被别的程序挡住时，activateWindow 不一定能抢到焦点，
+            # 再闪一下任务栏按钮，用户至少知道程序在哪儿。
+            QApplication.alert(window, 0)
+        except Exception:  # noqa: BLE001 - 叫不醒窗口不该影响主流程
+            pass
+
+    server.newConnection.connect(_on_new_connection)
+    # 激活窗口（登录框）期间就有人点过图标的，这里把积压的连接收掉
+    if server.hasPendingConnections():
+        _on_new_connection()
 
 
 def main() -> int:
@@ -86,13 +151,11 @@ def main() -> int:
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
-    if not _acquire_single_instance(app):
-        QMessageBox.warning(
-            None,
-            "程序已在运行",
-            "抖鲸私信助手已经在运行了。\n请不要重复启动，重复登录会让前一个窗口掉线。",
-        )
-        return 1
+    activation_server = _claim_single_instance(app)
+    if activation_server is None:
+        # 已经有一个在跑：刚才那句 ACTIVATE 已经把它叫到前面了，这里直接退出。
+        # 不弹窗、不报错，用户视角就是「点一下就打开了那个窗口」。
+        return 0
 
     config = AppConfig()
     browser_path = config.resolved_browser_executable()
@@ -219,6 +282,7 @@ def main() -> int:
     )
     _style_all_comboboxes(window)
     window.show()
+    _bind_activation(activation_server, window)
     # 手动检查更新（不管是否dev模式都连接）
     def _manual_check_update():
         window.check_update_btn.setText("检查中…")

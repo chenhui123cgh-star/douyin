@@ -107,7 +107,7 @@ def main():
         len(getattr(nurture, "selected_account_ids", lambda: [])()),
         nurture.mode_combo.currentText()))
 
-    window.close()
+    window.quit_from_tray()
     QTimer.singleShot(100, app.quit)
     app.exec()
 

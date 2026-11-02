@@ -8,7 +8,7 @@ from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .browser import (
     BrowserTaskCancelled,
@@ -156,6 +156,9 @@ class MainWindow(QMainWindow):
         self._private_verification_dialog = None
         # 任务结束提醒用的托盘图标，首次需要时再建，保持引用避免被回收
         self._tray_icon: Optional[QSystemTrayIcon] = None
+        # 点关闭只收进托盘：只有托盘菜单「退出程序」或外部 app.quit() 才真的退出
+        self._force_quit = False
+        self._tray_hint_shown = False
         self.private_verification_requested.connect(self._open_private_verification_dialog)
 
         # 采集期间的刷新合并：避免每条记录都重查全库并重建整张表造成卡顿
@@ -2475,21 +2478,80 @@ class MainWindow(QMainWindow):
         if icon.isNull():
             icon = self.windowIcon()
         if icon.isNull():
+            # 兜底读图标文件：窗口图标没设上（例如从脚本里直接建窗口）时，
+            # 这里不补一个托盘就没有图标可用，关闭窗口会变成直接退出。
+            asset = Path(__file__).parent / "assets" / "whale.ico"
+            if asset.exists():
+                icon = QIcon(str(asset))
+        if icon.isNull():
             return None
         self._tray_icon = QSystemTrayIcon(icon, self)
         self._tray_icon.setToolTip("抖鲸私信助手")
         self._tray_icon.activated.connect(self._restore_from_tray)
+        self._install_tray_menu(self._tray_icon)
         self._tray_icon.show()
         return self._tray_icon
 
+    def _install_tray_menu(self, tray: QSystemTrayIcon) -> None:
+        """托盘右键菜单：显示主窗口 / 退出程序。
+
+        窗口关掉之后只剩托盘图标，没有这个菜单用户就没法把窗口叫回来，
+        也没法真的退出（任务管理器以外没有路）。
+        """
+        if tray.contextMenu() is not None:
+            return
+        menu = QMenu(self)
+        show_action = menu.addAction("显示主窗口")
+        show_action.triggered.connect(lambda *_: self._restore_from_tray(None))
+        menu.addSeparator()
+        quit_action = menu.addAction("退出程序")
+        quit_action.triggered.connect(lambda *_: self.quit_from_tray())
+        tray.setContextMenu(menu)
+
+    def _hide_to_tray(self) -> bool:
+        """点关闭 → 收进托盘（程序继续在后台跑），返回是否成功收进去了。"""
+        tray = self._ensure_tray_icon()
+        if tray is None:
+            return False
+        # 托盘图标可能来自「任务结束提醒」那条路径，菜单要确认装过（幂等）
+        self._install_tray_menu(tray)
+        self.hide()
+        if not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            # 只提示一次：Win11 默认把托盘图标折叠进「^」里，不提示用户会以为程序退出了
+            tray.showMessage(
+                "抖鲸私信助手",
+                "程序已缩小到托盘，仍在后台运行。\n右键托盘图标可以显示窗口或退出程序。",
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+        return True
+
+    def quit_from_tray(self) -> None:
+        """托盘菜单「退出程序」：真正退出的唯一入口。"""
+        self._force_quit = True
+        if self.worker and self.worker.isRunning():
+            self.worker.request_stop()
+            self.worker.wait(5000)
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
+        QApplication.quit()
+
     def _restore_from_tray(self, reason) -> None:
-        if reason in (
+        """点托盘图标 / 菜单「显示主窗口」：把窗口还原到前台。
+
+        reason 传 None 表示从菜单点进来的（不区分单击/双击）。
+        """
+        if reason is not None and reason not in (
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self.showNormal()
-            self.raise_()
-            self.activateWindow()
+            return
+        if not self.isVisible():
+            self.show()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def _on_worker_finished(self) -> None:
         # worker 已结束：停掉停止看门狗，避免它误把下一个任务当「卡死」。
@@ -2561,12 +2623,19 @@ class MainWindow(QMainWindow):
             self.title_bar._sync_maximize_icon()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        # 点 ✕ / Alt+F4：收进托盘继续跑（养号、采集动辄几十分钟，关掉窗口
+        # 不该把任务一起掐死）。真要退出走托盘菜单「退出程序」。
+        if not self._force_quit and self._hide_to_tray():
+            event.ignore()
+            return
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             if not self.worker.wait(5000):
                 show_floating_toast(self, "Edge 操作仍在结束，请稍后再次关闭窗口。", "warning")
                 event.ignore()
                 return
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
         event.accept()
 
     def _show_information(self, title: str, message: str) -> None:

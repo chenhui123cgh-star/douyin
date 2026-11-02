@@ -140,7 +140,7 @@ class Harness:
     def _finish(self) -> None:
         DIAG.mkdir(parents=True, exist_ok=True)
         (DIAG / "ui-login.log").write_text("\n".join(self.lines), encoding="utf-8")
-        self.window.close()
+        self.window.quit_from_tray()
         self.app.quit()
 
 

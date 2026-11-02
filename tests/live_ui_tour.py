@@ -81,7 +81,7 @@ class Tour:
 
     def _finish(self) -> None:
         (DIAG / "ui-tour.log").write_text("\n".join(self.lines), encoding="utf-8")
-        self.window.close()
+        self.window.quit_from_tray()
         self.app.quit()
 
 

@@ -35,6 +35,15 @@ from .private_message_runtime import MessageCancelled, PauseControl
 # 全是直播，继续耗只是空转。
 LIVE_LEAVE_LIMIT = 3
 
+# 一次「取内容源」最多试几个关键词。一个关键词打不开（搜索页超时、被风控、
+# 结果为空）不代表整轮没戏，换下一个关键词接着来；全都不行再退回推荐页。
+KEYWORD_OPEN_TRIES = 3
+
+# 连续换了几次内容源还没看到一条**新**视频，就判定本轮真的走不动了。
+# 这不是「关键词刷完」的判据：只要换源之后还能刷到新视频，计数会清零，
+# 关键词刷完了就一路换下去，直到达到刷视频数量上限。
+REOPEN_LIMIT = 6
+
 
 class NurtureRunner:
     def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
@@ -98,7 +107,10 @@ class NurtureRunner:
             "videos": 0, "likes": 0, "collects": 0, "comments": 0,
             "profiles": 0, "live_skipped": 0, "live_streak": 0,
             "live_leave_ok": 0, "live_leave_fail": 0, "repeat_same": 0, "repeat_reopen": 0,
+            "reopen_streak": 0,
         }
+        # 本轮打不开的关键词：记下来，后面取内容源就别再一个个等超时了
+        dead_keywords: set = set()
 
         account = self.database.get_account(account_id)
         if not account:
@@ -172,6 +184,7 @@ class NurtureRunner:
                 if need_source or reseed_due:
                     opened = self._open_source(
                         account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                        dead_keywords,
                     )
                     if not opened.get("ok"):
                         error = str(opened.get("error") or "打开内容源失败")
@@ -179,8 +192,9 @@ class NurtureRunner:
                         self._log(account_id, account_name, "error", error)
                         reason, state = error, "failed"
                         break
-                    if mode == "keyword" and keywords:
-                        keyword_cursor = (keyword_cursor + 1) % len(keywords)
+                    keyword_cursor = int(opened.get("cursor", keyword_cursor))
+                    counters["page_empty"] = 0
+                    counters["switch_fail"] = 0
                     need_source = False
 
                 if self.transport.live_current(account_id):
@@ -220,18 +234,23 @@ class NurtureRunner:
                 # 先确认画面上真的有在播的视频；没有就别谎报「看了一条」
                 if hasattr(self.transport, "has_playable_video") and not self.transport.has_playable_video(account_id):
                     counters["page_empty"] = counters.get("page_empty", 0) + 1
+                    counters["reopen_streak"] = int(counters.get("reopen_streak") or 0) + 1
                     self._log(account_id, account_name, "skip", "页面没有在播放的视频，重新取内容源")
                     progress("[{}] 当前页面没有在播放的视频（不是作品播放页），重新取内容源".format(account_name))
-                    if counters["page_empty"] >= 3:
-                        reason, state = "连续 3 次都拿不到可播放的作品页", "failed"
+                    if counters["reopen_streak"] > REOPEN_LIMIT:
+                        reason = "连续 {} 次换内容源都拿不到可播放的作品页".format(REOPEN_LIMIT)
+                        state = "failed"
                         self._log(account_id, account_name, "error", reason)
                         break
                     opened = self._open_source(
                         account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                        dead_keywords,
                     )
                     if not opened.get("ok"):
                         reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
                         break
+                    keyword_cursor = int(opened.get("cursor", keyword_cursor))
+                    counters["page_empty"] = 0
                     continue
                 counters["page_empty"] = 0
                 # 同一条视频不能重复计数。实测：直播挡在两条视频中间时，后退
@@ -258,11 +277,12 @@ class NurtureRunner:
                             account_name, counters["repeat_reopen"]))
                         opened = self._open_source(
                             account_id, account_name, mode, keywords, keyword_cursor,
-                            stop_event, progress,
+                            stop_event, progress, dead_keywords,
                         )
                         if not opened.get("ok"):
                             reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
                             break
+                        keyword_cursor = int(opened.get("cursor", keyword_cursor))
                     else:
                         progress("[{}] 还是上一条视频（不算新的一条），往下滑一条".format(account_name))
                         self.transport.next_video(account_id, stop_event, self.pause)
@@ -275,6 +295,7 @@ class NurtureRunner:
                 last_signature = signature
                 counters["videos"] += 1
                 counters["live_streak"] = 0
+                counters["reopen_streak"] = 0
                 watch_seconds = self.rng.uniform(watch_min, watch_max)
                 video_id = signature
                 desc = self.transport.current_video_desc(account_id)
@@ -299,18 +320,22 @@ class NurtureRunner:
                 # 切下一条：切不动就重新取内容源，别把同一条重复算成两条
                 if not self.transport.next_video(account_id, stop_event, self.pause):
                     counters["switch_fail"] = counters.get("switch_fail", 0) + 1
+                    counters["reopen_streak"] = int(counters.get("reopen_streak") or 0) + 1
                     self._log(account_id, account_name, "skip", "没能切到下一条，重新取内容源")
-                    progress("[{}] 没能切到下一条（还是同一条视频），重新取内容源".format(account_name))
-                    if counters["switch_fail"] >= 3:
-                        reason, state = "连续 3 次切不到下一条", "failed"
+                    progress("[{}] 没能切到下一条（这个关键词的作品刷完了），重新取内容源".format(account_name))
+                    if counters["reopen_streak"] > REOPEN_LIMIT:
+                        reason, state = "连续 {} 次切不到下一条".format(REOPEN_LIMIT), "failed"
                         self._log(account_id, account_name, "error", reason)
                         break
                     opened = self._open_source(
                         account_id, account_name, mode, keywords, keyword_cursor, stop_event, progress,
+                        dead_keywords,
                     )
                     if not opened.get("ok"):
                         reason, state = str(opened.get("error") or "打开内容源失败"), "failed"
                         break
+                    keyword_cursor = int(opened.get("cursor", keyword_cursor))
+                    counters["switch_fail"] = 0
                     continue
                 counters["switch_fail"] = 0
 
@@ -377,13 +402,53 @@ class NurtureRunner:
         self._log(account_id, account_name, "skip", message)
         return False
 
-    def _open_source(self, account_id, account_name, mode, keywords, cursor, stop_event, progress):
+    def _open_source(self, account_id, account_name, mode, keywords, cursor, stop_event, progress,
+                     dead=None):
+        """取一个内容源，返回的 `cursor` 是下一轮该用的关键词下标。
+
+        关键词养号的搜索结果不是无限的：一个关键词能刷到的作品刷完之后
+        `next_video` 就切不动了，这时候要换下一个关键词接着刷；所有关键词都
+        打不开才退回推荐页（推荐流是无限的，养号可以一直刷到数量上限）。
+        「这个关键词刷完了」不是失败，不能整轮直接结束 —— 之前就是这么判的，
+        实测 160 条之后一次搜索页没加载出来，整轮 73 分钟白跑。
+
+        `dead` 是本轮已经打不开的关键词集合，调用方持有；命中的关键词不再重试，
+        否则每重取一次内容源都要白等一整套 goto 超时。
+        """
         if mode == "keyword" and keywords:
-            keyword = keywords[cursor % len(keywords)]
-            result = self.transport.search_and_open_first(account_id, keyword, stop_event, self.pause, progress)
+            dead = dead if dead is not None else set()
+            order = [(cursor + i) % len(keywords) for i in range(len(keywords))]
+            order = [index for index in order if keywords[index] not in dead][:KEYWORD_OPEN_TRIES]
+            errors: List[str] = []
+            next_cursor = cursor
+            for step, index in enumerate(order):
+                keyword = keywords[index]
+                next_cursor = (index + 1) % len(keywords)
+                result = self.transport.search_and_open_first(
+                    account_id, keyword, stop_event, self.pause, progress,
+                )
+                if result.get("ok"):
+                    progress("[{}] 关键词「{}」已打开作品".format(account_name, keyword))
+                    return dict(result, cursor=next_cursor)
+                if result.get("need_human"):
+                    # 要人工过验证：换关键词也没用，直接交给调用方提示
+                    return dict(result, cursor=next_cursor)
+                detail = str(result.get("error") or "搜索失败")
+                errors.append("「{}」{}".format(keyword, detail))
+                dead.add(keyword)
+                progress("[{}] 关键词「{}」没打开（{}），换下一个关键词".format(
+                    account_name, keyword, detail))
+                if step + 1 < len(order):
+                    self.pause.wait(self.rng.uniform(1.5, 3.0), stop_event)
+            self._log(
+                account_id, account_name, "skip", "关键词都没打开，改刷推荐页",
+                detail="; ".join(errors)[:300],
+            )
+            progress("[{}] 关键词都打不开，改刷推荐页（养号继续）".format(account_name))
+            result = self.transport.open_recommend(account_id, stop_event, self.pause, progress)
             if result.get("ok"):
-                progress("[{}] 关键词「{}」已打开作品".format(account_name, keyword))
-            return result
+                progress("[{}] 已回到推荐页".format(account_name))
+            return dict(result, cursor=next_cursor, fallback="recommend")
         result = self.transport.open_recommend(account_id, stop_event, self.pause, progress)
         if result.get("ok"):
             progress("[{}] 已回到推荐页".format(account_name))

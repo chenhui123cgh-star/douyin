@@ -23,7 +23,7 @@ import json
 import random
 import re
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from urllib.parse import quote
 
 from playwright.sync_api import Browser, Error as PlaywrightError
@@ -108,6 +108,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         self._grid_index: Dict[str, int] = {}
         # 换条判定上一次读到的身份（连续两次一致才算真换了）
         self._poll_identity: Dict[str, Dict[str, str]] = {}
+        # 关键词养号本轮已经打开过的作品：再次搜索时优先挑没看过的，
+        # 否则每个关键词每次都开同一个「第一个结果」，刷完就只剩重复。
+        self._recent_aweme: Dict[str, List[str]] = {}
 
     # ---------------------------------------------------------------- 生命周期
 
@@ -861,7 +864,10 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             result = None
             for _attempt in range(3):
                 try:
-                    result = page.evaluate(_SEARCH_FIRST_SCRIPT, search_api_url(keyword))
+                    result = page.evaluate(_SEARCH_FIRST_SCRIPT, {
+                        "apiUrl": search_api_url(keyword),
+                        "exclude": list(self._recent_aweme.get(account_id) or []),
+                    })
                     break
                 except (PlaywrightError, PlaywrightTimeoutError):
                     page = self._page_of(account_id) or page
@@ -917,6 +923,11 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             # 这里必须再等「画面上真的有一个在播的视频」才返回，否则主循环一进来
             # 就判「页面没有在播放的视频」，白白重开内容源。
             self._wait_playable(account_id, page, stop, pause, timeout=8.0)
+            # 记下这条，同一个关键词下次再搜时优先换别的作品（只留最近 40 条）
+            seen = self._recent_aweme.setdefault(account_id, [])
+            if aweme_id and aweme_id not in seen:
+                seen.append(aweme_id)
+                del seen[:-40]
             return {"ok": True, "aweme_id": aweme_id, "is_note": is_note, "via": via}
         except VerificationRequired as error:
             return {"ok": False, "error": str(error), "need_human": True}
@@ -1871,9 +1882,12 @@ _SEARCH_READY_SCRIPT = """
 """
 
 _SEARCH_FIRST_SCRIPT = """
-async (apiUrl) => {
-  const pickAweme = (payload) => {
+async (args) => {
+  const apiUrl = (args && args.apiUrl) || '';
+  const exclude = new Set((args && args.exclude) || []);
+  const collect = (payload) => {
     const list = (payload && (payload.data || payload.aweme_list)) || [];
+    const out = [];
     for (const item of list) {
       if (!item) continue;
       const type = item.type;
@@ -1883,9 +1897,9 @@ async (apiUrl) => {
       const id = info.aweme_id || info.awemeId || item.aweme_id || '';
       if (!id) continue;
       const isNote = Number(info.aweme_type) === 68 || Number(info.media_type) === 2;
-      return { awemeId: String(id), isNote };
+      out.push({ awemeId: String(id), isNote });
     }
-    return null;
+    return out;
   };
   const hosts = ['https://www.douyin.com', 'https://www-hj.douyin.com'];
   for (const host of hosts) {
@@ -1894,8 +1908,14 @@ async (apiUrl) => {
       const resp = await fetch(url, { credentials: 'include', headers: { 'accept': 'application/json' } });
       if (!resp.ok) continue;
       const payload = await resp.json();
-      const picked = pickAweme(payload);
-      if (picked) return picked;
+      const all = collect(payload);
+      if (!all.length) continue;
+      // 一次接口给了 15 条，老实现固定拿第 0 条 —— 同一个关键词每次重开都是
+      // 同一条作品，刷完就只剩「还是同一条」。这里从没看过的里面随机挑一条，
+      // 全看过了就随便挑一条（靠换关键词 / 退回推荐流继续）。
+      const fresh = all.filter((item) => !exclude.has(item.awemeId));
+      const pool = fresh.length ? fresh : all;
+      return pool[Math.floor(Math.random() * pool.length)];
     } catch (e) {}
   }
   return { awemeId: '', isNote: false };

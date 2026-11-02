@@ -107,7 +107,7 @@ def main() -> int:
     def finish():
         for name, ok in results:
             print("  {} {}".format("OK " if ok else "FAIL", name), flush=True)
-        window.close()
+        window.quit_from_tray()
         app.quit()
 
     QTimer.singleShot(300, finish)
