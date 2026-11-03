@@ -81,7 +81,7 @@ class CommentCollectionPage(QWidget):
             self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
         self.result_table.horizontalHeaderItem(7).setToolTip(
-            "按已有用户 ID 单独采集手机号后填写"
+            "全量模式采集结束后自动读取并回填；快速模式此列为空"
         )
 
         top_card = QFrame()

@@ -29,7 +29,6 @@ from .models import (
     BatchCheckResult,
     CapturedSession,
     CommentCollectionResult,
-    PhoneCollectionResult,
     SessionCheckResult,
     SessionStatus,
     VideoCollectionResult,
@@ -1419,120 +1418,6 @@ class MainWindow(QMainWindow):
             task,
             apply_result,
             "正在读取所选视频的公开评论...",
-            surface=self.comment_page,
-        )
-
-    def start_phone_collection(self) -> None:
-        if self.worker and self.worker.isRunning():
-            self._show_warning("操作正在运行", "请先停止或等待当前浏览器操作完成。")
-            return
-        account = next(
-            (item for item in self.database.list_accounts()
-             if item.session_status == SessionStatus.VALID.value and item.enabled),
-            None,
-        )
-        if not account:
-            self._show_warning("没有有效账号", "请先在账号管理中登录并校验会话。")
-            return
-        try:
-            storage_state = self.credentials.decrypt_json(account.encrypted_storage_state)
-        except Exception:
-            self._show_warning("会话读取失败", "当前 Windows 用户无法解密该账号会话。")
-            return
-
-        sec_uids = self.database.list_comment_sec_uids_missing_phone()
-        if not sec_uids:
-            self.comment_page.operation_status.setText("没有待采集手机号的用户 ID。")
-            self.comment_page.operation_status.show()
-            return
-
-        def task(stop, progress):
-            remaining = []
-            local_matched = 0
-            # First inspect data already stored with the comment. This is the
-            # same source order used by the reference flow and avoids a
-            # profile request when the number is already visible in the
-            # comment, nickname, or public signature.
-            for sec_uid in sec_uids:
-                if stop.is_set():
-                    return PhoneCollectionResult(
-                        "canceled", "手机号采集已停止，已写入的数据不会丢失。",
-                        local_matched, local_matched, local_matched,
-                    )
-                local_phone = self.database.find_local_phone_for_sec_uid(sec_uid)
-                if local_phone:
-                    updated_count = self.database.enrich_comments_by_sec_uid(
-                        sec_uid, phone_contact=local_phone
-                    )
-                    self.database.mark_phone_attempt(sec_uid, "matched")
-                    local_matched += 1
-                    self.comment_batch_saved.emit("")
-                    progress("用户 {}：从已采集评论文本识别到手机号，更新 {} 条。".format(
-                        sec_uid, updated_count
-                    ))
-                else:
-                    remaining.append(sec_uid)
-            progress("手机号补采：共 {} 个用户，已从本地命中 {} 个，需读取资料 {} 个。".format(
-                len(sec_uids), local_matched, len(remaining)
-            ))
-
-            def update_phone(sec_uid: str, phone: str) -> int:
-                updated = self.database.enrich_comments_by_sec_uid(
-                    sec_uid, phone_contact=phone
-                )
-                if updated:
-                    self.comment_batch_saved.emit("")
-                return updated
-
-            try:
-                remote_result = self.browser_service.collect_user_phones(
-                    storage_state=storage_state,
-                    sec_uids=remaining,
-                    stop_event=stop,
-                    progress=progress,
-                    on_phone=update_phone,
-                    on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
-                        sec_uid, status, error
-                    ),
-                )
-                return PhoneCollectionResult(
-                    remote_result.status,
-                    "手机号采集完成：本地命中 {} 个，资料读取处理 {} 个，识别手机号 {} 个，更新 {} 条。".format(
-                        local_matched, remote_result.processed_count,
-                        local_matched + remote_result.matched_count,
-                        local_matched + remote_result.updated_count,
-                    ),
-                    local_matched + remote_result.processed_count,
-                    local_matched + remote_result.matched_count,
-                    local_matched + remote_result.updated_count,
-                    remote_result.storage_state,
-                )
-            except Exception as error:
-                return PhoneCollectionResult(
-                    "failed", str(error).splitlines()[0][:400]
-                )
-
-        def apply_result(value: object) -> None:
-            if not isinstance(value, PhoneCollectionResult):
-                raise TypeError("Unexpected phone collection result")
-            if value.storage_state:
-                status = self._session_status_for_collection(value.status, account)
-                if status is not None:
-                    self.database.update_session(
-                        account.id,
-                        self.credentials.encrypt_json(value.storage_state),
-                        status,
-                    )
-            self.refresh_accounts()
-            self.refresh_comment_page()
-            self.comment_page.operation_status.setText(value.message)
-            self.comment_page.append_collection_log(value.message)
-            self.statusBar().showMessage(value.message, 10000)
-
-        self._start_worker(
-            task,
-            apply_result,
-            "正在按已有用户 ID 采集手机号...",
             surface=self.comment_page,
         )
 
