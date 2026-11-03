@@ -1272,7 +1272,16 @@ class MainWindow(QMainWindow):
                     )
                 last_state = result.storage_state or last_state
 
-                if full_mode and result.status == "success":
+                # 全量模式的手机号步骤不再要求评论采集必须 success：评论是边采
+                # 边入库的，采集失败或中途被打断时库里同样留着待查用户，跳过
+                # 就等于这一轮白采（2026-11-03 定位：全量模式采集完却一个手机号
+                # 都没有，attempts 全为 0）。只有「用户主动停止」和「会话需人工/
+                # 已失效」才真的跳过——那两种情况下请求也是白费。
+                if (
+                    full_mode
+                    and not stop.is_set()
+                    and result.status not in ("canceled", "needs_human", "expired")
+                ):
                     # The full 8.0 flow resolves phones after the comment
                     # pages have produced SecUIDs.  Reuse the same reference,
                     # desktop and public-page fallbacks as the standalone
