@@ -12,29 +12,11 @@ from .config import AppConfig
 from .database import Database
 from .fonts import load_chinese_ui_font
 from .kauth_client import KauthClient
-from .remote import RemoteGuard, RemoteSession
 from .security import CredentialStore
 from .selector_keys import bootstrap as bootstrap_selectors
 from . import selector_keys
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
-
-
-def _print_remote_probe(guard) -> None:
-    """把三项远程能力的连通情况打到控制台。
-
-    后台没开通、key 名写错、函数不存在，表现都是同一句「连不上」，
-    这里把每项的真实状态和原因分开打出来，排查时不用再猜。
-    """
-    try:
-        rows = guard.probe()
-    except Exception:  # noqa: BLE001 - 自检失败不能影响启动
-        return
-    parts = ["{}={}({})".format(name, state, detail) for name, state, detail in rows]
-    try:
-        print("[远程自检] " + " | ".join(parts), flush=True)
-    except (OSError, UnicodeError):
-        pass
 
 
 def _print_selector_probe() -> None:
@@ -183,7 +165,6 @@ def main() -> int:
     need_update = False
     notice_text = ""
     access_guard = None
-    remote_guard = None
     if kauth.available():
         act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
         if act.exec() != 1:
@@ -217,34 +198,13 @@ def main() -> int:
         # 任务级第二道校验的凭据：登录成功后才有，进程重启即失效。
         if config.access_guard_enabled:
             access_guard = kauth.access_guard(config.access_guard_ttl_hours)
-
-        # 远程策略 / 远程函数准入：登录后先看云端是否停机、是否要求更高版本。
-        # 这两项不合格直接退出，不进入主界面。
-        if config.remote_enabled:
-            remote_guard = RemoteGuard(
-                RemoteSession(
-                    kauth,
-                    cache_path=config.remote_cache_path,
-                    ttl_seconds=config.remote_cache_ttl_minutes * 60,
-                ),
-                app_version=config.app_version,
-                device_id=kauth.device_id(),
-                user_id=kauth.remote_user(),
-            )
-            ok, remote_msg = remote_guard.preflight()
-            if not ok:
-                QMessageBox.critical(None, "无法启动", remote_msg)
-                return 0
-            _print_remote_probe(remote_guard)
     # ---------------------------------------------------
 
     # 页面定位数据：源码环境用明文表，打包产物里只有密文，
     # 必须用远程变量 dyops.key 的密钥解开。解不开不是弹窗拦截——
     # 是查表全部落空，采集/私信/养号都找不到页面元素。
     # 放在登录分支之外：未接 Kauth 的开发环境也要能装明文表。
-    selector_state = bootstrap_selectors(
-        kauth.remote_var if config.remote_enabled else None
-    )
+    selector_state = bootstrap_selectors(kauth.remote_var)
     _print_selector_probe()
     if selector_state not in ("plain", "cipher"):
         QMessageBox.critical(
@@ -278,7 +238,6 @@ def main() -> int:
         edge_path=str(browser_path),
         notice_text=notice_text,
         access=access_guard,
-        remote=remote_guard,
     )
     _style_all_comboboxes(window)
     window.show()

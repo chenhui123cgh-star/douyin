@@ -197,17 +197,6 @@ class AppConfig:
         default_factory=lambda: _env_int("DYOPS_ACCESS_TTL_HOURS", 6)
     )
 
-    # 远程能力（远程变量 / 远程数据 / 远程函数）。默认开启，
-    # 排查网络问题时可用 DYOPS_REMOTE=0 临时关掉，不需要改代码。
-    remote_enabled: bool = field(
-        default_factory=lambda: _env_flag("DYOPS_REMOTE", True)
-    )
-    # 远程变量（云端策略）的本地缓存时长。到期才重新拉，避免每次启动都请求。
-    remote_cache_ttl_minutes: int = field(
-        default_factory=lambda: _env_int("DYOPS_REMOTE_TTL_MINUTES", 30)
-    )
-    remote_cache_path: Path = DATA_DIR / "remote_cache.json"
-
     def resolved_edge_executable(self) -> Optional[Path]:
         if self.edge_executable and self.edge_executable.is_file():
             return self.edge_executable

@@ -25,29 +25,6 @@ def _generate_device_id() -> str:
     return hashlib.md5(raw.encode()).hexdigest()
 
 
-def _to_param_list(params: Any) -> list:
-    """把 {名: 值} 转成 Kauth 要的 [{paramName, paramValue}, ...]。
-
-    官方文档（Python / Cheese / EasyClick 三份对接文档一致）要求函数参数是
-    数组，每项 paramName + paramValue，值一律按字符串传。
-    """
-    if isinstance(params, (list, tuple)):
-        return [
-            {
-                "paramName": str(item.get("paramName", "")),
-                "paramValue": str(item.get("paramValue", "")),
-            }
-            for item in params
-            if isinstance(item, dict)
-        ]
-    if isinstance(params, dict):
-        return [
-            {"paramName": str(key), "paramValue": str(value)}
-            for key, value in params.items()
-        ]
-    return []
-
-
 @dataclass
 class AuthSession:
     """验证成功后的会话信息。"""
@@ -68,13 +45,8 @@ class KauthClient:
         self._config = config
         self._sdk: Any = None
         self._last_error: str = ""
-        self._last_remote_error: str = ""
-        # 分能力记录最近一次失败原因：远程变量 / 远程数据 / 远程函数。
-        # 三项互相独立，自检时要分别看，不能只留最后一条。
-        self._remote_errors: dict = {}
         self.current_username: str = ""
-        # 卡密/试用登录拿不到登录名，用服务端返回的 userId 兜底，
-        # 保证远程数据和远程函数里始终有一个可识别的身份。
+        # 卡密/试用登录拿不到登录名，用服务端返回的 userId 兜底。
         self.current_user_id: str = ""
 
     # ------------------------------------------------------------------ init
@@ -104,27 +76,6 @@ class KauthClient:
     def last_error(self) -> str:
         return self._last_error
 
-    @property
-    def remote_errors(self) -> dict:
-        """各远程能力最近一次失败原因，成功的项不会出现在里面。"""
-        return dict(self._remote_errors)
-
-    def _record_remote(self, name: str, r: Any) -> bool:
-        """统一记录远程调用结果；成功返回 True，失败返回 False。
-
-        后台没开通某项能力时 SDK 不会抛异常，而是 success=False + msg，
-        这里把 msg 留下来，否则界面上只能看到一句「连不上」。
-        """
-        if getattr(r, "success", False):
-            self._remote_errors.pop(name, None)
-            return True
-        detail = "code={}，{}".format(
-            getattr(r, "code", "?"), getattr(r, "msg", "") or "无消息"
-        )
-        self._remote_errors[name] = detail
-        self._last_remote_error = "{}：{}".format(name, detail)
-        return False
-
     # ------------------------------------------------------- 运行期授权凭据
     def session_token(self) -> str:
         """当前会话令牌；未登录返回空串。"""
@@ -132,12 +83,6 @@ class KauthClient:
 
     def device_id(self) -> str:
         return _generate_device_id()
-
-    def remote_user(self) -> str:
-        """远程数据 / 远程函数里用的身份：优先登录名，卡密登录用 userId。"""
-        if self.current_username:
-            return self.current_username
-        return self.current_user_id or ""
 
     def access_guard(self, ttl_hours: float = 6.0) -> Optional[Any]:
         """登录成功后签发的运行期凭据；未登录返回 None。"""
@@ -151,93 +96,20 @@ class KauthClient:
             ttl=float(ttl_hours) * 3600,
         )
 
-    # ------------------------------------------------------------ 远程能力
-    # 全部按「失败即 None/False」处理：远程层出问题不能把异常抛进界面。
+    # ------------------------------------------------------ 远程变量（仅密钥）
+    # 只保留一条用途：页面定位数据的解密密钥 dyops.key。
+    # 策略 / 计数 / 准入三件套已于 2026-11-03 移除，见 docs/远程能力配置说明.md。
     def remote_var(self, key: str) -> Optional[str]:
-        """读远程变量（云端策略）。失败返回 None，成功返回字符串（可能是空串）。"""
+        """读远程变量。失败返回 None，成功返回字符串（可能是空串）。"""
         if self._sdk is None:
             return None
         try:
             r = self._sdk.getRemoteVar(key)
-        except Exception as exc:  # noqa: BLE001
-            self._remote_errors["远程变量"] = "调用异常：{}".format(exc)
-            self._last_remote_error = self._remote_errors["远程变量"]
+        except Exception:  # noqa: BLE001 - 远程层出问题不能把异常抛进界面
             return None
-        if not self._record_remote("远程变量", r):
+        if not getattr(r, "success", False):
             return None
         return str(getattr(r, "value", "") or "")
-
-    def remote_get(self, key: str) -> Optional[str]:
-        """读远程数据（用户级状态）。失败返回 None，成功返回字符串（可能是空串）。"""
-        if self._sdk is None:
-            return None
-        try:
-            r = self._sdk.getRemoteData(key)
-        except Exception as exc:  # noqa: BLE001
-            self._remote_errors["远程数据"] = "调用异常：{}".format(exc)
-            self._last_remote_error = self._remote_errors["远程数据"]
-            return None
-        if not self._record_remote("远程数据", r):
-            return None
-        return str(getattr(r, "value", "") or "")
-
-    def remote_add(self, key: str, value: str) -> bool:
-        """新增远程数据（key 不存在时用）。"""
-        if self._sdk is None:
-            return False
-        try:
-            r = self._sdk.addRemoteData(key, value)
-        except Exception as exc:  # noqa: BLE001
-            self._remote_errors["远程数据"] = "写入异常：{}".format(exc)
-            return False
-        return self._record_remote("远程数据", r)
-
-    def remote_update(self, key: str, value: str) -> bool:
-        """更新远程数据（key 已存在时用）。"""
-        if self._sdk is None:
-            return False
-        try:
-            r = self._sdk.updateRemoteData(key, value)
-        except Exception as exc:  # noqa: BLE001
-            self._remote_errors["远程数据"] = "更新异常：{}".format(exc)
-            return False
-        return self._record_remote("远程数据", r)
-
-    def remote_call(self, function_name: str, params: dict) -> Optional[str]:
-        """调用远程函数，返回云端给的原始字符串结果。
-
-        注意参数形状：Kauth 要的是 ``[{paramName, paramValue}]`` 数组，
-        直接传字典过去后台函数会收不到任何参数。
-
-        失败时把原因写进 ``last_remote_error``，调用方可以显示出来；
-        这里不抛异常，界面线程不应该被远程错误打断。
-        """
-        self._last_remote_error = ""
-        if self._sdk is None:
-            self._last_remote_error = "SDK 未初始化"
-            self._remote_errors["远程函数"] = self._last_remote_error
-            return None
-        try:
-            r = self._sdk.callFunction(function_name, _to_param_list(params))
-        except Exception as exc:  # noqa: BLE001
-            self._last_remote_error = "调用异常：{}: {}".format(
-                type(exc).__name__, exc
-            )
-            self._remote_errors["远程函数"] = self._last_remote_error
-            return None
-
-        if r is None:
-            self._last_remote_error = "SDK 返回空响应"
-            self._remote_errors["远程函数"] = self._last_remote_error
-            return None
-        if not self._record_remote("远程函数", r):
-            return None
-        return str(getattr(r, "result", "") or "")
-
-    @property
-    def last_remote_error(self) -> str:
-        """最近一次远程调用失败的原因，成功后清空。"""
-        return self._last_remote_error
 
     # ------------------------------------------------------------------ login
     def _to_session(self, result: Any, fallback_msg: str = "") -> AuthSession:
