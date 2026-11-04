@@ -1018,6 +1018,23 @@ def search_page_needs_human(page: Page, collector: SearchResponseCollector) -> b
         return True
 
 
+def _has_search_verification_completion_evidence(
+    collector: SearchResponseCollector,
+    challenge_seen: bool,
+) -> bool:
+    if challenge_seen:
+        return True
+    return bool(
+        collector.search_response_seen
+        and collector.http_statuses
+        and 200 <= collector.http_statuses[-1] < 300
+        and not collector.auth_rejected
+        and not collector.rate_limit_detected
+        and not collector.decode_failed
+        and not collector.verification_confirmed
+    )
+
+
 class ProfileCollector:
     def __init__(self, expected_sec_uid: str = "") -> None:
         self.profile = AccountProfile()
@@ -2732,10 +2749,34 @@ class EdgeBrowserService:
                     wait_until="domcontentloaded",
                     timeout=self.config.validation_timeout_seconds * 1000,
                 )
+                initial_load_deadline = time.monotonic() + 8
+                while time.monotonic() < initial_load_deadline:
+                    if stop_event.is_set():
+                        raise BrowserTaskCancelled("验证已取消")
+                    if (
+                        collector.search_response_seen
+                        or page_needs_human(page)
+                        or page_shows_logged_out(page)
+                    ):
+                        break
+                    page.wait_for_timeout(250)
+                if not (
+                    collector.search_response_seen
+                    or page_needs_human(page)
+                    or page_shows_logged_out(page)
+                ):
+                    try:
+                        page.reload(
+                            wait_until="domcontentloaded",
+                            timeout=self.config.validation_timeout_seconds * 1000,
+                        )
+                    except PlaywrightTimeoutError:
+                        pass
                 window_layout.focus_verification_window(wait_seconds=1.5)
                 progress("请在浏览器中完成人工验证，完成后程序会自动重新检测。")
                 deadline = time.monotonic() + self.config.login_timeout_seconds
                 healthy_rounds = 0
+                challenge_seen = False
                 while time.monotonic() < deadline:
                     if stop_event.is_set():
                         raise BrowserTaskCancelled("验证已取消")
@@ -2745,13 +2786,17 @@ class EdgeBrowserService:
                         body_text = page.locator("body").inner_text(timeout=1000).strip()
                     except (PlaywrightError, PlaywrightTimeoutError):
                         body_text = ""
-                    # 不要求「看到搜索接口响应」：接口被限流或关键词本来就 0 结果时，
-                    # 人已经过了验证却永远判不通过，白等到超时（那是误报）。
-                    # 判据改成「验证消失 + 正文有内容 + 不是登录框」。
+                    challenge_active = page_needs_human(page)
+                    if challenge_active:
+                        challenge_seen = True
+                    # 见过验证码时，稳定消失即可继续；未见到时需有成功搜索响应作正向证据。
                     healthy = (
-                        not collector.verification_confirmed
+                        _has_search_verification_completion_evidence(
+                            collector, challenge_seen
+                        )
                         and len(body_text) > 20
-                        and not page_needs_human(page)
+                        and not collector.verification_confirmed
+                        and not challenge_active
                         and "verify" not in page.url.lower()
                         and not page_shows_logged_out(page)
                     )
