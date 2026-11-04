@@ -238,6 +238,10 @@ def main() -> int:
         edge_path=str(browser_path),
         notice_text=notice_text,
         access=access_guard,
+        video_ticket_provider=(kauth.fetch_video_ticket if kauth.available() else None),
+        comment_ticket_provider=(kauth.fetch_comment_ticket if kauth.available() else None),
+        message_ticket_provider=(kauth.fetch_message_ticket if kauth.available() else None),
+        nurture_ticket_provider=(kauth.fetch_nurture_ticket if kauth.available() else None),
     )
     _style_all_comboboxes(window)
     window.show()

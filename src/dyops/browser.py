@@ -31,6 +31,7 @@ from .models import (
     VideoRecord,
 )
 from .profile_manager import ProfileManager, executable_version, user_agent_for
+from .selector_keys import sel
 
 
 ProgressCallback = Callable[[str], None]
@@ -1204,7 +1205,7 @@ def page_shows_logged_out(page: Page) -> bool:
     try:
         candidates = (
             page.get_by_role("button", name="登录", exact=True),
-            page.locator("[data-e2e='login-button']"),
+            page.locator(sel("cl.login_button")),
         )
     except Exception:
         # 探测本身失败（页面已关、导航中、渲染进程崩）不构成「未登录」证据
@@ -1261,10 +1262,10 @@ def page_needs_human(page: Page) -> bool:
 
 def activate_comment_section(page: Page) -> bool:
     candidates = (
-        page.locator("[data-e2e='comment-icon']"),
-        page.locator("[data-e2e='video-comment'], [data-e2e='comment-button']"),
-        page.locator("[role='button'][aria-label*='评论']"),
-        page.locator("button[aria-label*='评论'], button[title*='评论']"),
+        page.locator(sel("cl.comment_icon")),
+        page.locator(sel("cl.comment_button")),
+        page.locator(sel("cl.comment_aria_button")),
+        page.locator(sel("cl.comment_button_label")),
         page.get_by_role("button", name=re.compile(r"^评论(?:\s*\d+)?$")),
     )
     for candidate in candidates:
@@ -1741,6 +1742,7 @@ class EdgeBrowserService:
         on_batch: Callable[[str, Sequence[VideoRecord]], Tuple[int, int]],
         on_keyword_status: Optional[Callable[[str, str, str], None]] = None,
         account_id: Optional[str] = None,
+        ticket_check: Optional[Callable[[], Optional[str]]] = None,
     ) -> VideoCollectionResult:
         edge_path = self.require_edge()
         max_count = max(0, _safe_int(config.get("max_count")))
@@ -1938,6 +1940,18 @@ class EdgeBrowserService:
                     deadline = time.monotonic() + 180
                     stop_reason = "timeout"
                     while time.monotonic() < deadline:
+                        ticket_error = ticket_check() if ticket_check else None
+                        if ticket_error:
+                            context.remove_listener("response", collector.observe)
+                            if on_keyword_status:
+                                on_keyword_status(keyword, "failed", ticket_error)
+                            return VideoCollectionResult(
+                                status="failed",
+                                message=ticket_error,
+                                collected_count=total_inserted,
+                                duplicate_count=total_duplicate,
+                                storage_state=context.storage_state(),
+                            )
                         if stop_event.is_set():
                             context.remove_listener("response", collector.observe)
                             return VideoCollectionResult(
@@ -2141,6 +2155,7 @@ class EdgeBrowserService:
         extract_wechat: bool = False,
         include_replies: bool = True,
         account_id: Optional[str] = None,
+        ticket_check: Optional[Callable[[], Optional[str]]] = None,
     ) -> CommentCollectionResult:
         edge_path = self.require_edge()
         limit = max(1, _safe_int(max_count))
@@ -2386,6 +2401,13 @@ class EdgeBrowserService:
                 while (time.monotonic() < deadline or pending_sec_uids) and (
                     inserted < limit or pending_sec_uids
                 ):
+                    ticket_error = ticket_check() if ticket_check else None
+                    if ticket_error:
+                        context.remove_listener("response", collector.observe)
+                        return CommentCollectionResult(
+                            "canceled", ticket_error, inserted, duplicate,
+                            context.storage_state(),
+                        )
                     if stop_event.is_set():
                         return canceled_result()
                     before = inserted
@@ -2445,10 +2467,7 @@ class EdgeBrowserService:
                     if no_growth >= 6:
                         break
                     try:
-                        comment_region = page.locator(
-                            "[data-e2e='comment-list'], [data-e2e='comment-container'], "
-                            "[class*='comment-list']"
-                        ).first
+                        comment_region = page.locator(sel("cl.comment_region")).first
                         box = comment_region.bounding_box() if comment_region.is_visible() else None
                     except (PlaywrightError, PlaywrightTimeoutError):
                         box = None

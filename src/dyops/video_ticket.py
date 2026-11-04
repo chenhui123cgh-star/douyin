@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import time
+import threading
+from typing import Callable, Optional
+
+
+class VideoTicketLease:
+    """Keeps a task within a Kauth authorization lease."""
+
+    def __init__(
+        self,
+        provider: Callable[[], dict],
+        clock=time.monotonic,
+        label: str = "视频采集",
+        on_lease=None,
+    ) -> None:
+        self._provider = provider
+        self._clock = clock
+        self._label = label
+        self._on_lease = on_lease
+        self._expires_at = 0.0
+        self._refresh_at = 0.0
+        self._retry_at = 0.0
+        self._lock = threading.Lock()
+
+    def start(self) -> Optional[str]:
+        with self._lock:
+            if self._clock() < self._expires_at:
+                return None
+            response = self._fetch()
+            if not response.get("success"):
+                return "{}授权失败：{}".format(
+                    self._label, response.get("message") or "未获得有效授权"
+                )
+            self._set_lease(int(response["lease_seconds"]))
+            return None
+
+    def check(self) -> Optional[str]:
+        with self._lock:
+            now = self._clock()
+            if now >= self._expires_at:
+                return "{}授权票据已过期，任务已暂停；已有结果已保留。".format(self._label)
+            if now < self._refresh_at or now < self._retry_at:
+                return None
+
+            response = self._fetch()
+            if response.get("success"):
+                self._set_lease(int(response["lease_seconds"]))
+                return None
+            if response.get("transient"):
+                self._retry_at = min(self._expires_at, now + 15)
+                return None
+            return "{}授权续期失败：{}；已有结果已保留。".format(
+                self._label, response.get("message") or "授权被拒绝"
+            )
+
+    def restore(self, remaining_seconds: float) -> bool:
+        """Restore a previously issued lease without another remote call."""
+        seconds = max(0.0, float(remaining_seconds))
+        if seconds <= 0:
+            return False
+        with self._lock:
+            now = self._clock()
+            self._expires_at = now + seconds
+            self._refresh_at = now + max(0.0, seconds - 60)
+            self._retry_at = 0.0
+        return True
+
+    def _fetch(self) -> dict:
+        try:
+            return self._provider() or {}
+        except Exception as exc:  # noqa: BLE001 - preserve the current lease on network errors
+            return {"success": False, "transient": True, "message": str(exc)}
+
+    def _set_lease(self, lease_seconds: int) -> None:
+        now = self._clock()
+        self._expires_at = now + lease_seconds
+        # Renew once near expiry, leaving a short grace period for network errors.
+        self._refresh_at = now + max(1, lease_seconds - 60)
+        self._retry_at = 0.0
+        if self._on_lease:
+            try:
+                self._on_lease(lease_seconds)
+            except Exception:
+                pass

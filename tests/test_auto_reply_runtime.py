@@ -21,6 +21,7 @@ if str(SRC_ROOT) not in sys.path:
 from dyops.auto_reply_runtime import AutoReplyRunner, template_lines
 from dyops.database import Database
 from dyops.models import AccountProfile
+from dyops.private_message_runtime import MessageCancelled
 
 
 class NoWaitPause:
@@ -142,6 +143,48 @@ class AutoReplyRunnerTests(unittest.TestCase):
         records = self.database.list_auto_reply_records()
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["state"], "sent")
+
+    def test_message_ticket_denial_prevents_auto_reply_send(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        account = self.database.get_account(self.account_id)
+        job = self._job()
+        runner = AutoReplyRunner(
+            self.database, FakeCredentials(), transport,
+            pause=NoWaitPause(), ticket_check=lambda: "消息发送授权已关闭",
+        )
+
+        with self.assertRaisesRegex(MessageCancelled, "消息发送授权已关闭"):
+            runner._reply_one(
+                account, "测试账号", job["config"], job["template_lines"],
+                conversation("张三", "你好，多少钱？"), self.stop, self.logs.append,
+            )
+
+        self.assertEqual(transport.sent, [])
+
+    def test_ticket_expiry_before_card_preserves_sent_reply_record(self):
+        transport = FakeTransport([conversation("张三", "你好，多少钱？")])
+        account = self.database.get_account(self.account_id)
+        job = self._job({
+            "send_card": 1,
+            "card_title": "产品介绍",
+            "card_url": "https://example.invalid/offer",
+        })
+        checks = iter((None, None, "消息发送授权票据已过期"))
+        runner = AutoReplyRunner(
+            self.database, FakeCredentials(), transport,
+            pause=NoWaitPause(), ticket_check=lambda: next(checks),
+        )
+
+        with self.assertRaisesRegex(MessageCancelled, "票据已过期"):
+            runner._reply_one(
+                account, "测试账号", job["config"], job["template_lines"],
+                conversation("张三", "你好，多少钱？"), self.stop, self.logs.append,
+            )
+
+        self.assertEqual(len(transport.sent), 1)
+        record = self.database.list_auto_reply_records()[0]
+        self.assertEqual(record["state"], "sent")
+        self.assertIn("未发送引导文案", record["error"])
 
     def test_does_not_reply_twice_to_own_reply(self):
         """自己刚发出去的话把摘要改了，不能再当成新消息回一次（真机踩到过）。"""

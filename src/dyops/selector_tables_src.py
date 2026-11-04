@@ -109,6 +109,49 @@ PRIVATE_MESSAGE = {
     ),
 }
 
-# 第二批做，先把结构占位
-COLLECT = {}
-NURTURE = {}
+COLLECT = {
+    # ---- 视频/评论采集 ----
+    "cl.login_button": "[data-e2e='login-button']",
+    "cl.comment_icon": "[data-e2e='comment-icon']",
+    "cl.comment_button": "[data-e2e='video-comment'], [data-e2e='comment-button']",
+    "cl.comment_aria_button": "[role='button'][aria-label*='评论']",
+    "cl.comment_button_label": "button[aria-label*='评论'], button[title*='评论']",
+    "cl.comment_region": (
+        "[data-e2e='comment-list'], [data-e2e='comment-container'], "
+        "[class*='comment-list']"
+    ),
+}
+
+NURTURE = {
+    # ---- 养号：作者页、关键词搜索结果、互动按钮 ----
+    "nu.profile_link_1": "[data-e2e='video-author-link']",
+    "nu.profile_link_2": "[data-e2e='user-info'] a[href*='/user/']",
+    "nu.profile_link_3": "[data-e2e='author-avatar']",
+    "nu.profile_link_4": "a[href*='/user/']",
+    "nu.search_result_1": "div.search-result-card",
+    "nu.search_result_2": "[class*='search-result-card']",
+    "nu.search_result_3": "[data-e2e='scroll-item'] a[href*='/video/']",
+    "nu.search_result_4": "li[data-e2e='search-result-item'] a[href*='/video/']",
+    "nu.search_result_5": "a[href*='/video/']",
+    "nu.like_1": "[data-e2e='video-player-like']",
+    "nu.like_2": "[data-e2e='browse-like']",
+    "nu.like_3": "[data-e2e='detail-like']",
+    "nu.like_4": "[data-e2e='feed-like-icon']",
+    "nu.like_5": "[data-e2e*='like']",
+    "nu.like_6": "[data-e2e*='digg']",
+    "nu.collect_1": "[data-e2e='video-player-collect']",
+    "nu.collect_2": "[data-e2e='browse-collect']",
+    "nu.collect_3": "[data-e2e='detail-collect']",
+    "nu.collect_4": "[data-e2e='feed-collect-icon']",
+    "nu.collect_5": "[data-e2e*='collect']",
+    "nu.collect_6": "[data-e2e*='favorite']",
+    "nu.comment_1": "[data-e2e='video-player-comment']",
+    "nu.comment_2": "[data-e2e='browse-comment']",
+    "nu.comment_3": "[data-e2e='feed-comment-icon']",
+    "nu.comment_4": "[data-e2e*='comment']",
+    "nu.comment_panel_1": "[data-e2e='comment-list']",
+    "nu.comment_panel_2": "[class*='comment-list']",
+    "nu.comment_panel_3": "[class*='CommentList']",
+    "nu.comment_panel_4": "[class*='comment-main']",
+    "nu.comment_panel_5": "[class*='commentContainer']",
+}

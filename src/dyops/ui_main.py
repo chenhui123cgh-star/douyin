@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from datetime import datetime
+from datetime import timezone
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
@@ -61,6 +62,7 @@ from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
 from .ui_settings import SettingsPage
 from .ui_video import VideoCollectionPage
+from .video_ticket import VideoTicketLease
 
 
 class _PersistingRunner:
@@ -97,11 +99,57 @@ class MainWindow(QMainWindow):
         edge_path: str,
         notice_text: str = "",
         access: Optional[object] = None,
+        video_ticket_provider: Optional[Callable[[], dict]] = None,
+        comment_ticket_provider: Optional[Callable[[], dict]] = None,
+        message_ticket_provider: Optional[Callable[[], dict]] = None,
+        nurture_ticket_provider: Optional[Callable[[], dict]] = None,
     ) -> None:
         super().__init__()
         self.database = database
         # 运行期授权凭据。None 表示不启用任务级校验（开发模式 / 未接入 Kauth）。
         self._access = access
+        self._video_ticket_provider = video_ticket_provider
+        self._comment_ticket_provider = comment_ticket_provider
+        self._message_ticket_provider = message_ticket_provider
+        self._nurture_ticket_provider = nurture_ticket_provider
+        self._message_ticket_lease = None
+        if message_ticket_provider is not None:
+            ticket_setting = "kauth.message_ticket_expires_at"
+
+            def persist_message_ticket(seconds):
+                expires_at = datetime.now(timezone.utc).timestamp() + seconds
+                self.database.set_setting(ticket_setting, str(expires_at))
+
+            self._message_ticket_lease = VideoTicketLease(
+                message_ticket_provider,
+                label="消息发送",
+                on_lease=persist_message_ticket,
+            )
+            try:
+                saved_expiry = float(self.database.get_setting(ticket_setting, "0"))
+                remaining = saved_expiry - datetime.now(timezone.utc).timestamp()
+                self._message_ticket_lease.restore(remaining)
+            except (TypeError, ValueError):
+                pass
+        self._nurture_ticket_lease = None
+        if nurture_ticket_provider is not None:
+            ticket_setting = "kauth.nurture_ticket_expires_at"
+
+            def persist_nurture_ticket(seconds):
+                expires_at = datetime.now(timezone.utc).timestamp() + seconds
+                self.database.set_setting(ticket_setting, str(expires_at))
+
+            self._nurture_ticket_lease = VideoTicketLease(
+                nurture_ticket_provider,
+                label="自动养号",
+                on_lease=persist_nurture_ticket,
+            )
+            try:
+                saved_expiry = float(self.database.get_setting(ticket_setting, "0"))
+                remaining = saved_expiry - datetime.now(timezone.utc).timestamp()
+                self._nurture_ticket_lease.restore(remaining)
+            except (TypeError, ValueError):
+                pass
         self.database.recover_private_message_runs()
         # 同上：上次被强关的话，养号记录会永远停在「运行中、计数全 0」。
         try:
@@ -690,8 +738,19 @@ class MainWindow(QMainWindow):
             transport = PrivateMessageBrowserTransport(
                 self.browser_service, headless=True, account_store=self.database
             )
+            ticket_check = None
+            if self._message_ticket_lease is not None:
+                ticket_error = self._message_ticket_lease.start()
+                if ticket_error:
+                    progress(ticket_error)
+                    self.database.close_private_message_run(
+                        run_id, "failed", ticket_error
+                    )
+                    return {"state": "failed", "reason": ticket_error}
+                ticket_check = self._message_ticket_lease.check
             runner = PrivateMessageRunner(
-                self.database, self.credentials, transport, pause=self._private_pause
+                self.database, self.credentials, transport,
+                pause=self._private_pause, ticket_check=ticket_check,
             )
             return runner.run(run_id, stop_event, progress)
 
@@ -834,19 +893,28 @@ class MainWindow(QMainWindow):
         # 而且用户运行中改设置不该影响正在跑的这一轮。
         auto_reply_channels = self._parallel_channels("auto_reply")
 
-        def make_runner():
+        def make_runner(ticket_check=None):
             transport = AutoReplyBrowserTransport(
                 self.browser_service, headless=True,
             )
             runner = AutoReplyRunner(
                 self.database, self.credentials, transport, pause=self._auto_reply_pause,
+                ticket_check=ticket_check,
             )
             return _PersistingRunner(runner, transport, self._persist_transport_states)
 
         def task(stop_event, progress):
+            ticket_check = None
+            if self._message_ticket_lease is not None:
+                ticket_error = self._message_ticket_lease.start()
+                if ticket_error:
+                    progress(ticket_error)
+                    return {"state": "failed", "reason": ticket_error}
+                ticket_check = self._message_ticket_lease.check
             # 并行：每个账号分到一条通道，各开自己的浏览器同时跑；通道数=1 时等价串行。
             return run_in_channels(
-                valid_jobs, make_runner, auto_reply_channels, stop_event, progress,
+                valid_jobs, lambda: make_runner(ticket_check),
+                auto_reply_channels, stop_event, progress,
             )
 
         first = valid_jobs[0]["config"]
@@ -956,17 +1024,29 @@ class MainWindow(QMainWindow):
         self._nurture_pause = PauseControl()
         nurture_channels = self._parallel_channels("nurture")
 
-        def make_runner():
+        def make_runner(ticket_check=None):
             # 用 channel=msedge 的新版无头，搜索页/推荐页都能正常加载；验证码时才弹可见窗口
             transport = NurtureBrowserTransport(self.browser_service, headless=True)
             runner = NurtureRunner(
                 self.database, self.credentials, transport, pause=self._nurture_pause,
+                ticket_check=ticket_check,
             )
             return _PersistingRunner(runner, transport, self._persist_transport_states)
 
         def task(stop_event, progress):
+            ticket_check = None
+            if self._nurture_ticket_lease is not None:
+                ticket_error = self._nurture_ticket_lease.start()
+                if ticket_error:
+                    progress(ticket_error)
+                    return {
+                        "accounts": 0, "videos": 0, "likes": 0, "skipped": 0,
+                        "live_skipped": 0, "state": "failed",
+                    }
+                ticket_check = self._nurture_ticket_lease.check
             return run_in_channels(
-                valid_jobs, make_runner, nurture_channels, stop_event, progress,
+                valid_jobs, lambda: make_runner(ticket_check),
+                nurture_channels, stop_event, progress,
             )
 
         startup_summary = (
@@ -1191,6 +1271,15 @@ class MainWindow(QMainWindow):
             last_state = None
             final_status = "success"
             messages = []
+            ticket_check = None
+            if self._comment_ticket_provider is not None:
+                ticket_lease = VideoTicketLease(
+                    self._comment_ticket_provider, label="评论采集"
+                )
+                ticket_error = ticket_lease.start()
+                if ticket_error:
+                    return CommentCollectionResult("failed", ticket_error)
+                ticket_check = ticket_lease.check
             progress(
                 "采集方式：{}。".format(
                     "全量模式（较慢，包含用户资料和手机号接口链路）"
@@ -1200,6 +1289,11 @@ class MainWindow(QMainWindow):
             for index, aweme_id in enumerate(video_ids, start=1):
                 if stop.is_set():
                     final_status = "canceled"
+                    break
+                ticket_error = ticket_check() if ticket_check else None
+                if ticket_error:
+                    final_status = "canceled"
+                    messages.append(ticket_error)
                     break
                 self.database.update_comment_queue_status(aweme_id, "collecting")
                 self.comment_batch_saved.emit(aweme_id)
@@ -1260,6 +1354,7 @@ class MainWindow(QMainWindow):
                         extract_phone=False,
                         extract_wechat=False,
                         include_replies=include_replies,
+                        ticket_check=ticket_check,
                     )
                 except BrowserTaskCancelled:
                     result = CommentCollectionResult(
@@ -1278,6 +1373,7 @@ class MainWindow(QMainWindow):
                 # 已失效」才真的跳过——那两种情况下请求也是白费。
                 if (
                     full_mode
+                    and result.status != "canceled"
                     and not stop.is_set()
                     and result.status not in ("canceled", "needs_human", "expired")
                 ):
@@ -1597,6 +1693,17 @@ class MainWindow(QMainWindow):
         task_keywords = list(keywords or video_task.keywords)
 
         def task(stop, progress):
+            ticket_check = None
+            if self._video_ticket_provider is not None:
+                ticket_lease = VideoTicketLease(self._video_ticket_provider)
+                ticket_error = ticket_lease.start()
+                if ticket_error:
+                    return VideoCollectionResult(
+                        status="failed",
+                        message=ticket_error,
+                    )
+                ticket_check = ticket_lease.check
+
             def save_incrementally(keyword, batch):
                 records = list(batch)
                 if not records:
@@ -1620,6 +1727,7 @@ class MainWindow(QMainWindow):
                         task_id, keyword, status, message
                     ),
                     account_id=video_task.account_id,
+                    ticket_check=ticket_check,
                 )
             except Exception as error:
                 message = str(error).splitlines()[0][:400]

@@ -38,6 +38,7 @@ from .private_message_verification import (
     VerificationRequired,
     hide_trust_login,
 )
+from .selector_keys import sel
 
 
 # 实测（2026-10-28 无头浏览器）：`/` 与 `/jingxuan` 只出框架不出视频，
@@ -53,19 +54,11 @@ KEY_COLLECT = "c"
 KEY_PROFILE = "f"
 KEY_NEXT = "ArrowDown"
 
-PROFILE_LINK_SELECTORS = (
-    "[data-e2e='video-author-link']", "[data-e2e='user-info'] a[href*='/user/']",
-    "[data-e2e='author-avatar']", "a[href*='/user/']",
-)
-SEARCH_RESULT_SELECTORS = (
-    # 实测：抖音搜索页的作品卡片是 div.search-result-card（不是 <a>，得真点）
-    "div.search-result-card",
-    "[class*='search-result-card']",
-    "[data-e2e='scroll-item'] a[href*='/video/']",
-    "li[data-e2e='search-result-item'] a[href*='/video/']",
-    "a[href*='/video/']",
-)
 LIVE_MARKERS = ("直播中", "正在直播", "进入直播间")
+
+
+def _selector_group(prefix: str, count: int) -> tuple:
+    return tuple(sel("{}.{}".format(prefix, index)) for index in range(1, count + 1))
 
 
 def search_page_url(keyword: str) -> str:
@@ -734,7 +727,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         if not session:
             return False
         page = session[1]
-        for selector in SEARCH_RESULT_SELECTORS:
+        for selector in _selector_group("nu.search_result", 5):
             locator = page.locator(selector)
             try:
                 count = min(locator.count(), 6)
@@ -1012,7 +1005,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
 
     def _click_first_result(self, page: Page, stop, pause) -> str:
         """点搜索结果里的第一个作品卡片（真鼠标点击，JS click 不被信任）。"""
-        for selector in SEARCH_RESULT_SELECTORS:
+        for selector in _selector_group("nu.search_result", 5):
             locator = page.locator(selector)
             try:
                 count = min(locator.count(), 6)
@@ -1223,25 +1216,6 @@ class NurtureBrowserTransport(MessageVerificationMixin):
     # ------------------------------------------------- 动作（带效果校验）
 
     # 点赞/收藏按钮的候选选择器（网页版各形态都用 data-e2e 标出来）
-    LIKE_SELECTORS = (
-        "[data-e2e='video-player-like']", "[data-e2e='browse-like']",
-        "[data-e2e='detail-like']", "[data-e2e='feed-like-icon']",
-        "[data-e2e*='like']", "[data-e2e*='digg']",
-    )
-    COLLECT_SELECTORS = (
-        "[data-e2e='video-player-collect']", "[data-e2e='browse-collect']",
-        "[data-e2e='detail-collect']", "[data-e2e='feed-collect-icon']",
-        "[data-e2e*='collect']", "[data-e2e*='favorite']",
-    )
-    COMMENT_BUTTON_SELECTORS = (
-        "[data-e2e='video-player-comment']", "[data-e2e='browse-comment']",
-        "[data-e2e='feed-comment-icon']", "[data-e2e*='comment']",
-    )
-    COMMENT_PANEL_SELECTORS = (
-        "[data-e2e='comment-list']", "[class*='comment-list']", "[class*='CommentList']",
-        "[class*='comment-main']", "[class*='commentContainer']",
-    )
-
     def _state_of(self, page: Page, selectors) -> str:
         """把按钮的「已激活」状态压成一个字符串，用于前后对比。"""
         parts = []
@@ -1368,10 +1342,10 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return False
 
     def like(self, account_id: str) -> bool:
-        return self._toggle_with_verify(account_id, KEY_LIKE, self.LIKE_SELECTORS)
+        return self._toggle_with_verify(account_id, KEY_LIKE, _selector_group("nu.like", 6))
 
     def collect(self, account_id: str) -> bool:
-        return self._toggle_with_verify(account_id, KEY_COLLECT, self.COLLECT_SELECTORS)
+        return self._toggle_with_verify(account_id, KEY_COLLECT, _selector_group("nu.collect", 6))
 
     def open_comments(self, account_id: str, scrolls: int, stop=None, pause=None) -> int:
         """打开评论区并滚动；只有真的看到评论容器才算打开。"""
@@ -1386,7 +1360,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         except PlaywrightError:
             pass
         if not self._comment_panel_visible(page):
-            if not self._click_first(page, self.COMMENT_BUTTON_SELECTORS):
+            if not self._click_first(page, _selector_group("nu.comment", 4)):
                 return 0
             try:
                 page.wait_for_timeout(1500)
@@ -1421,7 +1395,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         实测：播放器是弹窗（`[data-e2e='modal-video-container']`），按 `x` 会打开评论区，
         但评论面板用的是哈希 class（不含 comment 字样），所以只能靠「内容特征」判断。
         """
-        for selector in self.COMMENT_PANEL_SELECTORS:
+        for selector in _selector_group("nu.comment_panel", 5):
             locator = page.locator(selector)
             try:
                 count = min(locator.count(), 2)
@@ -1555,7 +1529,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 except (PlaywrightError, PlaywrightTimeoutError):
                     pass
         if "/user/" not in (page.url or ""):
-            if not self._click_first(page, PROFILE_LINK_SELECTORS):
+            if not self._click_first(page, _selector_group("nu.profile_link", 4)):
                 return False
             try:
                 page.wait_for_timeout(1800)

@@ -53,12 +53,21 @@ def template_lines(content: str) -> List[str]:
 class AutoReplyRunner:
     """一个运行期跑一个账号池；run() 一直循环到 stop_event 置位。"""
 
-    def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
+    def __init__(self, database, credentials, transport, pause=None, rng=None, ticket_check=None) -> None:
         self.database = database
         self.credentials = credentials
         self.transport = transport
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
+        self.ticket_check = ticket_check
+
+    def _check_message_ticket(self, stop_event) -> None:
+        if not self.ticket_check:
+            return
+        ticket_error = self.ticket_check()
+        if ticket_error:
+            stop_event.set()
+            raise MessageCancelled(ticket_error)
 
     # ------------------------------------------------------------------ 主循环
 
@@ -332,6 +341,7 @@ class AutoReplyRunner:
     # ------------------------------------------------------------------ 单条回复
 
     def _reply_one(self, account, account_name, config, lines, item, stop_event, progress):
+        self._check_message_ticket(stop_event)
         name = str(item.get("name") or "")
         snippet = str(item.get("snippet") or "")
         account_id = account.id
@@ -360,6 +370,7 @@ class AutoReplyRunner:
                 return REPLY_STATE_SKIPPED, ""
 
         reply_text = self._pick_line(lines)
+        self._check_message_ticket(stop_event)
         outcome = self.transport.send_text(account_id, reply_text, stop_event, self.pause, progress)
         if outcome.state != "sent":
             progress("「{}」{}：回复失败（{}）".format(account_name, name, outcome.error or "未说明原因"))
@@ -378,6 +389,7 @@ class AutoReplyRunner:
 
         card_text = ""
         card_error = ""
+        ticket_stop_reason = ""
         if int(config.get("send_card") or 0) and (config.get("card_title") or config.get("card_url")):
             # 引导文案：正文 + 可选补充（空行不需要多余空格）
             title = str(config.get("card_title") or "").strip()
@@ -387,12 +399,17 @@ class AutoReplyRunner:
             if card_text:
                 # 参考实现是固定 1100ms 后再发一条「卡片链接文本」（不是原生卡片）
                 self.pause.wait(float(config.get("card_delay_seconds") or 1.1), stop_event)
-                card = self.transport.send_text(account_id, card_text, stop_event, self.pause, progress)
-                if card.state == "sent":
-                    progress("　└ 引导文案已发送：{}".format(card_text[:60]))
-                else:
-                    card_error = "引导文案发送失败：{}".format(card.error or "未说明原因")
+                ticket_stop_reason = self.ticket_check() if self.ticket_check else ""
+                if ticket_stop_reason:
+                    card_error = "消息发送授权失效，未发送引导文案：{}".format(ticket_stop_reason)
                     progress("　└ " + card_error)
+                else:
+                    card = self.transport.send_text(account_id, card_text, stop_event, self.pause, progress)
+                    if card.state == "sent":
+                        progress("　└ 引导文案已发送：{}".format(card_text[:60]))
+                    else:
+                        card_error = "引导文案发送失败：{}".format(card.error or "未说明原因")
+                        progress("　└ " + card_error)
 
         self.database.record_auto_reply(
             account_id, account_name, name, last_peer or snippet, reply_text,
@@ -400,6 +417,9 @@ class AutoReplyRunner:
             conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
             card_text=card_text,
         )
+        if ticket_stop_reason:
+            stop_event.set()
+            raise MessageCancelled(ticket_stop_reason)
         return REPLY_STATE_SENT, reply_text
 
     def _pick_line(self, lines: List[str]) -> str:

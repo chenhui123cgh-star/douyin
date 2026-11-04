@@ -87,12 +87,13 @@ class PrivateMessageRunner:
     DB_RETRY_ATTEMPTS = 4
     DB_RETRY_DELAY = 0.5
 
-    def __init__(self, database, credentials, transport, pause=None, rng=None):
+    def __init__(self, database, credentials, transport, pause=None, rng=None, ticket_check=None):
         self.database = database
         self.credentials = credentials
         self.transport = transport
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
+        self.ticket_check = ticket_check
 
     def _write(self, call, *args, **kwargs):
         """数据库「只读/被锁/忙」这类瞬时错误重试几次；语句本身没执行成功，重试不会重复写入。"""
@@ -127,6 +128,12 @@ class PrivateMessageRunner:
             with self.transport:
                 for index, entry in enumerate(entries):
                     self.pause.checkpoint(stop_event)
+                    if self.ticket_check:
+                        ticket_error = self.ticket_check()
+                        if ticket_error:
+                            final_state, reason = "stopped", ticket_error
+                            progress("发送授权已停止后续私信：{}".format(ticket_error))
+                            break
                     snapshot = entry["snapshot"]
                     label = snapshot.get("nickname") or snapshot["dedup_key"]
                     progress("准备发送 {}/{}：{}".format(index + 1, len(entries), label))
@@ -252,6 +259,10 @@ class PrivateMessageRunner:
             def before_dispatch():
                 nonlocal dispatched
                 self.pause.checkpoint(stop_event)
+                if self.ticket_check:
+                    ticket_error = self.ticket_check()
+                    if ticket_error:
+                        raise MessageCancelled(ticket_error)
                 if not self._write(self.database.dispatch_private_message_attempt, entry["id"]):
                     raise RuntimeError("发送项状态已改变，停止提交")
                 dispatched = True

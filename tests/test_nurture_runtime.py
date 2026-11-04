@@ -145,12 +145,47 @@ class NurtureRunnerTests(unittest.TestCase):
         self.database.save_nurture_config(self.account_id, values or {})
         return build_jobs(self.database, [self.account_id])
 
-    def _run(self, transport, values):
+    def _run(self, transport, values, ticket_check=None):
         jobs = self._jobs(values)
         runner = NurtureRunner(
-            self.database, FakeCredentials(), transport, pause=NoWaitPause(), rng=random.Random(3),
+            self.database, FakeCredentials(), transport, pause=NoWaitPause(),
+            rng=random.Random(3), ticket_check=ticket_check,
         )
         return runner.run(jobs, self.stop, self.logs.append)
+
+    def test_ticket_denial_blocks_before_opening_a_session(self):
+        transport = FakeNurtureTransport()
+        summary = self._run(
+            transport,
+            {"video_limit": 1},
+            ticket_check=lambda: "自动养号授权失败：Kauth 已关闭自动养号授权",
+        )
+
+        self.assertEqual(summary["state"], "stopped")
+        self.assertEqual(transport.opened_recommend, 0)
+        self.assertEqual(transport.watched, [])
+        self.assertEqual(self.database.list_nurture_runs(), [])
+
+    def test_ticket_denial_before_interaction_keeps_run_stopped(self):
+        transport = FakeNurtureTransport()
+        checks = {"count": 0}
+
+        def deny_before_first_interaction():
+            checks["count"] += 1
+            if checks["count"] >= 4:
+                return "自动养号授权续期失败：授权已关闭"
+            return None
+
+        summary = self._run(transport, {
+            "video_limit": 1, "watch_seconds_min": 5, "watch_seconds_max": 5,
+            "like_chance": 100, "collect_chance": 0, "comment_chance": 0,
+            "profile_chance": 0, "rest_every": 0,
+        }, ticket_check=deny_before_first_interaction)
+
+        self.assertEqual(summary["state"], "stopped")
+        self.assertEqual(transport.watched, [5.0])
+        self.assertEqual(transport.likes, 0)
+        self.assertEqual(self.database.list_nurture_runs()[0]["state"], "stopped")
 
     def test_video_limit_stops_loop(self):
         transport = FakeNurtureTransport()

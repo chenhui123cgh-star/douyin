@@ -46,12 +46,15 @@ REOPEN_LIMIT = 6
 
 
 class NurtureRunner:
-    def __init__(self, database, credentials, transport, pause=None, rng=None) -> None:
+    def __init__(
+        self, database, credentials, transport, pause=None, rng=None, ticket_check=None,
+    ) -> None:
         self.database = database
         self.credentials = credentials
         self.transport = transport
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
+        self.ticket_check = ticket_check
 
     # ------------------------------------------------------------------ 主循环
 
@@ -68,6 +71,7 @@ class NurtureRunner:
                     if stop_event.is_set():
                         break
                     self.pause.checkpoint(stop_event)
+                    self._check_ticket()
                     stats = self._run_account(job, stop_event, progress)
                     state = stats.get("state")
                     summary["accounts"] += 1
@@ -81,6 +85,9 @@ class NurtureRunner:
                         failed += 1
                     elif state == "completed":
                         done += 1
+                    elif state == "stopped":
+                        summary["state"] = "stopped"
+                        return summary
         except MessageCancelled as error:
             progress("养号已停止：{}".format(error))
             summary["state"] = "stopped"
@@ -160,6 +167,7 @@ class NurtureRunner:
         try:
             while not stop_event.is_set():
                 self.pause.checkpoint(stop_event)
+                self._check_ticket()
                 # 循环头 600ms 喘息（参考实现的节奏），避免连续动作过于机械。
                 self.pause.wait(0.6, stop_event)
                 if video_limit and counters["videos"] >= video_limit:
@@ -303,6 +311,7 @@ class NurtureRunner:
                     account_name, counters["videos"], watch_seconds,
                     "（{}）".format(desc[:24]) if desc else "",
                 ))
+                self._check_ticket()
                 self.transport.watch(account_id, watch_seconds, stop_event, self.pause)
                 self._log(account_id, account_name, "video", "观看 {:.0f}s".format(watch_seconds),
                           detail="{}|{}".format(video_id, desc))
@@ -372,6 +381,13 @@ class NurtureRunner:
         return dict(counters, state=state)
 
     # ------------------------------------------------------------------ 细节
+
+    def _check_ticket(self) -> None:
+        if self.ticket_check is None:
+            return
+        error = self.ticket_check()
+        if error:
+            raise MessageCancelled(error)
 
     def _reserve_quota(self, account_id, account_name, config, progress) -> bool:
         """占一个「养号一次」的配额位；返回 False 表示本次跳过。
@@ -502,6 +518,7 @@ class NurtureRunner:
         planned = front + back
         for action in planned:
             self.pause.checkpoint(stop_event)
+            self._check_ticket()
             if action == "comment":
                 scrolls = self.rng.randint(
                     int(config.get("comment_scroll_min") or 1),

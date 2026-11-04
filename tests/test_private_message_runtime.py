@@ -98,6 +98,21 @@ class OutboxTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.create_private_message_run(plan, self.config)
 
+    def test_message_ticket_denial_prevents_private_send(self):
+        plan = self.plan(1)
+        run_id = self.db.create_private_message_run(plan, self.config)
+        transport = Transport()
+        runner = PrivateMessageRunner(
+            self.db, Credentials(), transport, FastPause(),
+            ticket_check=lambda: "消息发送授权已关闭",
+        )
+
+        result = runner.run(run_id, self.stop, lambda text: None)
+
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(self.db.get_private_message_run(run_id)["status"], "stopped")
+
     def test_failed_attempt_is_retried_before_dispatch(self):
         """确定没发出去的失败会按配置重试，重试成功后只算一条已发送。"""
         config = dict(self.config, retry_times=2, retry_delay_seconds=7)

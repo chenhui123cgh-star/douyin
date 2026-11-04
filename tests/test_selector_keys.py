@@ -47,6 +47,8 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(sk.status(), "plain")
         self.assertGreater(len(sk.sel("pm.send_btn")), 0)
         self.assertNotEqual(sk.sel("pm.send_btn"), sk.UNAVAILABLE)
+        self.assertEqual(sk.sel("cl.comment_icon"), "[data-e2e='comment-icon']")
+        self.assertEqual(sk.sel("nu.like_1"), "[data-e2e='video-player-like']")
 
     def test_cipher_roundtrip(self):
         rows = {"pm.send_btn": ".x-send", "pm.editor": "#editor"}
@@ -56,6 +58,16 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(sk.status(), "cipher")
         self.assertEqual(sk.sel("pm.send_btn"), ".x-send")
         self.assertEqual(sk.sel("pm.editor"), "#editor")
+
+    def test_cipher_routes_collect_and_nurture_aliases(self):
+        blobs = {
+            "collect": _encrypt({"cl.comment_icon": ".comment"}, TEST_KEY),
+            "nurture": _encrypt({"nu.like_1": ".like"}, TEST_KEY),
+        }
+        with mock.patch.object(sk, "_cipher_blobs", return_value=blobs):
+            self.assertTrue(sk.install(TEST_KEY))
+        self.assertEqual(sk.sel("cl.comment_icon"), ".comment")
+        self.assertEqual(sk.sel("nu.like_1"), ".like")
 
     def test_wrong_key_yields_unavailable(self):
         rows = {"pm.send_btn": ".x-send"}

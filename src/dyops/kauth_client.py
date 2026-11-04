@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import platform
 import uuid
 from dataclasses import dataclass
@@ -13,6 +14,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .config import AppConfig
+
+
+VIDEO_TICKET_FUNCTION = "dyops_video_ticket_v1"
+COMMENT_TICKET_FUNCTION = "dyops_comment_ticket_v1"
+MESSAGE_TICKET_FUNCTION = "dyops_message_ticket_v1"
+NURTURE_TICKET_FUNCTION = "dyops_nurture_ticket_v1"
 
 
 def _generate_device_id() -> str:
@@ -110,6 +117,61 @@ class KauthClient:
         if not getattr(r, "success", False):
             return None
         return str(getattr(r, "value", "") or "")
+
+    def fetch_video_ticket(self) -> dict:
+        """Fetch and validate the short-lived keyword-video authorization ticket."""
+        return self._fetch_ticket(VIDEO_TICKET_FUNCTION, "keyword_video", "视频采集")
+
+    def fetch_comment_ticket(self) -> dict:
+        """Fetch and validate the short-lived comment-collection ticket."""
+        return self._fetch_ticket(COMMENT_TICKET_FUNCTION, "comment_collect", "评论采集")
+
+    def fetch_message_ticket(self) -> dict:
+        """Fetch and validate the daily private-message authorization ticket."""
+        return self._fetch_ticket(MESSAGE_TICKET_FUNCTION, "message_send", "消息发送")
+
+    def fetch_nurture_ticket(self) -> dict:
+        """Fetch and validate the daily automatic-nurture authorization ticket."""
+        return self._fetch_ticket(NURTURE_TICKET_FUNCTION, "auto_nurture", "自动养号")
+
+    def _fetch_ticket(self, function_name: str, feature: str, label: str) -> dict:
+        if self._sdk is None:
+            return {"success": False, "transient": False, "message": "Kauth 未登录"}
+        try:
+            response = self._sdk.callFunction(function_name, [])
+        except Exception as exc:  # noqa: BLE001 - network errors are handled by the lease
+            return {"success": False, "transient": True, "message": "远程授权连接失败：{}".format(exc)}
+
+        if not getattr(response, "success", False):
+            message = str(getattr(response, "msg", "") or "远程授权失败")
+            code = getattr(response, "code", None)
+            try:
+                code = int(code)
+            except (TypeError, ValueError):
+                code = None
+            transient = code == -1 or "通讯失败" in message or "网络" in message
+            return {"success": False, "transient": transient, "message": message}
+
+        raw = getattr(response, "result", None)
+        if not isinstance(raw, str) or not raw:
+            return {"success": False, "transient": False, "message": "远程授权返回内容为空"}
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"success": False, "transient": False, "message": "远程授权返回格式无效"}
+        if not isinstance(payload, dict):
+            return {"success": False, "transient": False, "message": "远程授权返回格式无效"}
+        if payload.get("v") != 1 or payload.get("feature") != feature:
+            return {"success": False, "transient": False, "message": "远程授权版本或功能不匹配"}
+        if payload.get("enabled") is not True:
+            return {"success": False, "transient": False, "message": "Kauth 已关闭{}授权".format(label)}
+        try:
+            lease_seconds = int(payload.get("lease_seconds"))
+        except (TypeError, ValueError):
+            lease_seconds = 0
+        if not 30 <= lease_seconds <= 86400:
+            return {"success": False, "transient": False, "message": "远程授权有效期无效"}
+        return {"success": True, "lease_seconds": lease_seconds}
 
     # ------------------------------------------------------------------ login
     def _to_session(self, result: Any, fallback_msg: str = "") -> AuthSession:
