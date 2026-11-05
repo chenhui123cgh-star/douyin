@@ -41,11 +41,18 @@ except Exception as error:  # 内核准备失败不阻断打包，但要让用�
 # Playwright 自带 node 驱动，必须一起打进去，否则运行时无法驱动浏览器
 playwright_datas, playwright_binaries, playwright_hidden = collect_all("playwright")
 
+# ddddocr 的 onnx 模型是包内数据文件，不打进去运行时就报「模型不存在」；
+# onnxruntime 带原生 DLL，也必须显式收集，否则 exe 启动后识别直接失败。
+ddddocr_datas, ddddocr_binaries, ddddocr_hidden = collect_all("ddddocr")
+onnx_datas, onnx_binaries, onnx_hidden = collect_all("onnxruntime")
+
 datas = [
     (str(SRC_ROOT / "dyops" / "assets"), "dyops/assets"),
-] + playwright_datas
+] + playwright_datas + ddddocr_datas + onnx_datas
 
-hiddenimports = playwright_hidden + [
+binaries = playwright_binaries + ddddocr_binaries + onnx_binaries
+
+hiddenimports = playwright_hidden + ddddocr_hidden + onnx_hidden + [
     "dyops.main",
     "dyops.ui",
     "dyops.auto_verify",
@@ -91,7 +98,7 @@ excludes = [
 a = Analysis(
     [str(PROJECT_ROOT / "run_app.py")],
     pathex=[str(SRC_ROOT)],
-    binaries=playwright_binaries,
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

@@ -2,6 +2,13 @@ PySide6==6.6.3.1
 playwright==1.48.0
 numpy>=1.19,<2
 Pillow>=7,<12
+# 滑块验证码识别（src/dyops/auto_verify.py）：ddddocr 内置 onnx 模型，
+# 靠 onnxruntime 推理、opencv 做滑块的边缘/差异匹配；numpy/Pillow 也由它使用。
+# 用 headless 版：不捆绑 Qt/GUI 插件，避免和 PySide6 打架，也省掉一份 cv2。
+# 缺 ddddocr 时自动验证会在日志里提示不可用，并保持人工验证流程。
+ddddocr==1.5.6
+onnxruntime>=1.16,<2
+opencv-python-headless>=4.8,<5
 # 卡密校验 SDK（src/dyops/kauth.py）：requests 发请求，rsa 做公钥运算，
 # pycryptodome 提供 Crypto.Cipher.AES / PKCS1_v1_5。缺任何一个启动都会报
 # “验证服务未就绪”。

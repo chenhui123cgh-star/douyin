@@ -329,6 +329,21 @@ class MessageVerificationMixin:
             **self.service.launch_options(self.service.require_edge(), False)
         )
 
+    def _refresh_blank_captcha(self, page) -> None:
+        """验证图一直是空的就刷新一次（抖音这种空图不会自己恢复）。"""
+        try:
+            from .auto_verify import wait_captcha_ready
+        except Exception:  # noqa: BLE001 - 自动验证模块缺失不影响人工流程
+            return
+        try:
+            if not self._has_challenge(page):
+                return
+            if wait_captcha_ready(page, timeout=5.0):
+                return
+            page.reload(wait_until="domcontentloaded", timeout=max(self.timeout_ms, 10000))
+        except Exception:  # noqa: BLE001 - 刷新失败也继续交给人工
+            return
+
     def _manual_verification(self, account, original_page, stop, pause, progress):
         """Chromium headless cannot be toggled in-place: hand state to a temporary window."""
         storage = original_page.context.storage_state()
@@ -358,6 +373,8 @@ class MessageVerificationMixin:
             )
             page = context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=max(self.timeout_ms, 10000))
+            # 验证图空着不会自己恢复：等不到就刷新一次，别让用户对着转圈按 F5。
+            self._refresh_blank_captcha(page)
             # Reopen only the chat UI if the challenge originated there. Never fill
             # an editor or replay the send click in the verification browser.
             if chat_was_open and not self._has_challenge(page):

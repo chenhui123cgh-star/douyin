@@ -12,6 +12,10 @@ dependencies = [
     "playwright==1.48.0",
     "numpy>=1.19,<2",
     "Pillow>=7,<12",
+    # 滑块验证码识别（ddddocr 内置 onnx 模型）
+    "ddddocr==1.5.6",
+    "onnxruntime>=1.16,<2",
+    "opencv-python-headless>=4.8,<5",
     # 卡密校验 SDK（src/dyops/kauth.py）要这三个，缺任一则启动报「验证服务未就绪」
     "requests>=2.31,<3",
     "rsa>=4.9,<5",

@@ -27,6 +27,37 @@ STABLE_SECONDS = 2.0
 POLL_SECONDS = 1.0
 
 
+def _refresh_blank_captcha(page, has_challenge, stop_event, progress, label: str) -> None:
+    """验证图空着不会自己好：等不到就自动刷新一次，省得操作员自己按 F5。
+
+    抖音验证组件在 iframe 里异步加载，首屏经常是空图，而且不刷新就一直空着。
+    这里只在「确实有验证码、且验证图 5 秒内没出来」时刷新一次，其它题型不碰。
+    """
+    try:
+        from .auto_verify import wait_captcha_ready
+    except Exception:  # noqa: BLE001 - 自动验证模块缺失不影响人工流程
+        return
+    try:
+        if not has_challenge(page):
+            return
+        if wait_captcha_ready(page, timeout=5.0, stop_event=stop_event):
+            return
+        progress("{}：验证图没有加载出来，自动刷新一次...".format(label))
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=30000)
+        except (PlaywrightError, PlaywrightTimeoutError):
+            progress("{}：自动刷新失败，请手动刷新窗口。".format(label))
+            return
+        if wait_captcha_ready(page, timeout=8.0, stop_event=stop_event):
+            progress("{}：刷新后验证图已显示。".format(label))
+        else:
+            progress("{}：刷新后验证图仍未显示，请手动刷新窗口。".format(label))
+    except Exception as error:  # noqa: BLE001 - 这一步失败也不能挡住人工验证
+        progress(
+            "{}：检查验证图时出错（{}）。".format(label, str(error).splitlines()[0][:120])
+        )
+
+
 def handoff_verification(
     browser_service,
     storage_state: Optional[Dict[str, object]],
@@ -67,6 +98,9 @@ def handoff_verification(
             page.goto(url, wait_until="commit", timeout=45000)
         except (PlaywrightError, PlaywrightTimeoutError):
             pass
+        # 首屏验证图常是空的（而且不会自己恢复）：先刷新一次再交给人工，
+        # 否则用户看到的就是一直转圈、必须自己按 F5。
+        _refresh_blank_captcha(page, has_challenge, stop_event, progress, label)
         # 窗口可能被 Chromium 记忆的旧坐标丢到屏幕外／被最小化：摆回主屏并置前，
         # 否则用户看不到验证码，也就无从「人工验证」（表现为窗口搬不回来）。
         window_layout.focus_verification_window(wait_seconds=1.5)

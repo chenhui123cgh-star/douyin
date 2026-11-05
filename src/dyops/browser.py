@@ -1474,7 +1474,7 @@ class EdgeBrowserService:
 
         def _warm() -> None:
             try:
-                from . import auto_verify  # noqa: F401  触发 numpy/Pillow 导入
+                from . import auto_verify  # noqa: F401  触发 ddddocr/onnx 模型加载
             except Exception:
                 self._auto_solver_warmed = False
 

@@ -22,12 +22,6 @@ from dyops import auto_verify
 from dyops.auto_verify import AutoVerifyOutcome, _human_track, solve_captcha
 from dyops.database import Database
 
-try:
-    import numpy as np
-except Exception:  # pragma: no cover
-    np = None
-
-
 class FakeLocator:
     def __init__(self, text: str = "", count: int = 0, box=None) -> None:
         self._text = text
@@ -102,22 +96,22 @@ class AutoVerifySolverTests(unittest.TestCase):
         self.assertFalse(outcome.solved)
         self.assertIn("未检测到", outcome.reason)
 
-    def test_missing_image_deps_degrades_without_raising(self) -> None:
+    def test_missing_detector_degrades_without_raising(self) -> None:
         page = FakePage([FakeFrame("请拖动滑块完成验证")])
-        with patch.object(auto_verify, "_IMAGE_DEPS_AVAILABLE", False):
+        with patch.object(auto_verify, "_slide_detector", return_value=None):
             outcome = solve_captcha(page)
         self.assertFalse(outcome.solved)
-        self.assertIn("numpy", outcome.reason)
+        self.assertIn("ddddocr", outcome.reason)
         self.assertEqual(outcome.attempts, 1)
 
     def test_captcha_detected_by_url_with_visible_widget(self) -> None:
         page = FakePage(
             [FakeFrame("", url="https://verify.douyin.com/captcha/index", elements=1)]
         )
-        with patch.object(auto_verify, "_IMAGE_DEPS_AVAILABLE", False):
+        with patch.object(auto_verify, "_slide_detector", return_value=None):
             outcome = solve_captcha(page)
         self.assertFalse(outcome.solved)
-        self.assertIn("numpy", outcome.reason)
+        self.assertIn("ddddocr", outcome.reason)
 
     def test_empty_verify_iframe_is_not_a_captcha(self) -> None:
         """抖音正常页面常驻一个地址带 verify、内部为空的 iframe。
@@ -141,11 +135,11 @@ class AutoVerifySolverTests(unittest.TestCase):
         outcome = solve_captcha(page, on_log=logs.append)
         self.assertFalse(outcome.solved)
         self.assertTrue(
-            "不是拼图滑块" in outcome.reason or "numpy" in outcome.reason,
+            "不是拼图滑块" in outcome.reason or "ddddocr" in outcome.reason,
             outcome.reason,
         )
         self.assertTrue(
-            any("不是拼图滑块" in line or "numpy" in line for line in logs)
+            any("不是拼图滑块" in line or "ddddocr" in line for line in logs)
         )
 
 
@@ -172,48 +166,6 @@ class VerifyPersistenceTests(unittest.TestCase):
         self.assertTrue(auto_verify._gone_persistently(always_gone, None, checks=3, gap=0))
 
 
-@unittest.skipIf(np is None, "numpy 未安装，跳过缺口定位算法测试")
-class GapMatchingTests(unittest.TestCase):
-    """缺口定位算法：合成图验证定位精度与耗时。"""
-
-    def _make_case(self, bg_h=150, bg_w=320, piece_h=40, piece_w=40, gap=200, noise=0, seed=7):
-        rng = np.random.RandomState(seed)
-        bg = np.full((bg_h, bg_w), 245, np.float32)
-        piece = rng.randint(0, 255, (piece_h, piece_w)).astype(np.float32)
-        bg[60 : 60 + piece_h, gap : gap + piece_w] = piece
-        if noise:
-            bg = np.clip(bg + rng.randint(-noise, noise + 1, bg.shape), 0, 255).astype(np.float32)
-        return bg, piece
-
-    def test_matches_known_gap_on_plain_background(self) -> None:
-        bg, piece = self._make_case(gap=200)
-        center, score = auto_verify._match_coarse_fine(bg, piece)
-        self.assertAlmostEqual(center, 220.0, delta=2.0)
-        self.assertGreater(score, 0.9)
-
-    def test_matches_known_gap_with_noise(self) -> None:
-        bg, piece = self._make_case(gap=120, noise=20)
-        center, _score = auto_verify._match_coarse_fine(bg, piece)
-        self.assertAlmostEqual(center, 140.0, delta=3.0)
-
-    def test_matches_on_wide_background_and_larger_piece(self) -> None:
-        bg, piece = self._make_case(bg_h=200, bg_w=560, piece_h=50, piece_w=50, gap=400)
-        center, _score = auto_verify._match_coarse_fine(bg, piece)
-        self.assertAlmostEqual(center, 425.0, delta=3.0)
-
-    def test_small_image_falls_back_to_full_search(self) -> None:
-        bg, piece = self._make_case(bg_h=90, bg_w=140, piece_h=20, piece_w=20, gap=80)
-        center, _score = auto_verify._match_coarse_fine(bg, piece)
-        self.assertAlmostEqual(center, 90.0, delta=3.0)
-
-    def test_match_is_fast_enough(self) -> None:
-        bg, piece = self._make_case(bg_h=200, bg_w=480, gap=350)
-        started = time.monotonic()
-        auto_verify._match_coarse_fine(bg, piece)
-        elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 1.0, "单次缺口匹配应在 1 秒内完成")
-
-
 class FakeElement:
     """模拟 Playwright 元素：可截图、可读 bounding_box、可执行 JS。"""
 
@@ -233,78 +185,110 @@ class FakeElement:
         return None
 
 
-@unittest.skipIf(np is None, "numpy 未安装，跳过截图解码链路测试")
-class ScreenshotPipelineTests(unittest.TestCase):
-    """完整链路：PNG 截图 → 灰度解码 → 缺口定位。"""
+class _FakeDetector:
+    """替身 ddddocr：返回固定匹配框，或按需抛异常。"""
 
-    def _png(self, array) -> bytes:
-        from PIL import Image as PILImage
+    def __init__(self, box=None, error=None):
+        self._box = box
+        self._error = error
+        self.calls = []
 
-        image = PILImage.fromarray(array.astype("uint8"), mode="L")
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG")
-        return buffer.getvalue()
+    def slide_match(self, target, background, simple_target=True):
+        self.calls.append((len(target), len(background), simple_target))
+        if self._error is not None:
+            raise self._error
+        if self._box is None:
+            return {}
+        return {"target": list(self._box), "target_x": self._box[0], "target_y": self._box[1]}
 
-    def test_full_pipeline_locates_gap(self) -> None:
-        rng = np.random.RandomState(3)
-        bg = np.full((150, 320), 245, np.float32)
-        piece = rng.randint(0, 255, (40, 40)).astype(np.float32)
-        bg[60:100, 200:240] = piece
 
-        bg_element = FakeElement(self._png(bg), {"x": 0, "y": 0, "width": 320, "height": 150})
-        handle_element = FakeElement(
-            self._png(piece), {"x": 0, "y": 110, "width": 40, "height": 40}
+def _png(width, height, color=200):
+    from PIL import Image as PILImage
+
+    buffer = io.BytesIO()
+    PILImage.new("RGB", (width, height), (color, color, color)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class DdddocrGapTests(unittest.TestCase):
+    """缺口定位改为 ddddocr：只验「框 → 拖动距离」的换算与降级，不测模型精度。"""
+
+    def setUp(self) -> None:
+        self._saved = auto_verify._SLIDE_DETECTOR
+        self._saved_error = auto_verify._SLIDE_DETECTOR_ERROR
+
+    def tearDown(self) -> None:
+        auto_verify._SLIDE_DETECTOR = self._saved
+        auto_verify._SLIDE_DETECTOR_ERROR = self._saved_error
+
+    def _elements(self, shot_w=320, shot_h=150, bg_w=320, handle_x=0, handle_w=40):
+        bg_element = FakeElement(
+            _png(shot_w, shot_h), {"x": 0, "y": 0, "width": bg_w, "height": shot_h}
         )
+        handle_element = FakeElement(
+            _png(handle_w, handle_w),
+            {"x": handle_x, "y": 110, "width": handle_w, "height": handle_w},
+        )
+        return bg_element, handle_element
+
+    def test_distance_uses_box_center_and_offset(self) -> None:
+        auto_verify._SLIDE_DETECTOR = _FakeDetector(box=[200, 60, 240, 100])
+        bg_element, handle_element = self._elements()
         logs = []
         gap = auto_verify._locate_gap_x(None, bg_element, handle_element, logs.append)
         self.assertIsNotNone(gap)
-        # 缺口中心 220，滑块中心相对背景左边缘 20 → 需要拖动 200
-        self.assertAlmostEqual(gap, 200.0, delta=3.0)
-        self.assertTrue(any("置信度" in line for line in logs))
+        # 框中心 220，滑块中心相对背景左边缘 20 → 需拖动 200
+        self.assertAlmostEqual(gap, 200.0, delta=0.5)
+        self.assertTrue(any("ddddocr" in line for line in logs), logs)
 
-    def test_scale_applied_when_dom_width_differs(self) -> None:
-        """截图是设备像素、DOM 是 CSS 像素时，需按比例换算。"""
-        rng = np.random.RandomState(5)
-        bg = np.full((150, 640), 245, np.float32)
-        piece = rng.randint(0, 255, (40, 40)).astype(np.float32)
-        bg[60:100, 400:440] = piece
-
-        # DOM 宽度 320，截图宽 640 → scale=0.5，缺口 420 * 0.5 = 210
-        bg_element = FakeElement(self._png(bg), {"x": 0, "y": 0, "width": 320, "height": 75})
-        handle_element = FakeElement(
-            self._png(piece), {"x": 0, "y": 55, "width": 20, "height": 20}
+    def test_scale_applied_when_screenshot_wider_than_dom(self) -> None:
+        auto_verify._SLIDE_DETECTOR = _FakeDetector(box=[400, 60, 440, 100])
+        bg_element, handle_element = self._elements(
+            shot_w=640, shot_h=150, bg_w=320, handle_w=20
         )
         gap = auto_verify._locate_gap_x(None, bg_element, handle_element, None)
         self.assertIsNotNone(gap)
-        # 缺口中心 420*0.5=210，滑块中心 10 → 需要拖动 200
-        self.assertAlmostEqual(gap, 200.0, delta=4.0)
+        # 框中心 420 × 0.5 = 210，滑块中心 10 → 200
+        self.assertAlmostEqual(gap, 200.0, delta=0.5)
 
-    def test_white_padded_piece_still_locates_gap(self) -> None:
-        """真实滑块截图是白底（透明被合成成白色），白底不能主导匹配。
+    def test_missing_detector_returns_none_with_hint(self) -> None:
+        auto_verify._SLIDE_DETECTOR = None
+        auto_verify._SLIDE_DETECTOR_ERROR = "No module named 'ddddocr'"
+        with patch.object(auto_verify, "_slide_detector", return_value=None):
+            bg_element, handle_element = self._elements()
+            logs = []
+            gap = auto_verify._locate_gap_x(None, bg_element, handle_element, logs.append)
+        self.assertIsNone(gap)
+        self.assertTrue(any("ddddocr" in line for line in logs), logs)
 
-        旧实现直接用整张白底截图当模板，结果老往亮区/平滑区跑；
-        实测真实页面 6 次只过 2 次，多数是「原地自匹配」。
-        """
-        rng = np.random.RandomState(11)
-        core = rng.randint(0, 255, (30, 30)).astype(np.float32)
-        bg = np.full((150, 320), 245, np.float32)
-        bg[60:90, 200:230] = core
-        piece = np.full((40, 40), 255, np.float32)
-        piece[5:35, 5:35] = core
+    def test_detector_error_is_swallowed(self) -> None:
+        auto_verify._SLIDE_DETECTOR = _FakeDetector(error=RuntimeError("onnx boom"))
+        bg_element, handle_element = self._elements()
+        logs = []
+        gap = auto_verify._locate_gap_x(None, bg_element, handle_element, logs.append)
+        self.assertIsNone(gap)
+        self.assertTrue(any("onnx boom" in line for line in logs), logs)
 
-        bg_element = FakeElement(self._png(bg), {"x": 0, "y": 0, "width": 320, "height": 150})
-        handle_element = FakeElement(
-            self._png(piece), {"x": 0, "y": 110, "width": 40, "height": 40}
-        )
+    def test_empty_result_returns_none(self) -> None:
+        auto_verify._SLIDE_DETECTOR = _FakeDetector(box=None)
+        bg_element, handle_element = self._elements()
         gap = auto_verify._locate_gap_x(None, bg_element, handle_element, None)
-        self.assertIsNotNone(gap)
-        # 缺口中心 215，滑块中心 20 → 需要拖动 195
-        self.assertAlmostEqual(gap, 195.0, delta=4.0)
+        self.assertIsNone(gap)
 
-    def test_broken_png_returns_none_instead_of_raising(self) -> None:
-        bg_element = FakeElement(b"not-a-png", {"x": 0, "y": 0, "width": 320, "height": 150})
-        handle_element = FakeElement(b"not-a-png", {"x": 0, "y": 0, "width": 40, "height": 40})
-        self.assertIsNone(auto_verify._locate_gap_x(None, bg_element, handle_element, None))
+    def test_blank_piece_is_not_ready(self) -> None:
+        """纯白拼图块（实测 279 字节）要判成「没就绪」，不能拿它去拖。"""
+        from PIL import Image as PILImage
+        from PIL import ImageDraw
+
+        blank = FakeElement(_png(40, 40, 255), {"x": 0, "y": 0, "width": 40, "height": 40})
+        self.assertFalse(auto_verify._piece_ready(blank))
+
+        drawn = PILImage.new("RGB", (40, 40), (255, 255, 255))
+        ImageDraw.Draw(drawn).ellipse((6, 6, 34, 34), fill=(10, 10, 10))
+        buffer = io.BytesIO()
+        drawn.save(buffer, format="PNG")
+        filled = FakeElement(buffer.getvalue(), {"x": 0, "y": 0, "width": 40, "height": 40})
+        self.assertTrue(auto_verify._piece_ready(filled))
 
 
 class HeartbeatTests(unittest.TestCase):

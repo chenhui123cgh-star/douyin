@@ -1,8 +1,8 @@
-"""滑块验证码本地自动尝试（numpy 归一化互相关缺口识别 + 人类轨迹模拟）。
+"""滑块验证码本地自动尝试（ddddocr 缺口识别 + 人类轨迹模拟）。
 
 设计约束：
 - 仅在显式开启时由上层调用；任何失败都返回 False，由上层走原有“人工验证”流程。
-- 依赖只有 numpy + Pillow（解码截图），不用 OpenCV，便于打包成单 exe 控制体积。
+- 缺口识别用 ddddocr 内置模型（onnxruntime），不再自己算 NCC。
 - 不上传任何截图数据，识别全程在本机完成。
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import math
 import random
+import threading
 import time
 from collections import deque
 from typing import Callable, List, Optional, Tuple
@@ -19,18 +20,15 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 try:  # pragma: no cover - 可选依赖
-    import numpy as np
-    from numpy.lib.stride_tricks import sliding_window_view
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageStat
 
-    _IMAGE_DEPS_AVAILABLE = True
-    _IMAGE_DEPS_ERROR = ""
+    _PIL_AVAILABLE = True
+    _PIL_ERROR = ""
 except Exception as _import_error:  # pragma: no cover
-    np = None
-    sliding_window_view = None
     Image = None
-    _IMAGE_DEPS_AVAILABLE = False
-    _IMAGE_DEPS_ERROR = str(_import_error)
+    ImageStat = None
+    _PIL_AVAILABLE = False
+    _PIL_ERROR = str(_import_error)
 
 
 VerifyLog = Callable[[str], None]
@@ -142,6 +140,15 @@ def solve_captcha(
         _pause(0.6, stop_event)
         if _locate_verify_frame(page) is None:
             return AutoVerifyOutcome(False, "页面上未检测到验证码容器", 0)
+    # 容器在、图却是空的：抖音这种首屏空图不会自己恢复，必须刷新一次。
+    # 以前不刷新就直接截图匹配，于是 3 次尝试全打空（每次都验不到）。
+    info = _locate_verify_frame(page)
+    if info is not None and _puzzle_blank(info[0], stop_event):
+        if on_log:
+            on_log("自动验证：验证图一直是空的，先自动刷新一次再识别。")
+        _reload_captcha_page(page, on_log)
+        if _pause(1.2, stop_event):
+            return AutoVerifyOutcome(False, "任务已停止", 0)
     while attempts < max_attempts:
         if _stopped(stop_event):
             return AutoVerifyOutcome(False, "任务已停止", attempts)
@@ -150,10 +157,10 @@ def solve_captcha(
         if info is None:
             return AutoVerifyOutcome(True, "验证码已自行消失", attempts)
         frame, _frame_id, _url = info
-        if not _IMAGE_DEPS_AVAILABLE:
+        if _slide_detector() is None:
             return AutoVerifyOutcome(
                 False,
-                "缺少 numpy/Pillow 图像依赖，自动验证不可用",
+                "缺少 ddddocr 依赖，自动验证不可用",
                 attempts,
             )
         parts = _find_slider_parts(frame)
@@ -165,6 +172,14 @@ def solve_captcha(
                 )
             return AutoVerifyOutcome(False, "验证题不是拼图滑块，已转人工", attempts)
         bg_element, handle_element, container = parts
+        if not _wait_puzzle_ready(bg_element, handle_element, stop_event, on_log):
+            if on_log:
+                on_log(
+                    "自动验证：验证图 {:.0f} 秒内仍未加载，不再空拖，转人工处理。".format(
+                        READY_TIMEOUT_SECONDS
+                    )
+                )
+            return AutoVerifyOutcome(False, "验证图未加载完成", attempts)
         gap_x = _locate_gap_x(page, bg_element, handle_element, on_log)
         if gap_x is None:
             if on_log:
@@ -247,6 +262,146 @@ def _pause(seconds: float, stop_event: Optional[object] = None) -> bool:
             return True
         time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
     return _stopped(stop_event)
+
+
+READY_POLL_SECONDS = 0.4
+READY_TIMEOUT_SECONDS = 6.0
+
+
+def _element_ready(element) -> bool:
+    """背景图/画布是否真的渲染出内容。
+
+    抖音验证组件在 iframe 里异步加载，首屏经常是一张空图（``<img src="">``
+    的 ``naturalWidth`` 为 0），而且不刷新就一直空着。这时直接截图匹配只会
+    得到「没找到有效图形」，白做一次尝试。读不到状态（测试桩、元素已脱离）
+    时按「就绪」处理，保持原有行为不阻塞。
+    """
+    evaluate = getattr(element, "evaluate", None)
+    if evaluate is None:
+        return True
+    try:
+        result = evaluate(
+            "(el) => {"
+            "  if (!el) { return true; }"
+            "  if (el.tagName === 'IMG') {"
+            "    return el.complete && el.naturalWidth > 1 && el.naturalHeight > 1;"
+            "  }"
+            "  if (el.tagName === 'CANVAS') {"
+            "    return el.width > 1 && el.height > 1;"
+            "  }"
+            "  return true;"
+            "}"
+        )
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return True
+    if result is None:
+        return True
+    return bool(result)
+
+
+PIECE_MIN_STDDEV = 3.0
+
+
+def _piece_ready(piece_element) -> bool:
+    """拼图块里是否已经有可识别的图形。
+
+    实机抓到过的空图形态是：背景图有尺寸（``naturalWidth`` 正常），但拼图块
+    截出来是一整块白（实测只有 279 字节的纯白 PNG）。纯白图的灰度标准差接近 0，
+    这里用它判断「有没有内容」，把空拖变成「先等 / 先刷新」。
+    """
+    screenshot = getattr(piece_element, "screenshot", None)
+    if screenshot is None:
+        return True
+    try:
+        data = screenshot()
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return True
+    if not data:
+        return False
+    if not _PIL_AVAILABLE:
+        return True
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            stat = ImageStat.Stat(image.convert("L"))
+            return float(stat.stddev[0]) >= PIECE_MIN_STDDEV
+    except Exception:  # noqa: BLE001 - 判断不了就按就绪处理
+        return True
+
+
+def _wait_puzzle_ready(
+    bg_element,
+    piece_element=None,
+    stop_event: Optional[object] = None,
+    on_log: Optional[VerifyLog] = None,
+    timeout: float = READY_TIMEOUT_SECONDS,
+) -> bool:
+    """等验证图真正渲染好再动手；返回 False 表示超时仍未就绪。"""
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    told = False
+    while True:
+        if _element_ready(bg_element) and (
+            piece_element is None or _piece_ready(piece_element)
+        ):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        if not told and on_log is not None:
+            on_log("自动验证：验证图还没加载出来，先等它渲染完成再试。")
+            told = True
+        if _pause(READY_POLL_SECONDS, stop_event):
+            return False
+
+
+def _reload_captcha_page(page: Page, on_log: Optional[VerifyLog] = None) -> bool:
+    """验证图一直是空的时候刷新一次页面——这也是人工手段里唯一有效的动作。"""
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=30000)
+        return True
+    except (PlaywrightError, PlaywrightTimeoutError) as error:
+        if on_log is not None:
+            on_log("自动验证：刷新验证页失败（{}）。".format(str(error).splitlines()[0][:120]))
+        return False
+
+
+def _puzzle_blank(frame, stop_event: Optional[object] = None, timeout: float = 4.0) -> bool:
+    """容器在、但验证图始终没有内容。非滑块题一律返回 False。"""
+    try:
+        parts = _find_slider_parts(frame)
+    except Exception:  # noqa: BLE001 - 结构不认识就按「非滑块题」处理
+        return False
+    if parts is None:
+        return False
+    return not _wait_puzzle_ready(parts[0], parts[1], stop_event, None, timeout)
+
+
+def wait_captcha_ready(
+    page: Page,
+    timeout: float = READY_TIMEOUT_SECONDS,
+    stop_event: Optional[object] = None,
+) -> bool:
+    """给人工接管窗口用：验证图是否已经渲染好。
+
+    返回 False 有两种含义：页面上没有验证码，或者图在 ``timeout`` 内都没出来；
+    调用方据此决定要不要刷新一次。
+    """
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    while True:
+        info = _locate_verify_frame(page)
+        if info is None:
+            return False
+        try:
+            parts = _find_slider_parts(info[0])
+        except Exception:  # noqa: BLE001 - 结构不认识时按「可交给人工」处理
+            return True
+        if parts is None:
+            # 点选/旋转等题型没有背景图可等，直接交给人工，别误刷新
+            return True
+        if _element_ready(parts[0]) and _piece_ready(parts[1]):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        if _pause(READY_POLL_SECONDS, stop_event):
+            return False
 
 
 def _wait_with_ticks(
@@ -469,21 +624,99 @@ def _find_small_handle(frame, container, bg_box=None) -> Optional[object]:
     return None
 
 
-def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog]) -> Optional[float]:
-    """匹配缺口，返回**滑块需要拖动的水平距离**（不是缺口坐标）。
+_SLIDE_DETECTOR = None
+_SLIDE_DETECTOR_ERROR = ""
+_SLIDE_DETECTOR_LOCK = threading.Lock()
 
-    这里曾经直接返回缺口在背景图里的中心 x，于是 end_x = 滑块中心 + 缺口中心，
-    每次都多拖了「滑块中心相对背景左边缘的偏移」（抖音是半个滑块宽，约 34px）。
-    实测 A/B：多拖 2/6 通过，扣掉偏移 3/6 通过。所以现在统一换算成位移量。
+
+def _slide_detector():
+    """ddddocr 滑块识别器：模型只加载一次（初始化约 0.7 秒），之后复用。
+
+    换成 ddddocr 是为了替换原来那套 numpy 归一化互相关（NCC）。NCC 只能比
+    灰度纹理，遇到抖音这种「两个坑里选一个」的月牙题，位置算准也不一定过。
     """
-    if not _IMAGE_DEPS_AVAILABLE:
+    global _SLIDE_DETECTOR, _SLIDE_DETECTOR_ERROR
+    if _SLIDE_DETECTOR is not None:
+        return _SLIDE_DETECTOR
+    with _SLIDE_DETECTOR_LOCK:
+        if _SLIDE_DETECTOR is not None:
+            return _SLIDE_DETECTOR
+        try:
+            import ddddocr
+
+            _SLIDE_DETECTOR = ddddocr.DdddOcr(det=False, ocr=False, show_ad=False)
+        except Exception as error:  # noqa: BLE001 - 依赖缺失不能让主流程崩
+            _SLIDE_DETECTOR_ERROR = str(error)
+            _SLIDE_DETECTOR = None
+        return _SLIDE_DETECTOR
+
+
+def _background_scale(bg_bytes: bytes, bg_box) -> float:
+    """截图像素宽度 -> CSS 像素宽度的比例（DPR 不为 1 时必须换算）。"""
+    try:
+        with Image.open(io.BytesIO(bg_bytes)) as shot:
+            if shot.width > 0:
+                return float(bg_box["width"]) / float(shot.width)
+    except Exception:  # noqa: BLE001 - 解不开就按 1:1 处理
+        pass
+    return 1.0
+
+
+def _erase_self_patch(bg_bytes: bytes, bg_box, handle_box) -> bytes:
+    """把「拼图块当前所在位置」从背景截图里抹掉。
+
+    抖音会把拼图块直接画在背景图上（滑块在左端时就是它自己的位置），ddddocr
+    拿它当模板去匹配，命中自己、位移算出来是 0 —— 实机日志里就是
+    「定位缺口中心 x≈34px，需拖动 0px」。旧实现用 numpy 抹这片区域，换成
+    ddddocr 后同样必须抹，否则每次都在原地自匹配。
+    """
+    if not _PIL_AVAILABLE:
+        return bg_bytes
+    scale = _background_scale(bg_bytes, bg_box)
+    try:
+        with Image.open(io.BytesIO(bg_bytes)) as shot:
+            image = shot.convert("RGB")
+        left = int(max(0, (handle_box["x"] - bg_box["x"]) / scale))
+        top = int(max(0, (handle_box["y"] - bg_box["y"]) / scale))
+        right = int(min(image.width, left + handle_box["width"] / scale))
+        bottom = int(min(image.height, top + handle_box["height"] / scale))
+        if right - left < 2 or bottom - top < 2:
+            return bg_bytes
+        ring = image.crop(
+            (
+                max(0, left - 6),
+                max(0, top - 6),
+                min(image.width, right + 6),
+                min(image.height, bottom + 6),
+            )
+        )
+        colors = sorted(ring.getdata(), key=lambda color: color[0] + color[1] + color[2])
+        fill = colors[len(colors) // 2]
+        ImageDraw.Draw(image).rectangle((left, top, right, bottom), fill=fill)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 抹不掉就按原图继续，不让识别崩
+        return bg_bytes
+
+
+def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog]) -> Optional[float]:
+    """用 ddddocr 匹配缺口，返回**滑块需要拖动的水平距离**（不是缺口坐标）。
+
+    ddddocr 的 ``slide_match`` 返回匹配框 ``[x1, y1, x2, y2]``（背景图像素坐标），
+    取框中心再换算成 CSS 像素，减去「滑块中心相对背景左边缘的偏移」才是真正要拖的距离。
+    """
+    detector = _slide_detector()
+    if detector is None:
+        if on_log:
+            on_log("自动验证：ddddocr 不可用（{}），转人工。".format(_SLIDE_DETECTOR_ERROR[:120]))
         return None
     try:
         bg_box = bg_element.bounding_box()
         handle_box = handle_element.bounding_box()
         if not bg_box or not handle_box:
             return None
-        # 先把滑块从背景图上藏起来，避免模板匹配命中滑块自身
+        # 先把滑块从背景里藏起来，免得 ddddocr 匹配到滑块自己
         _hide_handle(handle_element, True)
         try:
             bg_bytes = bg_element.screenshot()
@@ -492,208 +725,33 @@ def _locate_gap_x(page, bg_element, handle_element, on_log: Optional[VerifyLog])
         piece_bytes = handle_element.screenshot()
         if not bg_bytes or not piece_bytes:
             return None
+        # 隐藏不一定生效（拼图块可能画在背景 canvas 上），再把那片区域直接抹掉
+        bg_bytes = _erase_self_patch(bg_bytes, bg_box, handle_box)
 
-        bg_gray = _decode_gray(bg_bytes)
-        piece_gray = _decode_gray(piece_bytes)
-        piece_rgb = _decode_rgb(piece_bytes)
-        if bg_gray is None or piece_gray is None or piece_rgb is None:
-            return None
-        bg_h, bg_w = bg_gray.shape
-        piece_h, piece_w = piece_gray.shape
-        if piece_h >= bg_h or piece_w >= bg_w:
-            return None
-
-        scale = 1.0
-        try:
-            if bg_w > 0:
-                scale = float(bg_box["width"]) / float(bg_w)
-        except (TypeError, ValueError, ZeroDivisionError):
-            scale = 1.0
-
-        # 关键：把滑块自己所占的那块从背景截图里抹掉。
-        # 只把 handle 设成 visibility:hidden 是不够的——拼图块很多时候并不在
-        # handle 元素里，截图上还留着它，模板于是命中「自己」，算出来的位移接近 0
-        # （实测失败样本里 gap 全是 0.1~6px）。
-        _erase_region(
-            bg_gray,
-            (handle_box["x"] - bg_box["x"]) / scale,
-            (handle_box["y"] - bg_box["y"]) / scale,
-            handle_box["width"] / scale,
-            handle_box["height"] / scale,
-        )
-
-        # 滑块截图是白底（不是透明），白底会在匹配里占掉一半权重，把结果拉到
-        # 亮区/平滑区去。这里把块外的像素填成块内均值：不贡献方差，也就不再干扰。
-        body = _body_mask(piece_rgb)
-        if int(body.sum()) < 600:
+        result = detector.slide_match(piece_bytes, bg_bytes, simple_target=True)
+        box = (result or {}).get("target") if isinstance(result, dict) else None
+        if not box or len(box) < 4:
             if on_log:
-                on_log("自动验证：滑块图里没找到有效图形，跳过本次尝试。")
+                on_log("自动验证：ddddocr 没有给出缺口位置，跳过本次尝试。")
             return None
-        piece_filled = np.where(body, piece_gray, float(piece_gray[body].mean()))
-
-        matched = _match_coarse_fine(bg_gray, piece_filled)
-        if matched is None:
-            return None
-        gap_center_img, score = matched
-
-        gap_center_css = gap_center_img * scale
+        x1, y1 = float(box[0]), float(box[1])
+        x2, y2 = float(box[2]), float(box[3])
+        scale = _background_scale(bg_bytes, bg_box)
+        gap_center_css = (x1 + x2) / 2.0 * scale
+        box_width_css = max(1.0, (x2 - x1) * scale)
         # 滑块中心相对背景左边缘的偏移（CSS 像素）
         start_offset = (handle_box["x"] + handle_box["width"] / 2.0) - bg_box["x"]
         distance = gap_center_css - start_offset
         if on_log:
-            confidence = "较高" if score >= 0.5 else "较低"
             on_log(
-                "自动验证：缺口匹配置信度{}（{:.2f}），定位缺口 x≈{:.0f}px，"
-                "需拖动 {:.0f}px。".format(
-                    confidence, score, gap_center_css, distance
-                )
+                "自动验证：ddddocr 定位缺口中心 x≈{:.0f}px（框宽 {:.0f}px），"
+                "需拖动 {:.0f}px。".format(gap_center_css, box_width_css, distance)
             )
         return distance
-    except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError, RuntimeError):
+    except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError, RuntimeError) as error:
+        if on_log:
+            on_log("自动验证：ddddocr 识别出错（{}）。".format(str(error).splitlines()[0][:120]))
         return None
-
-
-def _decode_gray(data: bytes):
-    """把 PNG 截图解码成 float32 灰度矩阵。"""
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            gray = image.convert("L")
-            return np.asarray(gray, dtype=np.float32)
-    except Exception:
-        return None
-
-
-def _decode_rgb(data: bytes):
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            return np.asarray(image.convert("RGB"), dtype=np.uint8)
-    except Exception:
-        return None
-
-
-def _erase_region(gray, x: float, y: float, width: float, height: float) -> None:
-    """把背景截图里的一块按左右两侧的颜色插值抹平（原地改写）。
-
-    用来消掉「滑块自身」：否则模板匹配会命中它自己，算出的位移接近 0。
-    """
-    h, w = gray.shape
-    x0 = int(max(0, min(w - 1, round(x))))
-    y0 = int(max(0, min(h - 1, round(y))))
-    x1 = int(max(x0 + 1, min(w, round(x + width))))
-    y1 = int(max(y0 + 1, min(h, round(y + height))))
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        return
-    left = gray[y0:y1, max(0, x0 - 2) : min(w, x0 + 1)]
-    right = gray[y0:y1, max(0, x1 - 1) : min(w, x1 + 2)]
-    if left.size == 0 and right.size == 0:
-        return
-    if left.size == 0:
-        left = right
-    if right.size == 0:
-        right = left
-    left_col = left.mean(axis=1, keepdims=True)
-    right_col = right.mean(axis=1, keepdims=True)
-    ramp = np.linspace(0.0, 1.0, x1 - x0).reshape(1, -1)
-    gray[y0:y1, x0:x1] = left_col * (1.0 - ramp) + right_col * ramp
-
-
-def _body_mask(rgb, white_threshold: int = 244):
-    """把白底 flood fill 掉，返回拼图块本体的布尔 mask。
-
-    Playwright 的元素截图会把透明背景合成成白色，So 模板里会有一大块 255。
-    """
-    if rgb is None or rgb.size == 0:
-        return None
-    near_white = (rgb >= white_threshold).all(axis=2)
-    h, w = near_white.shape
-    background = np.zeros((h, w), dtype=bool)
-    queue = deque()
-    for x in range(w):
-        for y in (0, h - 1):
-            if near_white[y, x] and not background[y, x]:
-                background[y, x] = True
-                queue.append((y, x))
-    for y in range(h):
-        for x in (0, w - 1):
-            if near_white[y, x] and not background[y, x]:
-                background[y, x] = True
-                queue.append((y, x))
-    while queue:
-        y, x = queue.popleft()
-        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            ny, nx = y + dy, x + dx
-            if 0 <= ny < h and 0 <= nx < w and near_white[ny, nx] and not background[ny, nx]:
-                background[ny, nx] = True
-                queue.append((ny, nx))
-    return ~background
-
-
-def _ncc_map(array, template):
-    """归一化互相关（NCC）匹配图，返回形状 (H-ph+1, W-pw+1)。"""
-    template_h, template_w = template.shape
-    array_h, array_w = array.shape
-    if template_h > array_h or template_w > array_w:
-        return None
-    t_zero = template - template.mean()
-    t_norm = float(np.sqrt((t_zero ** 2).sum()))
-    if t_norm <= 1e-6:
-        return None
-    windows = sliding_window_view(array, (template_h, template_w))
-    w_zero = windows - windows.mean(axis=(2, 3), keepdims=True)
-    w_norm = np.sqrt((w_zero ** 2).sum(axis=(2, 3)))
-    numerator = (w_zero * t_zero).sum(axis=(2, 3))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        scores = numerator / np.maximum(w_norm * t_norm, 1e-6)
-    return np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
-
-
-def _match_coarse_fine(array, template, factor: int = 4):
-    """先降采样粗定位，再在全分辨率局部精修；返回 (缺口中心x, 分数)。"""
-    array_h, array_w = array.shape
-    template_h, template_w = template.shape
-
-    def _full_search():
-        scores = _ncc_map(array, template)
-        if scores is None:
-            return None
-        index_y, index_x = np.unravel_index(int(np.argmax(scores)), scores.shape)
-        return (index_x + template_w / 2.0, float(scores[index_y, index_x]))
-
-    if min(array_h, array_w) < 160 or min(template_h, template_w) < factor * 2:
-        return _full_search()
-
-    coarse_h, coarse_w = array_h // factor, array_w // factor
-    if coarse_h < 8 or coarse_w < 8:
-        return _full_search()
-    coarse = array[: coarse_h * factor, : coarse_w * factor].reshape(
-        coarse_h, factor, coarse_w, factor
-    ).mean(axis=(1, 3))
-
-    piece_h, piece_w = max(1, template_h // factor), max(1, template_w // factor)
-    if piece_h >= coarse_h or piece_w >= coarse_w:
-        return _full_search()
-    piece_coarse = template[: piece_h * factor, : piece_w * factor].reshape(
-        piece_h, factor, piece_w, factor
-    ).mean(axis=(1, 3))
-
-    coarse_scores = _ncc_map(coarse, piece_coarse)
-    if coarse_scores is None:
-        return _full_search()
-    coarse_y, coarse_x = np.unravel_index(int(np.argmax(coarse_scores)), coarse_scores.shape)
-    approx_x = coarse_x * factor
-
-    radius = factor * 3
-    x_low = max(0, approx_x - radius)
-    x_high = min(array_w - template_w, approx_x + radius)
-    if x_high <= x_low:
-        return (approx_x + template_w / 2.0, float(coarse_scores[coarse_y, coarse_x]))
-
-    window = array[:, x_low : x_high + template_w]
-    scores = _ncc_map(window, template)
-    if scores is None:
-        return (approx_x + template_w / 2.0, float(coarse_scores[coarse_y, coarse_x]))
-    index_y, index_x = np.unravel_index(int(np.argmax(scores)), scores.shape)
-    return (x_low + index_x + template_w / 2.0, float(scores[index_y, index_x]))
 
 
 def _hide_handle(handle_element, hidden: bool) -> None:
