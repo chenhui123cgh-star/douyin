@@ -480,6 +480,9 @@ class MainWindow(QMainWindow):
         # 这里不动全局 QSS（全局样式由 main.py 启动时统一应用，避免覆盖测试环境样式）。
         self._apply_component_theme()
         self._theme_bootstrapped = False
+        # 启动即驻留托盘（图标用项目 logo）。以前只在「点关闭」时才建，
+        # 用户会以为窗口开着时程序没有托盘入口；幂等，不影响关闭收托盘与任务提醒。
+        self._ensure_tray_icon()
 
     def showEvent(self, event) -> None:
         """首次显示后再刷一次组件级配色。
@@ -2418,15 +2421,14 @@ class MainWindow(QMainWindow):
             return self._tray_icon
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return None
-        icon = QApplication.windowIcon()
+        # 托盘图标固定用项目 logo：脚本直建窗口时窗口图标可能为空，
+        # 而 logo 才是产品识别度来源；拿不到才逐级退回窗口/应用图标。
+        asset = Path(__file__).parent / "assets" / "whale.ico"
+        icon = QIcon(str(asset)) if asset.exists() else QIcon()
+        if icon.isNull():
+            icon = QApplication.windowIcon()
         if icon.isNull():
             icon = self.windowIcon()
-        if icon.isNull():
-            # 兜底读图标文件：窗口图标没设上（例如从脚本里直接建窗口）时，
-            # 这里不补一个托盘就没有图标可用，关闭窗口会变成直接退出。
-            asset = Path(__file__).parent / "assets" / "whale.ico"
-            if asset.exists():
-                icon = QIcon(str(asset))
         if icon.isNull():
             return None
         self._tray_icon = QSystemTrayIcon(icon, self)
