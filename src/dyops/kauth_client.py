@@ -62,7 +62,10 @@ class KauthClient:
         if self._sdk is not None:
             return True
         if not (self._config.kauth_program_id and self._config.kauth_program_secret):
-            self._last_error = "未配置 Kauth programId / programSecret"
+            self._last_error = (
+                "商户凭据缺失：先运行 tools/seal_kauth_secret.py 生成密钥模块，"
+                "或设置环境变量 DYOPS_KAUTH_SECRET 后重启程序"
+            )
             return False
         try:
             from .kauth import Kauth  # type: ignore

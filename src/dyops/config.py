@@ -168,6 +168,27 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _read_program_secret() -> str:
+    """取 Kauth 商户密钥：源码里不再写明文。
+
+    顺序：环境变量 ``DYOPS_KAUTH_SECRET``（临时排障、CI 构建）→ 构建期生成的
+    ``_kauth_secret`` 模块（``tools/seal_kauth_secret.py`` 生成，已被 .gitignore 排除）。
+    两处都没有就返回空串，由 ``KauthClient.available()`` 给出「商户密钥缺失」的明确提示，
+    不会带着空密钥去发请求。
+    """
+    env = os.environ.get("DYOPS_KAUTH_SECRET", "").strip()
+    if env:
+        return env
+    try:
+        from ._kauth_secret import reveal
+    except Exception:  # noqa: BLE001 - 没生成过密封模块属于正常情况
+        return ""
+    try:
+        return str(reveal())
+    except Exception:  # noqa: BLE001 - 模块内容损坏时同样退回空串
+        return ""
+
+
 @dataclass(frozen=True)
 class AppConfig:
     database_path: Path = DATABASE_PATH
@@ -182,7 +203,8 @@ class AppConfig:
     # Kauth 网络验证配置（从商户后台获取后填入）
     kauth_api_domain: str = "https://api.kauth.cn"
     kauth_program_id: str = "2114227220760637442"
-    kauth_program_secret: str = "0utYmvaBhdxznhqK"
+    # 商户密钥不进源码：见 _read_program_secret()（环境变量 → 密封模块）
+    kauth_program_secret: str = field(default_factory=_read_program_secret)
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
     kauth_platform_type: str = "python_pc"
     app_version: str = "1.0.0"  # 本地版本号，与Kauth后台版本号对比，小于则提示更新

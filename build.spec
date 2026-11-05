@@ -51,6 +51,15 @@ hiddenimports = playwright_hidden + [
     "dyops.auto_verify",
 ]
 
+# 商户密钥密封模块：只有生成过（python tools\seal_kauth_secret.py）才收集，
+# 没生成时不写进 hiddenimports，避免 PyInstaller 报「模块不存在」。
+_secret_module = SRC_ROOT / "dyops" / "_kauth_secret.py"
+if _secret_module.is_file():
+    hiddenimports.append("dyops._kauth_secret")
+else:
+    print("[warn] 没找到 dyops/_kauth_secret.py：打包产物将缺少商户密钥，"
+          "启动会提示「商户密钥缺失」。先跑 tools\\seal_kauth_secret.py。")
+
 excludes = [
     "tkinter",
     "matplotlib",
