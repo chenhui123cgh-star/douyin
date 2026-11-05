@@ -28,6 +28,7 @@ python run_app.py
 ```powershell
 cd E:\抖鲸私信助手
 python -m pip install -r requirements.txt
+python tools\fetch_browser.py    # 下载随包浏览器内核（仓库里不带；私有仓库要先 set GITHUB_TOKEN=你的token；详见 docs/浏览器内核与token说明.md）
 python run_app.py
 ```
 
