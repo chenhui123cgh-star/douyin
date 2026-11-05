@@ -642,7 +642,11 @@ class MainWindow(QMainWindow):
     def _select_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
-        if self.stack.widget(index) is self.video_page:
+        if self.stack.widget(index) is self.overview_page:
+            # 概览页只在切进来时重算一次；后台靠它自己的 60 秒定时器，
+            # 页面不可见时定时器不查库。
+            self.overview_page.refresh()
+        elif self.stack.widget(index) is self.video_page:
             task_id = self.video_page.active_result_task_id()
             if task_id or self._video_refresh_dirty:
                 self.refresh_video_results(task_id)
