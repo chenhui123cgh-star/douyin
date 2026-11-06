@@ -87,9 +87,9 @@ def main() -> int:
     tables = load_source()
     for kind in KINDS:
         rows = tables.get(kind) or {}
-        dropped = [key for key in rows if key in REMOTE_ALIASES]
-        for key in dropped:
-            rows.pop(key, None)
+        dropped = [alias for alias in rows if alias in REMOTE_ALIASES]
+        for alias in dropped:
+            rows.pop(alias, None)
         tables[kind] = rows
         if dropped:
             print("{:<16} 剔除远程关键项 {} 条".format(kind, len(dropped)))
