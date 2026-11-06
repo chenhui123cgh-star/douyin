@@ -51,13 +51,17 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(sk.sel("nu.like_1"), "[data-e2e='video-player-like']")
 
     def test_cipher_roundtrip(self):
-        rows = {"pm.send_btn": ".x-send", "pm.editor": "#editor"}
+        rows = {"pm.dialog": "[data-e2e='im-dialog']", "pm.row": "[data-e2e='conversation-item']"}
         blob = _encrypt(rows, TEST_KEY)
         with mock.patch.object(sk, "_cipher_blobs", return_value={"private_message": blob}):
             self.assertTrue(sk.install(TEST_KEY))
         self.assertEqual(sk.status(), "cipher")
+        self.assertEqual(sk.sel("pm.dialog"), "[data-e2e='im-dialog']")
+        self.assertEqual(sk.sel("pm.row"), "[data-e2e='conversation-item']")
+        # 关键项只认服务端下发，不读本地密文
+        self.assertEqual(sk.sel("pm.send_btn"), sk.UNAVAILABLE)
+        self.assertEqual(sk.install_remote({"pm.send_btn": ".x-send"}), 1)
         self.assertEqual(sk.sel("pm.send_btn"), ".x-send")
-        self.assertEqual(sk.sel("pm.editor"), "#editor")
 
     def test_cipher_routes_collect_and_nurture_aliases(self):
         blobs = {
@@ -99,13 +103,13 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(state, "plain")
 
     def test_plain_can_be_disabled(self):
-        rows = {"pm.send_btn": ".x"}
+        rows = {"pm.dialog": "[data-e2e='im-dialog']"}
         blob = _encrypt(rows, TEST_KEY)
         with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
                 mock.patch.object(sk, "_cipher_blobs", return_value={"private_message": blob}):
             state = sk.bootstrap(lambda name: TEST_KEY)
         self.assertEqual(state, "cipher")
-        self.assertEqual(sk.sel("pm.send_btn"), ".x")
+        self.assertEqual(sk.sel("pm.dialog"), "[data-e2e='im-dialog']")
 
     def test_no_key_source(self):
         with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}):
@@ -122,14 +126,14 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("网络断了", sk.detail())
 
     def test_key_accepts_base64(self):
-        rows = {"pm.send_btn": ".y"}
+        rows = {"pm.row": "[data-e2e='conversation-item']"}
         raw_key = bytes(range(32))
         key_hex = raw_key.hex()
         blob = _encrypt(rows, key_hex)
         b64 = base64.b64encode(raw_key).decode("ascii")
         with mock.patch.object(sk, "_cipher_blobs", return_value={"private_message": blob}):
             self.assertTrue(sk.install(b64))
-        self.assertEqual(sk.sel("pm.send_btn"), ".y")
+        self.assertEqual(sk.sel("pm.row"), "[data-e2e='conversation-item']")
 
 
 if __name__ == "__main__":

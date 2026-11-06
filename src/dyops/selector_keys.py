@@ -29,10 +29,26 @@ UNAVAILABLE = "[data-dyops-unavailable]"
 # 远程变量里存密钥的 key 名
 KEY_VAR = "dyops.key"
 
+# 服务端下发的关键选择器（远程函数 dyops_selectors_v1）。
+# 这些别名在打包产物里不再保存本地明文/密文：拿不到服务端下发就查不到元素，
+# 私信发送与评论采集会「点了没反应」。源码环境走明文表，开发不受影响。
+REMOTE_ALIASES = frozenset(
+    (
+        "pm.send_btn",
+        "pm.send_btn_svg",
+        "pm.msg_input",
+        "pm.editor",
+        "pm.editor_textarea",
+        "pm.editor_placeholder",
+        "cl.comment_region",
+    )
+)
+
 # 三张表的种类名，与 selector_tables.py / selector_tables_src.py 的常量同名
 KINDS = ("private_message", "collect", "nurture")
 
 _TABLES: Dict[str, "SelectorTable"] = {}
+_REMOTE: Dict[str, str] = {}
 _STATUS = "uninitialized"
 _DETAIL = ""
 
@@ -69,11 +85,36 @@ def sel(alias: str, default: str = UNAVAILABLE) -> str:
     """
     if _STATUS == "uninitialized" and _plain_allowed():
         install_plain()
+    if alias in REMOTE_ALIASES:
+        if alias in _REMOTE:
+            return _REMOTE[alias]
+        # 打包产物不回退本地：关键项必须由服务端下发，否则就是静默失灵。
+        if _STATUS != "plain":
+            return default
     kind = alias.split(".", 1)[0] if "." in alias else ""
     table = _TABLES.get(_kind_of(kind))
     if table is None:
         return default
     return table.get(alias, default)
+
+
+def install_remote(rows: Any) -> int:
+    """装入服务端下发的关键选择器，只接受已知别名，返回装入条数。"""
+    global _REMOTE
+    if not isinstance(rows, dict):
+        return 0
+    cleaned = {
+        str(key): str(value)
+        for key, value in rows.items()
+        if str(key) in REMOTE_ALIASES and isinstance(value, str) and value.strip()
+    }
+    _REMOTE = cleaned
+    return len(cleaned)
+
+
+def remote_count() -> int:
+    """已装入的远程关键选择器条数。"""
+    return len(_REMOTE)
 
 
 def _kind_of(prefix: str) -> str:
@@ -242,5 +283,6 @@ def reset() -> None:
     """清空已装载的表（测试用）。"""
     global _STATUS, _DETAIL
     _TABLES.clear()
+    _REMOTE.clear()
     _STATUS = "uninitialized"
     _DETAIL = ""

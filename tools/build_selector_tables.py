@@ -35,6 +35,20 @@ SRC = ROOT / "src" / "dyops" / "selector_tables_src.py"
 OUT = ROOT / "src" / "dyops" / "selector_tables.py"
 KINDS = ("PRIVATE_MESSAGE", "COLLECT", "NURTURE")
 
+# 与 src/dyops/selector_keys.py 的 REMOTE_ALIASES 保持一致。
+# 这些关键项不进打包密文，改由远程函数 dyops_selectors_v1 下发。
+REMOTE_ALIASES = frozenset(
+    (
+        "pm.send_btn",
+        "pm.send_btn_svg",
+        "pm.msg_input",
+        "pm.editor",
+        "pm.editor_textarea",
+        "pm.editor_placeholder",
+        "cl.comment_region",
+    )
+)
+
 
 def load_source() -> dict:
     spec = importlib.util.spec_from_file_location("selector_tables_src", SRC)
@@ -71,6 +85,14 @@ def main() -> int:
         return 2
 
     tables = load_source()
+    for kind in KINDS:
+        rows = tables.get(kind) or {}
+        dropped = [key for key in rows if key in REMOTE_ALIASES]
+        for key in dropped:
+            rows.pop(key, None)
+        tables[kind] = rows
+        if dropped:
+            print("{:<16} 剔除远程关键项 {} 条".format(kind, len(dropped)))
     lines = [
         '"""选择器密文表 —— 由 tools/build_selector_tables.py 生成，请勿手改。',
         "",

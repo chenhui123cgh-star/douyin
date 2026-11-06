@@ -25,6 +25,9 @@ COMMENT_TICKET_FUNCTION = "dyops_comment_ticket_v1"
 MESSAGE_TICKET_FUNCTION = "dyops_message_ticket_v1"
 NURTURE_TICKET_FUNCTION = "dyops_nurture_ticket_v1"
 
+# 关键选择器的远程下发函数（后台「远程函数」建，开启校验登录）。
+SELECTOR_FUNCTION = "dyops_selectors_v1"
+
 # 启动闸门用的两个远程变量（后台「远程变量」里建，保持“校验登录”开启）。
 MIN_VERSION_VAR = "dyops.min_version"
 KILL_SWITCH_VAR = "dyops.kill_switch"
@@ -257,6 +260,31 @@ class KauthClient:
             "min_version": str(self.remote_var(MIN_VERSION_VAR) or "").strip(),
             "kill_switch": str(self.remote_var(KILL_SWITCH_VAR) or "").strip(),
         }
+
+    # ---------------------------------------------------- 关键选择器（远程下发）
+    def fetch_remote_selectors(self) -> dict:
+        """从 dyops_selectors_v1 取关键选择器；失败返回空字典（功能静默失灵）。"""
+        if self._sdk is None:
+            return {}
+        try:
+            response = self._sdk.callFunction(SELECTOR_FUNCTION, [])
+        except Exception:  # noqa: BLE001 - 拿不到就不装，交给调用方降级
+            return {}
+        if not getattr(response, "success", False):
+            return {}
+        raw = getattr(response, "result", None)
+        if not isinstance(raw, str) or not raw:
+            return {}
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            return {}
+        rows = payload.get("selectors")
+        if not isinstance(rows, dict):
+            return {}
+        return {str(k): v for k, v in rows.items() if isinstance(v, str) and v.strip()}
 
     def fetch_video_ticket(self) -> dict:
         """Fetch and validate the short-lived keyword-video authorization ticket."""
