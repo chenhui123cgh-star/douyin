@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import platform
 import sys
 import time
@@ -99,14 +100,41 @@ def evaluate_startup_gate(
     return True, ""
 
 
+def _machine_guid() -> str:
+    """Windows 安装时生成的机器 GUID：重装系统才变，换网卡/改主机名不变。"""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Cryptography",
+            0,
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            return str(value or "").strip()
+    except Exception:  # noqa: BLE001 - 读不到就走兜底
+        return ""
+
+
 def _generate_device_id() -> str:
-    """基于硬件信息生成稳定的设备 ID。"""
-    mac = ":".join(
-        "{:02x}".format((uuid.getnode() >> elements) & 0xFF)
-        for elements in range(0, 2 * 6, 2)
-    )[::-1]
-    raw = "".join([platform.node(), platform.system(), platform.processor(), mac])
-    return hashlib.md5(raw.encode()).hexdigest()
+    """稳定的设备 ID：优先机器 GUID，取不到再用 MAC + 主机名兜底。
+
+    主因子与主机名、网卡、处理器无关，换硬件/改主机名不会掉绑；
+    只有重装系统才会变，这是可接受的代价。
+    """
+    seed = _machine_guid()
+    if not seed:
+        mac = ":".join(
+            "{:02x}".format((uuid.getnode() >> shift) & 0xFF)
+            for shift in range(40, -8, -8)
+        )
+        seed = "|".join(
+            part for part in (mac, platform.node(), platform.system()) if part
+        )
+    return hashlib.md5(seed.encode("utf-8")).hexdigest()
 
 
 @dataclass
