@@ -142,6 +142,31 @@ def _setup_auth_logging(log_dir: Path) -> None:
     logger.propagate = False
 
 
+def _forced_update_dialog(update_url: str) -> None:
+    """强制更新弹窗：只有「立即更新」或「确定」，没有继续使用的入口。"""
+    import webbrowser
+
+    box = QMessageBox(None)
+    box.setWindowTitle("需要更新")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setText("当前版本已停用，请更新到最新版本后再使用。")
+    # 去掉右上角关闭按钮，不给“先关掉再说”的入口。
+    box.setWindowFlags(
+        Qt.WindowType.Dialog
+        | Qt.WindowType.CustomizeWindowHint
+        | Qt.WindowType.WindowTitleHint
+    )
+    if update_url:
+        box.setStandardButtons(QMessageBox.StandardButton.Yes)
+        box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
+        box.exec()
+        webbrowser.open(update_url)
+    else:
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("确定")
+        box.exec()
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
@@ -187,7 +212,6 @@ def main() -> int:
         return 3
 
     expire_text = ""
-    need_update = False
     notice_text = ""
     access_guard = None
     if kauth.available():
@@ -210,28 +234,7 @@ def main() -> int:
         gate_policy = kauth.startup_policy()
         gate_ok, _ = evaluate_startup_gate(gate_policy, config.app_version)
         if not gate_ok:
-            import webbrowser
-
-            update_url = str(gate_policy.get("download_url") or "").strip()
-            box = QMessageBox(None)
-            box.setWindowTitle("需要更新")
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText("当前版本已停用，请更新到最新版本后再使用。")
-            # 强制更新：去掉右上角关闭按钮，不给“先关掉再说”的入口。
-            box.setWindowFlags(
-                Qt.WindowType.Dialog
-                | Qt.WindowType.CustomizeWindowHint
-                | Qt.WindowType.WindowTitleHint
-            )
-            if update_url:
-                box.setStandardButtons(QMessageBox.StandardButton.Yes)
-                box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
-                box.exec()
-                webbrowser.open(update_url)
-            else:
-                box.setStandardButtons(QMessageBox.StandardButton.Ok)
-                box.button(QMessageBox.StandardButton.Ok).setText("确定")
-                box.exec()
+            _forced_update_dialog(str(gate_policy.get("download_url") or "").strip())
             logging.getLogger("dyops.auth").info("[启动闸门] blocked")
             return 6
 
@@ -331,6 +334,14 @@ def main() -> int:
             upd = {"has_update": False, "error": str(e)}
         window.check_update_btn.setText("检查更新")
         window.check_update_btn.setEnabled(True)
+        if kauth.available():
+            policy = kauth.startup_policy()
+            blocked, _ = evaluate_startup_gate(policy, config.app_version)
+            if blocked:
+                _forced_update_dialog(str(policy.get("download_url") or "").strip())
+                logging.getLogger("dyops.auth").info("[启动闸门] blocked")
+                app.quit()
+                return
         if upd.get("error"):
             QMessageBox.critical(None, "检查更新", "错误：" + upd["error"])
             return
@@ -408,26 +419,6 @@ def main() -> int:
             except Exception:
                 pass
 
-        if need_update:
-            from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
-            from PySide6.QtCore import Qt
-            overlay = QFrame(window._active_surface.parentWidget())
-            overlay.setStyleSheet("background:rgba(15,23,42,0.92);")
-            ol = QVBoxLayout(overlay); ol.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lock = QLabel("🔒")
-            lock.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lock.setStyleSheet("font-size:48px;color:#94a3b8;")
-            msg = QLabel("请更新后再使用")
-            msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            msg.setStyleSheet("color:white;font-size:16px;font-weight:600;margin-top:12px;")
-            sub = QLabel("点击右上角立即更新下载新版本")
-            sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            sub.setStyleSheet("color:#94a3b8;font-size:12px;margin-top:6px;")
-            ol.addWidget(lock); ol.addWidget(msg); ol.addWidget(sub)
-            overlay.setGeometry(window.rect())
-            overlay.show()
-            overlay.raise_()
-
         from PySide6.QtCore import QTimer
 
         # 连续失败次数：网络抖动不能当成到期处理（以前一超时就弹「已过期」并强退）
@@ -456,44 +447,22 @@ def main() -> int:
             QTimer.singleShot(60000, _check_expire)
         QTimer.singleShot(60000, _check_expire)
 
-        # 每小时静默检查更新
-        def _ask_update(upd) -> bool:
-            """更新弹窗只有「立即更新」和关闭；点关闭视为不更新，直接退出程序。
-
-            返回 True 表示点了立即更新，False 表示用户关闭了弹窗（调用方需停止循环）。
-            """
-            import webbrowser
-            box = QMessageBox(None)
-            box.setWindowTitle("发现新版本")
-            box.setIcon(QMessageBox.Icon.NoIcon)
-            box.setText("发现新版本 {}，请更新后再使用".format(upd.get("version", "")))
-            description = str(upd.get("description") or "").strip()
-            if description:
-                box.setInformativeText("更新内容：\n" + description[:800])
-            box.setStandardButtons(QMessageBox.StandardButton.Yes)
-            box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
-            if box.exec() == QMessageBox.StandardButton.Yes:
-                url = kauth.get_update_download_url(upd.get("version", ""))
-                if url:
-                    webbrowser.open(url)
-                else:
-                    QMessageBox.information(None, "提示", "暂未提供下载地址，请稍后再试。")
-                return True
-            # 点右上角关闭 / 按 Esc：强制退出
-            app.quit()
-            return False
-
+        # 每小时静默复查一次：强制更新 / 最低版本 / 紧急开关。
+        # 与启动闸门用同一套判断，不再单独看脚本版本，避免两套标准打架。
         def _hourly_update_check():
-            keep_running = True
+            policy = {}
+            blocked = False
             try:
-                upd = kauth.check_update()
-                if upd.get("has_update"):
-                    keep_running = _ask_update(upd)
+                policy = kauth.startup_policy()
+                blocked, _ = evaluate_startup_gate(policy, config.app_version)
             except Exception:
-                pass
-            finally:
-                if keep_running:
-                    QTimer.singleShot(3600000, _hourly_update_check)
+                blocked = False
+            if blocked:
+                _forced_update_dialog(str(policy.get("download_url") or "").strip())
+                logging.getLogger("dyops.auth").info("[启动闸门] blocked")
+                app.quit()
+                return
+            QTimer.singleShot(3600000, _hourly_update_check)
         QTimer.singleShot(3600000, _hourly_update_check)
 
     return app.exec()
