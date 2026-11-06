@@ -293,7 +293,10 @@ class Kauth:
                     "code": str(responseJson["code"]),
                     "msg": responseJson["msg"],
                     "success": responseJson["code"] == 200,
-                    "data": None
+                    "data": None,
+                    # 追踪字段：授权日志里定位一次调用时用，旧版响应没有则为空。
+                    "traceId": responseJson.get("traceId", ""),
+                    "respTime": responseJson.get("respTime", ""),
                 }
                 if responseDataJsonStr:
                     try:
@@ -1087,7 +1090,9 @@ class Kauth:
             code=int(httpResult["code"]),
             msg=httpResult["msg"],
             success=httpResult["success"],
-            result=""
+            result="",
+            traceId=httpResult.get("traceId", ""),
+            respTime=httpResult.get("respTime", ""),
         )
 
         if httpResult["success"] and httpResult["data"] is not None and httpResult["data"].get("result") is not None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from datetime import datetime
@@ -103,6 +104,8 @@ class MainWindow(QMainWindow):
         comment_ticket_provider: Optional[Callable[[], dict]] = None,
         message_ticket_provider: Optional[Callable[[], dict]] = None,
         nurture_ticket_provider: Optional[Callable[[], dict]] = None,
+        ticket_signer: Optional[Callable[[float], str]] = None,
+        ticket_verifier: Optional[Callable[[float, str], bool]] = None,
     ) -> None:
         super().__init__()
         self.database = database
@@ -112,6 +115,9 @@ class MainWindow(QMainWindow):
         self._comment_ticket_provider = comment_ticket_provider
         self._message_ticket_provider = message_ticket_provider
         self._nurture_ticket_provider = nurture_ticket_provider
+        # 票据落库签名：正常环境由 main 注入，源码/无密钥时保持 None（不签名也不校验）。
+        self._ticket_signer = ticket_signer
+        self._ticket_verifier = ticket_verifier
         self._message_ticket_lease = None
         if message_ticket_provider is not None:
             ticket_setting = "kauth.message_ticket_expires_at"
@@ -119,6 +125,10 @@ class MainWindow(QMainWindow):
             def persist_message_ticket(seconds):
                 expires_at = datetime.now(timezone.utc).timestamp() + seconds
                 self.database.set_setting(ticket_setting, str(expires_at))
+                self.database.set_setting(
+                    ticket_setting + ".sig",
+                    self._ticket_signer(expires_at) if self._ticket_signer else "",
+                )
 
             self._message_ticket_lease = VideoTicketLease(
                 message_ticket_provider,
@@ -127,6 +137,10 @@ class MainWindow(QMainWindow):
             )
             try:
                 saved_expiry = float(self.database.get_setting(ticket_setting, "0"))
+                saved_sig = self.database.get_setting(ticket_setting + ".sig", "")
+                if self._ticket_verifier and not self._ticket_verifier(saved_expiry, saved_sig):
+                    # 签名对不上（手改了到期时间）→ 当作没有票据，重新取票。
+                    saved_expiry = 0.0
                 remaining = saved_expiry - datetime.now(timezone.utc).timestamp()
                 self._message_ticket_lease.restore(remaining)
             except (TypeError, ValueError):
@@ -138,6 +152,10 @@ class MainWindow(QMainWindow):
             def persist_nurture_ticket(seconds):
                 expires_at = datetime.now(timezone.utc).timestamp() + seconds
                 self.database.set_setting(ticket_setting, str(expires_at))
+                self.database.set_setting(
+                    ticket_setting + ".sig",
+                    self._ticket_signer(expires_at) if self._ticket_signer else "",
+                )
 
             self._nurture_ticket_lease = VideoTicketLease(
                 nurture_ticket_provider,
@@ -146,6 +164,9 @@ class MainWindow(QMainWindow):
             )
             try:
                 saved_expiry = float(self.database.get_setting(ticket_setting, "0"))
+                saved_sig = self.database.get_setting(ticket_setting + ".sig", "")
+                if self._ticket_verifier and not self._ticket_verifier(saved_expiry, saved_sig):
+                    saved_expiry = 0.0
                 remaining = saved_expiry - datetime.now(timezone.utc).timestamp()
                 self._nurture_ticket_lease.restore(remaining)
             except (TypeError, ValueError):
@@ -2305,8 +2326,12 @@ class MainWindow(QMainWindow):
         surface: Optional[QWidget] = None,
     ) -> None:
         # 第二道校验：启动时那次登录判断之外，任务真正要跑之前再核一次会话。
-        # 只补一处跳转不足以让任务跑起来。
-        if self._access is not None:
+        # 只补一处跳转不足以让任务跑起来。打包产物里校验对象缺失一律按未授权处理。
+        if self._access is None:
+            if getattr(sys, "frozen", False):
+                self._show_warning("无法启动任务", "授权校验未就绪，请重新登录后再试。")
+                return
+        else:
             allowed, reason = self._access.allow()
             if not allowed:
                 self._show_warning("无法启动任务", reason)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -11,12 +12,13 @@ from .browser import EdgeBrowserService
 from .config import AppConfig
 from .database import Database
 from .fonts import load_chinese_ui_font
-from .kauth_client import KauthClient
+from .kauth_client import KauthClient, evaluate_startup_gate
 from .security import CredentialStore
 from .selector_keys import bootstrap as bootstrap_selectors
 from . import selector_keys
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
+from .video_ticket import ticket_signature, verify_ticket_signature
 
 
 def _print_selector_probe() -> None:
@@ -118,6 +120,28 @@ def _bind_activation(server, window) -> None:
         _on_new_connection()
 
 
+def _setup_auth_logging(log_dir: Path) -> None:
+    """授权日志落到 data/logs/auth.log。
+
+    打包后 console=False，stdout 不可见；日志只能写文件，出问题才查得到。
+    重复调用不会挂多个 handler。
+    """
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        target = str(log_dir / "auth.log")
+        logger = logging.getLogger("dyops.auth")
+        for handler in logger.handlers:
+            if isinstance(handler, logging.FileHandler) and handler.baseFilename == target:
+                return
+        handler = logging.FileHandler(target, encoding="utf-8")
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    logger.propagate = False
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
@@ -140,6 +164,7 @@ def main() -> int:
         return 0
 
     config = AppConfig()
+    _setup_auth_logging(config.database_path.parent / "logs")
     browser_path = config.resolved_browser_executable()
     if not browser_path:
         QMessageBox.critical(
@@ -157,7 +182,7 @@ def main() -> int:
         QMessageBox.critical(
             None,
             "验证服务未就绪",
-            kauth.last_error + "\n请联系开发者获取正确的 SDK 与配置。",
+            "授权服务暂时不可用，请稍后重新打开程序。",
         )
         return 3
 
@@ -179,6 +204,36 @@ def main() -> int:
             expire_text = "有效期至 " + info["expire_time"]
         elif info.get("remain_count"):
             expire_text = "剩余次数 " + str(info["remain_count"])
+
+        # 启动闸门：强制更新 / 最低版本 / 紧急开关。远程没配置时一律放行；
+        # 只在打包产物里拦截，源码运行不受影响。
+        gate_policy = kauth.startup_policy()
+        gate_ok, _ = evaluate_startup_gate(gate_policy, config.app_version)
+        if not gate_ok:
+            import webbrowser
+
+            update_url = str(gate_policy.get("download_url") or "").strip()
+            box = QMessageBox(None)
+            box.setWindowTitle("需要更新")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText("当前版本已停用，请更新到最新版本后再使用。")
+            # 强制更新：去掉右上角关闭按钮，不给“先关掉再说”的入口。
+            box.setWindowFlags(
+                Qt.WindowType.Dialog
+                | Qt.WindowType.CustomizeWindowHint
+                | Qt.WindowType.WindowTitleHint
+            )
+            if update_url:
+                box.setStandardButtons(QMessageBox.StandardButton.Yes)
+                box.button(QMessageBox.StandardButton.Yes).setText("立即更新")
+                box.exec()
+                webbrowser.open(update_url)
+            else:
+                box.setStandardButtons(QMessageBox.StandardButton.Ok)
+                box.button(QMessageBox.StandardButton.Ok).setText("确定")
+                box.exec()
+            logging.getLogger("dyops.auth").info("[启动闸门] blocked")
+            return 6
 
         # 启动心跳保活
         def _on_heartbeat_fail(reason):
@@ -231,6 +286,20 @@ def main() -> int:
         return 1
 
     browser_service = EdgeBrowserService(config)
+
+    # 票据落库签名器：用商户密钥 + 设备 ID 派生，改库无法自造合法签名。
+    ticket_signer = None
+    ticket_verifier = None
+    if kauth.available() and config.kauth_program_secret:
+        _ticket_secret = config.kauth_program_secret
+        _ticket_device = kauth.device_id()
+        ticket_signer = lambda expires_at: ticket_signature(
+            _ticket_secret, _ticket_device, expires_at
+        )
+        ticket_verifier = lambda expires_at, sig: verify_ticket_signature(
+            _ticket_secret, _ticket_device, expires_at, sig
+        )
+
     window = MainWindow(
         database=database,
         credentials=credentials,
@@ -242,6 +311,8 @@ def main() -> int:
         comment_ticket_provider=(kauth.fetch_comment_ticket if kauth.available() else None),
         message_ticket_provider=(kauth.fetch_message_ticket if kauth.available() else None),
         nurture_ticket_provider=(kauth.fetch_nurture_ticket if kauth.available() else None),
+        ticket_signer=ticket_signer,
+        ticket_verifier=ticket_verifier,
     )
     _style_all_comboboxes(window)
     window.show()
@@ -283,7 +354,7 @@ def main() -> int:
                 if url:
                     webbrowser.open(url)
                 else:
-                    QMessageBox.information(None, "提示", "Kauth后台尚未配置下载地址，请联系开发者。")
+                    QMessageBox.information(None, "提示", "暂未提供下载地址，请稍后再试。")
         else:
             from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
             from PySide6.QtCore import Qt, QTimer
@@ -406,7 +477,7 @@ def main() -> int:
                 if url:
                     webbrowser.open(url)
                 else:
-                    QMessageBox.information(None, "提示", "Kauth后台尚未配置下载地址，请联系开发者。")
+                    QMessageBox.information(None, "提示", "暂未提供下载地址，请稍后再试。")
                 return True
             # 点右上角关闭 / 按 Esc：强制退出
             app.quit()

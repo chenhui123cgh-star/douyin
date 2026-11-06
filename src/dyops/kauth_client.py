@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import platform
+import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +23,80 @@ VIDEO_TICKET_FUNCTION = "dyops_video_ticket_v1"
 COMMENT_TICKET_FUNCTION = "dyops_comment_ticket_v1"
 MESSAGE_TICKET_FUNCTION = "dyops_message_ticket_v1"
 NURTURE_TICKET_FUNCTION = "dyops_nurture_ticket_v1"
+
+# 启动闸门用的两个远程变量（后台「远程变量」里建，保持“校验登录”开启）。
+MIN_VERSION_VAR = "dyops.min_version"
+KILL_SWITCH_VAR = "dyops.kill_switch"
+
+_LOG = logging.getLogger("dyops.auth")
+
+# 这些取值视为“服务端已停用本程序”。
+_KILL_VALUES = ("off", "0", "false", "no", "disable", "disabled", "stop")
+
+
+def _ver_tuple(value: Any) -> tuple:
+    """把 1.0.2 这类版本号转成可比较的元组；解析不了的部分按 0 处理。"""
+    parts = []
+    for chunk in str(value or "").strip().split("."):
+        try:
+            parts.append(int(chunk))
+        except (TypeError, ValueError):
+            parts.append(0)
+    return tuple(parts)
+
+
+def _as_bool(value: Any) -> bool:
+    """后台字段可能是 bool / dict / "true" 字符串，统一按“明确为真”处理。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, dict):
+        for key in ("enabled", "force", "value", "status"):
+            if key in value:
+                return _as_bool(value[key])
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "enable", "enabled")
+    return False
+
+
+def _latest_version(detail: Any) -> str:
+    """程序详情里的 currentVersion 可能是 dict，也可能是字符串。"""
+    if isinstance(detail, dict):
+        return str(detail.get("versionName") or detail.get("versionNumber") or "").strip()
+    return str(detail or "").strip()
+
+
+def evaluate_startup_gate(
+    policy: dict,
+    local_version: str,
+    frozen: Optional[bool] = None,
+) -> tuple:
+    """判断当前版本能不能继续用。返回 (allowed, reason)。
+
+    只对打包产物生效：源码运行不拦截，避免开发时被后台开关挡住。
+    远程读不到（值为空）一律放行，保证后台没配置时不影响使用。
+    """
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if not frozen:
+        return True, ""
+
+    kill = str(policy.get("kill_switch") or "").strip().lower()
+    if kill in _KILL_VALUES:
+        return False, "服务端已暂停本程序使用，请稍后再试。"
+
+    min_version = str(policy.get("min_version") or "").strip()
+    if min_version and _ver_tuple(local_version) < _ver_tuple(min_version):
+        return False, "当前版本已停用，请更新到最新版本后再使用。"
+
+    latest = str(policy.get("latest_version") or "").strip()
+    if _as_bool(policy.get("force_update")) and latest:
+        if _ver_tuple(local_version) < _ver_tuple(latest):
+            return False, "当前版本已停用，请更新到最新版本后再使用。"
+
+    return True, ""
 
 
 def _generate_device_id() -> str:
@@ -62,10 +139,7 @@ class KauthClient:
         if self._sdk is not None:
             return True
         if not (self._config.kauth_program_id and self._config.kauth_program_secret):
-            self._last_error = (
-                "商户凭据缺失：先运行 tools/seal_kauth_secret.py 生成密钥模块，"
-                "或设置环境变量 DYOPS_KAUTH_SECRET 后重启程序"
-            )
+            self._last_error = "授权服务配置异常，请重新安装程序后再试。"
             return False
         try:
             from .kauth import Kauth  # type: ignore
@@ -121,6 +195,41 @@ class KauthClient:
             return None
         return str(getattr(r, "value", "") or "")
 
+    # ---------------------------------------------------- 启动闸门（版本/开关）
+    def fetch_program_detail(self) -> dict:
+        """程序详情：强制更新标记与最新版本号。拿不到返回空字典，调用方放行。"""
+        if self._sdk is None:
+            return {}
+        try:
+            r = self._sdk.getProgramDetail()
+        except Exception:  # noqa: BLE001 - 详情失败不能挡住登录
+            return {}
+        if not getattr(r, "success", False):
+            return {}
+        current = getattr(r, "currentVersion", None)
+        download_url = ""
+        if isinstance(current, dict):
+            download_url = str(
+                current.get("versionDownUrl") or current.get("version_down_url") or ""
+            ).strip()
+        return {
+            "force_update": _as_bool(getattr(r, "forceUpdateDict", None)),
+            "latest_version": _latest_version(current),
+            "download_url": download_url,
+            "notice": str(getattr(r, "notice", "") or ""),
+        }
+
+    def startup_policy(self) -> dict:
+        """启动闸门数据：强制更新 + 最低版本 + 紧急开关 + 下载地址。"""
+        detail = self.fetch_program_detail()
+        return {
+            "force_update": detail.get("force_update", False),
+            "latest_version": detail.get("latest_version", ""),
+            "download_url": detail.get("download_url", ""),
+            "min_version": str(self.remote_var(MIN_VERSION_VAR) or "").strip(),
+            "kill_switch": str(self.remote_var(KILL_SWITCH_VAR) or "").strip(),
+        }
+
     def fetch_video_ticket(self) -> dict:
         """Fetch and validate the short-lived keyword-video authorization ticket."""
         return self._fetch_ticket(VIDEO_TICKET_FUNCTION, "keyword_video", "视频采集")
@@ -137,13 +246,42 @@ class KauthClient:
         """Fetch and validate the daily automatic-nurture authorization ticket."""
         return self._fetch_ticket(NURTURE_TICKET_FUNCTION, "auto_nurture", "自动养号")
 
+    def _log_ticket(self, feature: str, label: str, started: float, result: dict,
+                    trace_id: str = "", resp_time: str = "") -> dict:
+        """授权票据的观测日志：谁、哪台设备、哪个版本、取票结果。"""
+        _LOG.info(
+            "[授权] feature=%s label=%s ok=%s lease=%s msg=%s device=%s ver=%s trace=%s resp=%s cost=%.0fms",
+            feature,
+            label,
+            bool(result.get("success")),
+            result.get("lease_seconds", ""),
+            result.get("message") or "",
+            self.device_id()[:8],
+            self._config.app_version,
+            trace_id or "-",
+            resp_time or "-",
+            (time.monotonic() - started) * 1000,
+        )
+        return result
+
     def _fetch_ticket(self, function_name: str, feature: str, label: str) -> dict:
+        started = time.monotonic()
+        trace_id = ""
+        resp_time = ""
+
+        def done(result: dict) -> dict:
+            self._log_ticket(feature, label, started, result, trace_id, resp_time)
+            return result
+
         if self._sdk is None:
-            return {"success": False, "transient": False, "message": "Kauth 未登录"}
+            return done({"success": False, "transient": False, "message": "Kauth 未登录"})
         try:
             response = self._sdk.callFunction(function_name, [])
         except Exception as exc:  # noqa: BLE001 - network errors are handled by the lease
-            return {"success": False, "transient": True, "message": "远程授权连接失败：{}".format(exc)}
+            return done({"success": False, "transient": True, "message": "远程授权连接失败：{}".format(exc)})
+
+        trace_id = str(getattr(response, "traceId", "") or "")
+        resp_time = str(getattr(response, "respTime", "") or "")
 
         if not getattr(response, "success", False):
             message = str(getattr(response, "msg", "") or "远程授权失败")
@@ -153,28 +291,28 @@ class KauthClient:
             except (TypeError, ValueError):
                 code = None
             transient = code == -1 or "通讯失败" in message or "网络" in message
-            return {"success": False, "transient": transient, "message": message}
+            return done({"success": False, "transient": transient, "message": message})
 
         raw = getattr(response, "result", None)
         if not isinstance(raw, str) or not raw:
-            return {"success": False, "transient": False, "message": "远程授权返回内容为空"}
+            return done({"success": False, "transient": False, "message": "远程授权返回内容为空"})
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError):
-            return {"success": False, "transient": False, "message": "远程授权返回格式无效"}
+            return done({"success": False, "transient": False, "message": "远程授权返回格式无效"})
         if not isinstance(payload, dict):
-            return {"success": False, "transient": False, "message": "远程授权返回格式无效"}
+            return done({"success": False, "transient": False, "message": "远程授权返回格式无效"})
         if payload.get("v") != 1 or payload.get("feature") != feature:
-            return {"success": False, "transient": False, "message": "远程授权版本或功能不匹配"}
+            return done({"success": False, "transient": False, "message": "远程授权版本或功能不匹配"})
         if payload.get("enabled") is not True:
-            return {"success": False, "transient": False, "message": "Kauth 已关闭{}授权".format(label)}
+            return done({"success": False, "transient": False, "message": "Kauth 已关闭{}授权".format(label)})
         try:
             lease_seconds = int(payload.get("lease_seconds"))
         except (TypeError, ValueError):
             lease_seconds = 0
         if not 30 <= lease_seconds <= 86400:
-            return {"success": False, "transient": False, "message": "远程授权有效期无效"}
-        return {"success": True, "lease_seconds": lease_seconds}
+            return done({"success": False, "transient": False, "message": "远程授权有效期无效"})
+        return done({"success": True, "lease_seconds": lease_seconds})
 
     # ------------------------------------------------------------------ login
     def _to_session(self, result: Any, fallback_msg: str = "") -> AuthSession:

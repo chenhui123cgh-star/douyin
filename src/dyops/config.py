@@ -207,12 +207,16 @@ class AppConfig:
     kauth_program_secret: str = field(default_factory=_read_program_secret)
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
     kauth_platform_type: str = "python_pc"
-    app_version: str = "1.0.0"  # 本地版本号，与Kauth后台版本号对比，小于则提示更新
+    # 与 Kauth 后台「最新版本」保持一致（后台当前 1.0.2），低于它会被强制更新闸门拦下。
+    app_version: str = "1.0.2"
 
-    # 运行期授权校验（任务启动前二次核对会话）。默认开启。
-    # 排查问题时可用环境变量 DYOPS_ACCESS_GUARD=0 临时关闭，不需要改代码。
+    # 运行期授权校验（任务启动前二次核对会话）。打包产物恒为开启。
+    # 源码运行时可用环境变量 DYOPS_ACCESS_GUARD=0 临时关闭，方便本地排障；
+    # 打包后不再读取该变量，避免一个环境变量就能绕过第二道校验。
     access_guard_enabled: bool = field(
-        default_factory=lambda: _env_flag("DYOPS_ACCESS_GUARD", True)
+        default_factory=lambda: (
+            True if getattr(sys, "frozen", False) else _env_flag("DYOPS_ACCESS_GUARD", True)
+        )
     )
     # 凭据有效期（小时）。会话仍有效时到期会自动续期，不会打断使用。
     access_guard_ttl_hours: int = field(

@@ -1,8 +1,42 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 import threading
 from typing import Callable, Optional
+
+
+_TICKET_SALT = "dyops.ticket.v1"
+
+
+def ticket_signature(secret: str, device_id: str, expires_at: float) -> str:
+    """给落库的票据到期时间签名，防止手改数据库续命。
+
+    没有商户密钥时返回空串：源码/开发环境不签名，也不校验。
+    """
+    if not secret:
+        return ""
+    key = hashlib.sha256(
+        "{}|{}|{}".format(_TICKET_SALT, secret, device_id or "").encode("utf-8")
+    ).digest()
+    message = "{:.0f}".format(float(expires_at)).encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def verify_ticket_signature(
+    secret: str,
+    device_id: str,
+    expires_at: float,
+    signature: str,
+) -> bool:
+    """校验票据签名；没有密钥时视为通过（保持开发环境可用）。"""
+    expected = ticket_signature(secret, device_id, expires_at)
+    if not expected:
+        return True
+    if not signature:
+        return False
+    return hmac.compare_digest(expected, str(signature))
 
 
 class VideoTicketLease:

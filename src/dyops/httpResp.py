@@ -71,6 +71,9 @@ class UserInfoResp(ApiResult):
 @dataclass
 class RemoteFunctionResp(ApiResult):
     result: Optional[str] = None
+    # 服务器链路追踪字段，写授权日志用；旧响应没有时为空。
+    traceId: Optional[str] = None
+    respTime: Optional[str] = None
 
 
 @dataclass
