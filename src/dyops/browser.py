@@ -1938,6 +1938,21 @@ class EdgeBrowserService:
                             storage_state=context.storage_state(),
                         )
 
+                    # 第一轮没收到搜索响应就刷新一次：新登录账号首次打开搜索页
+                    # 常停在加载态，不刷新永远等不到数据。
+                    if not collector.search_response_seen and not search_page_needs_human(
+                        page, collector
+                    ):
+                        progress("页面未显示数据，刷新后重试：{}".format(keyword))
+                        try:
+                            page.reload(
+                                wait_until="domcontentloaded",
+                                timeout=self.config.validation_timeout_seconds * 1000,
+                            )
+                            page.wait_for_timeout(3000)
+                        except (PlaywrightError, PlaywrightTimeoutError):
+                            pass
+
                     if search_page_needs_human(page, collector):
                         verification_result = wait_for_manual_verification(keyword, collector)
                         if verification_result:
@@ -1954,7 +1969,6 @@ class EdgeBrowserService:
                     keyword_duplicate = 0
                     keyword_received = 0
                     no_growth_rounds = 0
-                    reload_tried = False
                     deadline = time.monotonic() + 180
                     stop_reason = "timeout"
                     while time.monotonic() < deadline:
@@ -2003,39 +2017,29 @@ class EdgeBrowserService:
                         if max_count and keyword_inserted >= max_count:
                             stop_reason = "max_count"
                             break
-                        if collector.has_more is False and not collector.batches:
-                            stop_reason = "no_more"
-                            break
+                        # has_more=False 只代表这一包：抖音搜索是流式分片，滚动后
+                        # 还会发新请求。凭它直接结束就会只采到首屏那一条。
                         if grew:
                             no_growth_rounds = 0
                         else:
                             no_growth_rounds += 1
                         if no_growth_rounds >= 6:
-                            if not collector.search_response_seen and not reload_tried:
-                                # 新登录的账号首次打开搜索页经常停在加载态，不刷新就
-                                # 永远等不到搜索响应。只刷一次，避免刷屏死循环。
-                                reload_tried = True
-                                progress("未收到搜索数据，刷新页面后重试：{}".format(keyword))
-                                try:
-                                    page.reload(
-                                        wait_until="domcontentloaded",
-                                        timeout=self.config.validation_timeout_seconds * 1000,
-                                    )
-                                    page.wait_for_timeout(3000)
-                                except (PlaywrightError, PlaywrightTimeoutError):
-                                    pass
-                                no_growth_rounds = 0
-                                continue
                             stop_reason = "no_growth"
                             break
-                        page.mouse.wheel(0, 1600)
+                        # 抖音搜索结果在内部滚动容器里分页加载：只滚 1600px、等 1 秒
+                        # 经常只拿到首屏那一条。这里直接滚到底并多等一会儿。
+                        try:
+                            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                        except (PlaywrightError, PlaywrightTimeoutError):
+                            pass
+                        page.mouse.wheel(0, 2400)
                         wait_seconds = (
                             random.uniform(min_interval, max_interval)
                             if min_interval and max_interval
-                            else 1.4
+                            else 2.5
                         )
                         stop_event.wait(wait_seconds)
-                        page.wait_for_timeout(300)
+                        page.wait_for_timeout(600)
                         if search_page_needs_human(page, collector):
                             verification_result = wait_for_manual_verification(
                                 keyword, collector
