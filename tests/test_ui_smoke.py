@@ -42,10 +42,15 @@ def setUpModule():
     PrivateMessagePage.SETTINGS_OVERRIDE = QSettings(
         os.path.join(_SETTINGS_TMP.name, "task-params.ini"), QSettings.IniFormat
     )
+    # 评论筛选现在也会持久化，测试同样落到临时文件，避免互相串味和污染注册表。
+    CommentCollectionPage.SETTINGS_OVERRIDE = QSettings(
+        os.path.join(_SETTINGS_TMP.name, "comment-filter.ini"), QSettings.IniFormat
+    )
 
 
 def tearDownModule():
     PrivateMessagePage.SETTINGS_OVERRIDE = None
+    CommentCollectionPage.SETTINGS_OVERRIDE = None
     if _SETTINGS_TMP is not None:
         _SETTINGS_TMP.cleanup()
 from dyops.ui_comment import CommentCollectionPage
@@ -274,6 +279,11 @@ class CommentIncrementalRefreshTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         load_chinese_ui_font(cls.app)
 
+    def setUp(self) -> None:
+        # 筛选条件会持久化：每条用例从默认条件开始，避免上一条用例的值串进来。
+        if CommentCollectionPage.SETTINGS_OVERRIDE is not None:
+            CommentCollectionPage.SETTINGS_OVERRIDE.clear()
+
     @staticmethod
     def _row(index: int) -> dict:
         return {
@@ -352,6 +362,10 @@ class CommentIncrementalQueryTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         load_chinese_ui_font(cls.app)
+
+    def setUp(self) -> None:
+        if CommentCollectionPage.SETTINGS_OVERRIDE is not None:
+            CommentCollectionPage.SETTINGS_OVERRIDE.clear()
 
     @staticmethod
     def _comment(index: int, sec_uid: str = "") -> CommentRecord:

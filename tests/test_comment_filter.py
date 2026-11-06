@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -15,9 +16,28 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from dyops.ui_comment import CommentCollectionPage  # noqa: E402
+
+_SETTINGS_TMP = None
+
+
+def setUpModule():
+    # 筛选条件现在会写 QSettings；测试必须落到临时文件，不能污染用户注册表。
+    global _SETTINGS_TMP
+    _SETTINGS_TMP = tempfile.TemporaryDirectory()
+    CommentCollectionPage.SETTINGS_OVERRIDE = QSettings(
+        os.path.join(_SETTINGS_TMP.name, "comment-filter.ini"),
+        QSettings.Format.IniFormat,
+    )
+
+
+def tearDownModule():
+    CommentCollectionPage.SETTINGS_OVERRIDE = None
+    if _SETTINGS_TMP is not None:
+        _SETTINGS_TMP.cleanup()
 
 
 def build_rows():
@@ -44,6 +64,8 @@ class CommentFilterTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        # 每个用例从默认筛选开始，避免上一条用例保存的值影响下一条。
+        CommentCollectionPage.SETTINGS_OVERRIDE.clear()
         self.page = CommentCollectionPage()
         self.page.set_comments(build_rows())
 
@@ -100,6 +122,44 @@ class CommentFilterTests(unittest.TestCase):
         names = [row["nickname"] for row in self.page._visible_rows]
         self.assertIn("新用户", names)
         self.assertEqual(len(self.page._visible_rows), len(self.page._comment_rows))
+
+    def test_phone_filter_yes_and_no(self):
+        rows = build_rows()
+        rows[0] = dict(rows[0], phone_contact="13800000000")
+        self.page.set_comments(rows)
+
+        self.page.phone_filter.setCurrentIndex(1)  # 是：只看有手机号
+        self.page.apply_filters()
+        self.assertEqual(len(self.page._visible_rows), 1)
+        self.assertEqual(self.page._visible_rows[0]["nickname"], "用户0")
+
+        self.page.phone_filter.setCurrentIndex(2)  # 否：只看没有手机号
+        self.page.apply_filters()
+        self.assertEqual(len(self.page._visible_rows), 9)
+
+        self.page.phone_filter.setCurrentIndex(0)  # 显示所有
+        self.page.apply_filters()
+        self.assertEqual(len(self.page._visible_rows), 10)
+
+    def test_filter_settings_persist_across_pages(self):
+        """筛选条件要跨实例保留：重启后新页面能恢复上次填的值。"""
+        self.page.time_filter.setCurrentIndex(1)
+        self.page.gender_filter.setCurrentText("女")
+        self.page.ip_filter.setText("北京")
+        self.page.phone_filter.setCurrentIndex(1)
+        self.page.contains_filter.setText("机票")
+        self.page._save_filter_settings()
+
+        fresh = CommentCollectionPage()
+        try:
+            self.assertEqual(fresh.time_filter.currentData(), "day")
+            self.assertEqual(fresh.gender_filter.currentText(), "女")
+            self.assertEqual(fresh.ip_filter.text(), "北京")
+            self.assertEqual(fresh.phone_filter.currentData(), "phone")
+            self.assertEqual(fresh.contains_filter.text(), "机票")
+        finally:
+            fresh.close()
+            fresh.deleteLater()
 
 
 if __name__ == "__main__":

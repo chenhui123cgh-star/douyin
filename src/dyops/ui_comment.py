@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import Qt, QSettings, Signal, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -23,6 +23,71 @@ from .ui_common import (
 
 
 class CommentCollectionPage(QWidget):
+    # 测试可注入临时 QSettings，避免把测试值写进用户注册表。
+    SETTINGS_OVERRIDE = None
+    _FILTER_SETTINGS_PREFIX = "comment_filter"
+    # 恢复期间控件会触发保存信号，必须跳过，否则会把还没恢复的字段用默认值写回去。
+    _restoring_filters = False
+
+    def _filter_settings(self):
+        if CommentCollectionPage.SETTINGS_OVERRIDE is not None:
+            return CommentCollectionPage.SETTINGS_OVERRIDE
+        return QSettings("LocalTools", "DataOperationsConsole")
+
+    def _save_filter_settings(self) -> None:
+        """筛选条件随输入即时保存，重启后恢复。"""
+        if CommentCollectionPage._restoring_filters:
+            return
+        try:
+            settings = self._filter_settings()
+        except Exception:  # noqa: BLE001 - 配置读写失败不能挡住筛选
+            return
+        prefix = self._FILTER_SETTINGS_PREFIX
+        settings.setValue(prefix + "/time", str(self.time_filter.currentData() or "all"))
+        settings.setValue(prefix + "/gender", self.gender_filter.currentText())
+        settings.setValue(prefix + "/start_date", self.start_date_filter.text().strip())
+        settings.setValue(prefix + "/end_date", self.end_date_filter.text().strip())
+        settings.setValue(prefix + "/ip", self.ip_filter.text().strip())
+        settings.setValue(prefix + "/phone", str(self.phone_filter.currentData() or "all"))
+        settings.setValue(prefix + "/exclude_ip", self.exclude_ip_filter.text().strip())
+        settings.setValue(prefix + "/contains", self.contains_filter.text().strip())
+        settings.setValue(prefix + "/excludes", self.excludes_filter.text().strip())
+
+    def _restore_filter_settings(self) -> None:
+        """启动时恢复上次保存的筛选条件；非法/缺失值保持默认。"""
+        try:
+            settings = self._filter_settings()
+        except Exception:  # noqa: BLE001
+            return
+        prefix = self._FILTER_SETTINGS_PREFIX
+        CommentCollectionPage._restoring_filters = True
+        try:
+            time_value = str(settings.value(prefix + "/time", "all"))
+            index = self.time_filter.findData(time_value)
+            if index >= 0:
+                self.time_filter.setCurrentIndex(index)
+            gender = str(settings.value(prefix + "/gender", "不限"))
+            index = self.gender_filter.findText(gender)
+            if index >= 0:
+                self.gender_filter.setCurrentIndex(index)
+            self.start_date_filter.setText(str(settings.value(prefix + "/start_date", "")))
+            self.end_date_filter.setText(str(settings.value(prefix + "/end_date", "")))
+            self.ip_filter.setText(str(settings.value(prefix + "/ip", "")))
+            phone_value = str(settings.value(prefix + "/phone", "all")).strip().lower()
+            # 兼容旧版本保存的 bool 值（True=仅有手机号，False=显示所有）。
+            if phone_value in ("true", "1", "yes"):
+                phone_value = "phone"
+            elif phone_value in ("false", "0", "no", ""):
+                phone_value = "all"
+            index = self.phone_filter.findData(phone_value)
+            if index >= 0:
+                self.phone_filter.setCurrentIndex(index)
+            self.exclude_ip_filter.setText(str(settings.value(prefix + "/exclude_ip", "")))
+            self.contains_filter.setText(str(settings.value(prefix + "/contains", "")))
+            self.excludes_filter.setText(str(settings.value(prefix + "/excludes", "")))
+        finally:
+            CommentCollectionPage._restoring_filters = False
+
     # 资料回填会更新已渲染行，这些列需要就地刷新
     _UPDATABLE_COLUMNS = (
         (3, "nickname"),
@@ -201,9 +266,10 @@ class CommentCollectionPage(QWidget):
         self.ip_filter.setPlaceholderText("IP属地包含")
         self.ip_filter.setMinimumWidth(100)
         self.phone_filter = QComboBox()
-        self.phone_filter.addItem("否", False)
-        self.phone_filter.addItem("是", True)
-        self.phone_filter.setToolTip("仅显示已识别手机号的评论；可与 IP 属地条件同时使用")
+        self.phone_filter.addItem("显示所有", "all")
+        self.phone_filter.addItem("是", "phone")
+        self.phone_filter.addItem("否", "no_phone")
+        self.phone_filter.setToolTip("显示所有评论；选「是」只看有手机号的，选「否」只看没有手机号的")
         self.exclude_ip_filter = QLineEdit()
         self.exclude_ip_filter.setPlaceholderText("排除IP")
         self.exclude_ip_filter.setMinimumWidth(88)
@@ -216,7 +282,7 @@ class CommentCollectionPage(QWidget):
         filter_fields = [
             ("时间", self.time_filter), ("性别", self.gender_filter),
             ("日期起", self.start_date_filter), ("日期止", self.end_date_filter),
-            ("IP属地", self.ip_filter), ("仅有手机号", self.phone_filter),
+            ("IP属地", self.ip_filter), ("手机号", self.phone_filter),
             ("排除IP", self.exclude_ip_filter),
             ("包含", self.contains_filter), ("排除", self.excludes_filter),
         ]
@@ -252,6 +318,20 @@ class CommentCollectionPage(QWidget):
         # Keep the filter frame explicitly shown for existing integrations;
         # the dialog itself remains closed until the user presses the button.
         self.filter_panel.show()
+
+        # 筛选条件持久化：启动恢复，改动即保存（重启不丢）。
+        for combo in (self.time_filter, self.gender_filter, self.phone_filter):
+            combo.currentIndexChanged.connect(self._save_filter_settings)
+        for line in (
+            self.start_date_filter,
+            self.end_date_filter,
+            self.ip_filter,
+            self.exclude_ip_filter,
+            self.contains_filter,
+            self.excludes_filter,
+        ):
+            line.textChanged.connect(self._save_filter_settings)
+        self._restore_filter_settings()
 
         root.addWidget(self.result_table, 1)
 
@@ -574,8 +654,11 @@ class CommentCollectionPage(QWidget):
                     for term in ip_terms
                 )
             ]
-        if bool(self.phone_filter.currentData()):
+        phone_choice = str(self.phone_filter.currentData() or "all")
+        if phone_choice == "phone":
             rows = [row for row in rows if str(row.get("phone_contact") or "").strip()]
+        elif phone_choice == "no_phone":
+            rows = [row for row in rows if not str(row.get("phone_contact") or "").strip()]
         if excluded_ip:
             rows = [row for row in rows if excluded_ip not in str(row.get("ip_label") or "").casefold()]
         if contains:
@@ -631,7 +714,7 @@ class CommentCollectionPage(QWidget):
             return True
         if self.contains_filter.text().strip() or self.excludes_filter.text().strip():
             return True
-        if bool(self.phone_filter.currentData()):
+        if str(self.phone_filter.currentData() or "all") in ("phone", "no_phone"):
             return True
         return False
 
