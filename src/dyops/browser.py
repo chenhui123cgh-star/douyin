@@ -1954,6 +1954,7 @@ class EdgeBrowserService:
                     keyword_duplicate = 0
                     keyword_received = 0
                     no_growth_rounds = 0
+                    reload_tried = False
                     deadline = time.monotonic() + 180
                     stop_reason = "timeout"
                     while time.monotonic() < deadline:
@@ -2010,6 +2011,21 @@ class EdgeBrowserService:
                         else:
                             no_growth_rounds += 1
                         if no_growth_rounds >= 6:
+                            if not collector.search_response_seen and not reload_tried:
+                                # 新登录的账号首次打开搜索页经常停在加载态，不刷新就
+                                # 永远等不到搜索响应。只刷一次，避免刷屏死循环。
+                                reload_tried = True
+                                progress("未收到搜索数据，刷新页面后重试：{}".format(keyword))
+                                try:
+                                    page.reload(
+                                        wait_until="domcontentloaded",
+                                        timeout=self.config.validation_timeout_seconds * 1000,
+                                    )
+                                    page.wait_for_timeout(3000)
+                                except (PlaywrightError, PlaywrightTimeoutError):
+                                    pass
+                                no_growth_rounds = 0
+                                continue
                             stop_reason = "no_growth"
                             break
                         page.mouse.wheel(0, 1600)
