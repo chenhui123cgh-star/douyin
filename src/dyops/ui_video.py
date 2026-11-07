@@ -4,10 +4,11 @@ from datetime import datetime
 import re
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QPlainTextEdit, QSizePolicy, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QItemSelectionModel, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
+from . import ai_keywords
 from .models import (
     AccountRecord,
     SessionStatus,
@@ -31,6 +32,73 @@ VIDEO_TASK_STATUS_LABELS = {
 }
 
 
+def _add_card_shadow(card: QFrame) -> None:
+    """给上方两张卡片一点层次感（主题是浅色底，纯白卡容易糊在一起）。"""
+    shadow = QGraphicsDropShadowEffect(card)
+    shadow.setBlurRadius(24)
+    shadow.setOffset(0, 6)
+    shadow.setColor(QColor(15, 23, 42, 40))
+    card.setGraphicsEffect(shadow)
+
+
+class _KeywordWorker(QThread):
+    """后台调用 DeepSeek，避免推荐时卡住界面。"""
+
+    done = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, suggester, industry: str, parent=None) -> None:
+        super().__init__(parent)
+        self._suggester = suggester
+        self._industry = industry
+
+    def run(self) -> None:
+        try:
+            keywords = self._suggester(self._industry)
+        except Exception as error:  # noqa: BLE001 - 失败原因要原样展示给用户
+            message = str(error).splitlines()[0].strip() or error.__class__.__name__
+            self.failed.emit(message[:300])
+            return
+        self.done.emit(list(keywords or []))
+
+
+class KeywordSuggestionDialog(QDialog):
+    """展示推荐结果，允许删改后再填入关键词框。"""
+
+    def __init__(self, keywords: List[str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("推荐关键词")
+        self.resize(460, 360)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        tip = QLabel("一行一个关键词，可以删改后再填入；重复项会自动合并。")
+        tip.setObjectName("mutedLabel")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        self.editor = QPlainTextEdit()
+        self.editor.setPlainText("\n".join(keywords))
+        layout.addWidget(self.editor, 1)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.reject)
+        confirm = QPushButton("填入关键词")
+        confirm.setObjectName("primaryButton")
+        confirm.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(confirm)
+        layout.addLayout(row)
+
+    def keywords_text(self) -> str:
+        return self.editor.toPlainText()
+
+
+
+
+
 
 class VideoCollectionPage(QWidget):
     start_requested = Signal()
@@ -45,11 +113,14 @@ class VideoCollectionPage(QWidget):
     push_new_requested = Signal(list)
     resume_requested = Signal(str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, keyword_suggester=None) -> None:
         super().__init__(parent)
         self._tasks: List[VideoTaskRecord] = []
         self._busy = False
         self._valid_account_count = 0
+        self._keyword_suggester = keyword_suggester
+        self._suggesting = False
+        self._suggest_worker = None
         self.task_total = 0
         self._selected_task_ids = set()
         self._active_result_task_id: Optional[str] = None
@@ -62,10 +133,9 @@ class VideoCollectionPage(QWidget):
         root.setSpacing(10)
 
         form_surface = QFrame()
-        form_surface.setObjectName("collectionControls")
         form = QVBoxLayout(form_surface)
-        form.setContentsMargins(16, 12, 16, 12)
-        form.setSpacing(9)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(12)
 
         heading_row = QHBoxLayout()
         heading_row.setSpacing(12)
@@ -78,75 +148,136 @@ class VideoCollectionPage(QWidget):
         heading_row.addWidget(self.account_policy_label)
         form.addLayout(heading_row)
 
-        keyword_row = QHBoxLayout()
-        keyword_row.setSpacing(10)
-        keyword_label = QLabel("关键词")
-        keyword_label.setMinimumWidth(52)
-        keyword_label.setObjectName("fieldLabel")
+        # 上方两个卡片：左「采集目标」，右「采集规则」，等高、各占一半
+        cards = QHBoxLayout()
+        cards.setSpacing(16)
+
+        target_card = QFrame()
+        target_card.setObjectName("collectionControls")
+        target_layout = QVBoxLayout(target_card)
+        target_layout.setContentsMargins(16, 14, 16, 14)
+        target_layout.setSpacing(6)
+
+        target_title = QLabel("采集关键词")
+        target_title.setObjectName("panelTitle")
+        target_layout.addWidget(target_title)
+
         self.keyword_input = QPlainTextEdit()
         self.keyword_input.setPlaceholderText("每行一个关键词，也可用逗号分隔")
-        self.keyword_input.setFixedHeight(54)
+        self.keyword_input.setFixedHeight(110)
         self.keyword_input.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self.keyword_input.textChanged.connect(self._sync_action_state)
-        keyword_row.addWidget(keyword_label)
-        keyword_row.addWidget(self.keyword_input, 1)
-        form.addLayout(keyword_row)
+        target_layout.addWidget(self.keyword_input)
 
-        self.controls_row = QHBoxLayout()
-        controls_row = self.controls_row
-        controls_row.setSpacing(8)
-        controls_row.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        target_actions = QHBoxLayout()
+        target_actions.setSpacing(8)
+        target_actions.addStretch(1)
+        self.start_button = QPushButton("开始采集")
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.setFixedSize(120, 34)
+        self.clear_keywords_btn = QPushButton("清空")
+        self.clear_keywords_btn.setObjectName("secondaryButton")
+        self.clear_keywords_btn.setFixedSize(64, 34)
+        self.clear_keywords_btn.setToolTip("清空关键词输入框")
+        self.clear_keywords_btn.clicked.connect(self._clear_keywords)
+        target_actions.addWidget(self.start_button)
+        target_actions.addWidget(self.clear_keywords_btn)
+        target_layout.addLayout(target_actions)
+        target_layout.addStretch(1)
+
+        rules_card = QFrame()
+        rules_card.setObjectName("collectionControls")
+        rules_layout = QVBoxLayout(rules_card)
+        rules_layout.setContentsMargins(16, 14, 16, 14)
+        rules_layout.setSpacing(6)
+
+        rules_title = QLabel("采集规则")
+        rules_title.setObjectName("panelTitle")
+        rules_layout.addWidget(rules_title)
+
+        industry_row = QHBoxLayout()
+        industry_row.setSpacing(8)
+        industry_label = QLabel("所属行业")
+        industry_label.setObjectName("fieldLabel")
+        industry_row.addWidget(industry_label)
+        self.industry_input = QLineEdit()
+        self.industry_input.setFixedHeight(34)
+        self.industry_input.setMinimumWidth(300)
+        self.industry_input.setMaximumWidth(380)
+        self.industry_input.setPlaceholderText("例如：国际机票，客户是海外华人、留学生")
+        self.industry_input.returnPressed.connect(self._request_keywords)
+        self.suggest_btn = QPushButton("推荐关键词")
+        self.suggest_btn.setObjectName("primaryButton")
+        self.suggest_btn.setFixedSize(110, 34)
+        self.suggest_btn.setEnabled(keyword_suggester is not None)
+        self.suggest_btn.setToolTip("用 DeepSeek 按行业和客户画像推荐抖音搜索关键词")
+        self.suggest_btn.clicked.connect(self._request_keywords)
+        industry_row.addWidget(self.industry_input)
+        industry_row.addWidget(self.suggest_btn)
+        industry_row.addStretch(1)
+        rules_layout.addLayout(industry_row)
+
+        rules_layout.addSpacing(4)
+        rule_row = QHBoxLayout()
+        rule_row.setSpacing(10)
+
+        sort_box = QVBoxLayout()
+        sort_box.setSpacing(4)
         sort_label = QLabel("排序")
         sort_label.setObjectName("fieldLabel")
-        controls_row.addWidget(sort_label)
         self.sort_combo = QComboBox()
         self.sort_combo.addItem("综合", "general")
         self.sort_combo.addItem("最多点赞", "likes")
         self.sort_combo.addItem("最新发布", "latest")
-        self.sort_combo.setFixedWidth(112)
-        controls_row.addWidget(self.sort_combo)
-        controls_row.addSpacing(20)
+        self.sort_combo.setFixedHeight(32)
+        self.sort_combo.setFixedWidth(118)
+        sort_box.addWidget(sort_label)
+        sort_box.addWidget(self.sort_combo)
+        rule_row.addLayout(sort_box)
+
+        publish_box = QVBoxLayout()
+        publish_box.setSpacing(4)
         publish_label = QLabel("发布时间")
         publish_label.setObjectName("fieldLabel")
-        controls_row.addWidget(publish_label)
         self.publish_combo = QComboBox()
         self.publish_combo.addItem("不限", "all")
         self.publish_combo.addItem("一天内", "day")
         self.publish_combo.addItem("一周内", "week")
         self.publish_combo.addItem("半年内", "half_year")
-        self.publish_combo.setFixedWidth(105)
-        controls_row.addWidget(self.publish_combo)
-        controls_row.addSpacing(20)
+        self.publish_combo.setFixedHeight(32)
+        self.publish_combo.setFixedWidth(118)
+        publish_box.addWidget(publish_label)
+        publish_box.addWidget(self.publish_combo)
+        rule_row.addLayout(publish_box)
+
+        interval_box = QVBoxLayout()
+        interval_box.setSpacing(4)
         interval_label = QLabel("翻页间隔")
         interval_label.setObjectName("fieldLabel")
         interval_label.setToolTip("每次滚动加载下一批结果后的等待时间")
-        controls_row.addWidget(interval_label)
-        interval_surface = QWidget()
-        interval_surface.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
-        interval_row = QHBoxLayout(interval_surface)
-        interval_row.setContentsMargins(0, 0, 0, 0)
-        interval_row.setSpacing(6)
+        interval_inputs = QHBoxLayout()
+        interval_inputs.setSpacing(6)
         self.min_interval_input = QLineEdit()
-        self.min_interval_input.setFixedWidth(78)
+        self.min_interval_input.setFixedSize(90, 32)
         self.min_interval_input.setPlaceholderText("最小秒")
         self.min_interval_input.setToolTip("下一批结果加载后的随机等待时间下限")
         self.max_interval_input = QLineEdit()
-        self.max_interval_input.setFixedWidth(78)
+        self.max_interval_input.setFixedSize(90, 32)
         self.max_interval_input.setPlaceholderText("最大秒")
         self.max_interval_input.setToolTip("下一批结果加载后的随机等待时间上限")
-        interval_row.addWidget(self.min_interval_input)
-        interval_row.addWidget(QLabel("至"))
-        interval_row.addWidget(self.max_interval_input)
-        controls_row.addWidget(interval_surface)
-        controls_row.addStretch(1)
-        # 开始采集 / 停止 / 继续验证 / 刷新 跟翻页间隔同一行，靠窗口右边缘
-        self.start_button = QPushButton("开始采集")
-        self.start_button.setObjectName("primaryButton")
-        self.start_button.setFixedSize(96, 34)
+        interval_inputs.addWidget(self.min_interval_input)
+        interval_inputs.addWidget(QLabel("至"))
+        interval_inputs.addWidget(self.max_interval_input)
+        interval_box.addWidget(interval_label)
+        interval_box.addLayout(interval_inputs)
+        rule_row.addLayout(interval_box, 1)
+        rules_layout.addLayout(rule_row)
+
+        rules_layout.addStretch(1)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
         self.stop_button = QPushButton("停止")
         self.stop_button.setFixedSize(72, 34)
         self.stop_button.setVisible(False)
@@ -155,11 +286,20 @@ class VideoCollectionPage(QWidget):
         self.verify_button.setVisible(False)
         self.refresh_button = QPushButton("刷新")
         self.refresh_button.setFixedSize(64, 34)
-        controls_row.addWidget(self.start_button)
-        controls_row.addWidget(self.stop_button)
-        controls_row.addWidget(self.verify_button)
-        controls_row.addWidget(self.refresh_button)
-        form.addLayout(controls_row)
+        buttons.addStretch(1)
+        buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.verify_button)
+        buttons.addWidget(self.refresh_button)
+        rules_layout.addLayout(buttons)
+        # 保留旧属性名，外部/测试按 layout.indexOf(...) 检查过布局
+        self.controls_row = buttons
+
+        _add_card_shadow(target_card)
+        _add_card_shadow(rules_card)
+
+        cards.addWidget(target_card, 1)
+        cards.addWidget(rules_card, 1)
+        form.addLayout(cards)
 
         self.operation_status = QLabel("")
         self.operation_status.setObjectName("mutedLabel")
@@ -198,7 +338,6 @@ class VideoCollectionPage(QWidget):
         )
         self.task_table.verticalHeader().setDefaultSectionSize(32)
         task_layout.addWidget(self.task_table)
-        self.tabs.addTab(task_tab, "采集记录")
 
         result_tab = QWidget()
         result_layout = QVBoxLayout(result_tab)
@@ -275,7 +414,9 @@ class VideoCollectionPage(QWidget):
             self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(30)
         result_layout.addWidget(self.result_table)
+        # 先结果后记录：打开视频采集页默认落在「视频结果」
         self.tabs.addTab(result_tab, "视频结果")
+        self.tabs.addTab(task_tab, "采集记录")
         root.addWidget(self.tabs, 1)
         self.log_panel = CollectionLogPanel(self)
         self._sync_action_state()
@@ -327,6 +468,63 @@ class VideoCollectionPage(QWidget):
         else:
             self.account_policy_label.setText("账号自动调度：暂无有效账号")
         self._sync_action_state()
+
+    def _clear_keywords(self) -> None:
+        self.keyword_input.clear()
+
+    def _request_keywords(self) -> None:
+        if self._keyword_suggester is None or self._suggesting:
+            return
+        industry = self.industry_input.text().strip()
+        if not industry:
+            show_floating_toast(self, "先填写所属行业或客户画像", "warning")
+            self.industry_input.setFocus()
+            return
+        self._suggesting = True
+        self.suggest_btn.setEnabled(False)
+        self.suggest_btn.setText("推荐中…")
+        worker = _KeywordWorker(self._keyword_suggester, industry, self)
+        worker.done.connect(self._on_keywords_ready)
+        worker.failed.connect(self._on_keywords_failed)
+        worker.finished.connect(self._on_suggest_finished)
+        worker.finished.connect(worker.deleteLater)
+        self._suggest_worker = worker
+        worker.start()
+
+    def _on_suggest_finished(self) -> None:
+        self._suggesting = False
+        self.suggest_btn.setText("推荐关键词")
+        self.suggest_btn.setEnabled(self._keyword_suggester is not None)
+
+    def _on_keywords_failed(self, message: str) -> None:
+        # toast 只有 2.6 秒，失败原因容易被错过；这里用弹窗保证用户看到
+        QMessageBox.warning(self, "推荐失败", message or "请稍后再试")
+
+    def _on_keywords_ready(self, keywords) -> None:
+        cleaned = [str(item).strip() for item in (keywords or []) if str(item).strip()]
+        if not cleaned:
+            show_floating_toast(self, "没有拿到关键词，请换个描述再试", "warning")
+            return
+        dialog = KeywordSuggestionDialog(cleaned, self)
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.raise_()
+        dialog.activateWindow()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._append_keywords(ai_keywords.parse_keywords(dialog.keywords_text()))
+
+    def _append_keywords(self, keywords: List[str]) -> None:
+        existing = self.normalized_keywords()
+        merged = list(existing)
+        seen = set(existing)
+        for keyword in keywords:
+            item = str(keyword).strip()
+            if item and item not in seen:
+                seen.add(item)
+                merged.append(item)
+        self.keyword_input.setPlainText("\n".join(merged))
+        added = len(merged) - len(existing)
+        show_floating_toast(self, "已填入 {} 个关键词（新增 {} 个）".format(len(merged), added), "success")
 
     def normalized_keywords(self) -> List[str]:
         parts = re.split(r"[\r\n,，]+", self.keyword_input.toPlainText())

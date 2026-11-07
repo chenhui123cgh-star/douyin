@@ -647,6 +647,17 @@ QComboBox QAbstractItemView, QComboBox QListView {
     font-size: 13px;
 }
 
+/* 下拉项统一行高：原来只给容器 padding，某些 DPI 下 item 高会塌陷、文字叠在一起 */
+QComboBox QAbstractItemView::item {
+    min-height: 28px;
+    padding: 2px 8px;
+}
+
+/* 文字别顶到下拉箭头上 */
+QComboBox {
+    padding-right: 26px;
+}
+
 QComboBox QAbstractItemView::item {
     min-height: 30px;
     padding: 6px 12px;

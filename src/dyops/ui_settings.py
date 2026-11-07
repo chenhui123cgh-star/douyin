@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 from . import proxy as proxy_module
 from .database import Database
 from . import hardware
+from . import ai_keywords
 from .ui_common import show_confirm_dialog, show_floating_toast
 
 
@@ -329,8 +331,83 @@ class SettingsPage(QWidget):
         p_row.addWidget(self.save_parallel_btn)
         p_lay.addLayout(p_row)
         t3.addWidget(parallel_card)
+
+        # AI 关键词推荐（DeepSeek）：地址/模型/提示词存数据库，API Key 用 DPAPI 加密落盘
+        ai_card = QFrame()
+        ai_card.setObjectName("collectionControls")
+        ai_lay = QVBoxLayout(ai_card)
+        ai_lay.setContentsMargins(16, 14, 16, 14)
+        ai_lay.setSpacing(10)
+        ai_title = QLabel("AI 关键词推荐（DeepSeek）")
+        ai_title.setObjectName("panelTitle")
+        ai_lay.addWidget(ai_title)
+
+        ai_form = QFormLayout()
+        ai_form.setSpacing(10)
+        ai_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.ai_key_input = QLineEdit()
+        self.ai_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ai_key_input.setPlaceholderText("sk-…（留空表示不修改已保存的 Key）")
+        self.ai_base_input = QLineEdit(ai_keywords.DEFAULT_BASE_URL)
+        self.ai_model_input = QComboBox()
+        self.ai_model_input.setEditable(True)
+        self.ai_model_input.setCurrentText(ai_keywords.DEFAULT_MODEL)
+        self.ai_model_input.setMinimumWidth(220)
+        model_row = QHBoxLayout()
+        model_row.setSpacing(8)
+        model_row.addWidget(self.ai_model_input, 1)
+        self.ai_fetch_models_btn = QPushButton("获取模型")
+        self.ai_fetch_models_btn.setObjectName("secondaryButton")
+        self.ai_fetch_models_btn.setToolTip("按当前 Key 拉取可用模型，选中后再保存")
+        model_row.addWidget(self.ai_fetch_models_btn)
+        ai_form.addRow("API Key", self.ai_key_input)
+        ai_form.addRow("接口地址", self.ai_base_input)
+        ai_form.addRow("模型", model_row)
+        ai_lay.addLayout(ai_form)
+
+        ai_prompt_label = QLabel("默认提示词")
+        ai_prompt_label.setObjectName("fieldLabel")
+        ai_lay.addWidget(ai_prompt_label)
+        self.ai_prompt_input = QPlainTextEdit()
+        self.ai_prompt_input.setPlaceholderText(
+            "告诉 DeepSeek 你是做什么的、客户是谁，例如：国际机票，客户是海外华人、留学生、商务出行"
+        )
+        self.ai_prompt_input.setFixedHeight(160)
+        ai_lay.addWidget(self.ai_prompt_input)
+
+        ai_tip = QLabel(
+            "API Key 用 Windows DPAPI 加密保存在 data/ai_key.bin，不写进数据库明文；"
+            "接口地址、模型和提示词存在数据库里，重启后保留。"
+        )
+        ai_tip.setObjectName("mutedLabel")
+        ai_tip.setWordWrap(True)
+        ai_lay.addWidget(ai_tip)
+
+        ai_row = QHBoxLayout()
+        ai_row.setSpacing(8)
+        self.ai_test_btn = QPushButton("测试连接")
+        self.ai_test_btn.setObjectName("secondaryButton")
+        ai_row.addWidget(self.ai_test_btn)
+        ai_row.addStretch(1)
+        self.ai_save_btn = QPushButton("保存 AI 设置")
+        self.ai_save_btn.setObjectName("primaryButton")
+        ai_row.addWidget(self.ai_save_btn)
+        ai_lay.addLayout(ai_row)
+        self.ai_status = QLabel("")
+        self.ai_status.setObjectName("mutedLabel")
+        self.ai_status.setWordWrap(True)
+        ai_lay.addWidget(self.ai_status)
         t3.addStretch(1)
         self.tabs.addTab(tab3, "运行")
+
+        # AI 配置独立成一个页签，避免和运行参数混在一起
+        tab_ai = QWidget()
+        ai_tab_layout = QVBoxLayout(tab_ai)
+        ai_tab_layout.setContentsMargins(4, 16, 4, 4)
+        ai_tab_layout.setSpacing(12)
+        ai_tab_layout.addWidget(ai_card)
+        ai_tab_layout.addStretch(1)
+        self.tabs.addTab(tab_ai, "AI 设置")
 
         # 信号
         self.global_proxy_combo.currentIndexChanged.connect(self._on_global_combo_changed)
@@ -338,6 +415,9 @@ class SettingsPage(QWidget):
         self.save_auto_btn.clicked.connect(self._on_save_auto_solve)
         self.save_mute_btn.clicked.connect(self._on_save_mute_audio)
         self.save_parallel_btn.clicked.connect(self._on_save_parallel)
+        self.ai_save_btn.clicked.connect(self._on_save_ai)
+        self.ai_test_btn.clicked.connect(self._on_test_ai)
+        self.ai_fetch_models_btn.clicked.connect(self._on_fetch_models)
         self.recommend_parallel_btn.clicked.connect(self._apply_recommend_channels)
         self.fetch_btn.clicked.connect(self._on_fetch)
         self.add_proxy_btn.clicked.connect(self._on_add)
@@ -389,6 +469,19 @@ class SettingsPage(QWidget):
         )
         self._sync_parallel_state()
         self.refresh_hardware_hint()
+
+        # AI 关键词推荐配置：Key 不回显，只提示是否已保存
+        try:
+            ai_config = ai_keywords.load_config(self._database)
+            self.ai_base_input.setText(ai_config["base_url"])
+            self.ai_model_input.setCurrentText(ai_config["model"])
+            self.ai_prompt_input.setPlainText(ai_config["prompt"])
+            self.ai_key_input.clear()
+            if ai_config["api_key"]:
+                self.ai_key_input.setPlaceholderText("已保存 Key（留空不修改）")
+            self.ai_status.setText("")
+        except Exception:  # noqa: BLE001 - 配置读取失败不能挡住设置页
+            pass
 
     def refresh_hardware_hint(self) -> None:
         """显示本机配置与推荐并发（读不到配置就显示「未知」，不抛异常）。"""
@@ -451,6 +544,81 @@ class SettingsPage(QWidget):
                 auto_value, nurture_value
             )
         show_floating_toast(self, message, "success")
+
+    def _on_save_ai(self) -> None:
+        if self._database is None:
+            show_floating_toast(self, "数据库未就绪，无法保存。", "error")
+            return
+        api_key = self.ai_key_input.text().strip()
+        try:
+            ai_keywords.save_config(
+                self._database,
+                self.ai_base_input.text().strip() or ai_keywords.DEFAULT_BASE_URL,
+                self.ai_model_input.currentText().strip() or ai_keywords.DEFAULT_MODEL,
+                self.ai_prompt_input.toPlainText().strip() or ai_keywords.DEFAULT_PROMPT,
+                api_key if api_key else None,
+            )
+        except ai_keywords.AIError as error:
+            self.ai_status.setText(str(error))
+            show_floating_toast(self, str(error), "error")
+            return
+        self.ai_key_input.clear()
+        if ai_keywords.load_api_key():
+            self.ai_key_input.setPlaceholderText("已保存 Key（留空不修改）")
+        self.ai_status.setText("AI 设置已保存")
+        show_floating_toast(self, "AI 设置已保存", "success")
+
+    def _on_test_ai(self) -> None:
+        if self._database is None:
+            return
+        api_key = self.ai_key_input.text().strip() or ai_keywords.load_api_key()
+        config = {
+            "api_key": api_key,
+            "base_url": self.ai_base_input.text().strip() or ai_keywords.DEFAULT_BASE_URL,
+            "model": self.ai_model_input.currentText().strip() or ai_keywords.DEFAULT_MODEL,
+        }
+        self.ai_test_btn.setEnabled(False)
+        self.ai_status.setText("正在测试连接…")
+        QApplication.processEvents()
+        try:
+            model = ai_keywords.test_connection(config)
+        except ai_keywords.AIError as error:
+            self.ai_status.setText(str(error))
+        else:
+            self.ai_status.setText("连接正常，模型：{}".format(model))
+            show_floating_toast(self, "DeepSeek 连接正常", "success")
+        finally:
+            self.ai_test_btn.setEnabled(True)
+
+    def _on_fetch_models(self) -> None:
+        """按当前 Key 拉取可用模型，填进下拉框（第三方中转的模型名各不相同）。"""
+        if self._database is None:
+            return
+        api_key = self.ai_key_input.text().strip() or ai_keywords.load_api_key()
+        config = {
+            "api_key": api_key,
+            "base_url": self.ai_base_input.text().strip() or ai_keywords.DEFAULT_BASE_URL,
+            "model": self.ai_model_input.currentText().strip() or ai_keywords.DEFAULT_MODEL,
+        }
+        self.ai_fetch_models_btn.setEnabled(False)
+        self.ai_status.setText("正在获取模型列表…")
+        QApplication.processEvents()
+        try:
+            models = ai_keywords.list_models(config)
+        except ai_keywords.AIError as error:
+            self.ai_status.setText(str(error))
+            return
+        finally:
+            self.ai_fetch_models_btn.setEnabled(True)
+        current = self.ai_model_input.currentText().strip()
+        self.ai_model_input.blockSignals(True)
+        self.ai_model_input.clear()
+        self.ai_model_input.addItems(models)
+        self.ai_model_input.blockSignals(False)
+        target = current if current in models else models[0]
+        self.ai_model_input.setCurrentText(target)
+        self.ai_status.setText("共 {} 个模型，已选择 {}".format(len(models), target))
+        show_floating_toast(self, "已获取 {} 个模型".format(len(models)), "success")
 
     # ------------------------------------------------------------------ 代理
 

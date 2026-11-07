@@ -39,6 +39,7 @@ from .security import CredentialStore
 from .styles import build_stylesheet
 from . import theme
 from . import hardware
+from . import ai_keywords
 from .concurrency import run_in_channels
 from .workers import BrowserTaskThread
 from .private_message_browser import PrivateMessageBrowserTransport
@@ -316,7 +317,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
         self.accounts_page = AccountsPage()
-        self.video_page = VideoCollectionPage()
+        self.video_page = VideoCollectionPage(keyword_suggester=self._suggest_keywords)
         self.comment_page = CommentCollectionPage()
         self.comment_page.set_database(database)
         self.private_message_page = PrivateMessagePage()
@@ -2317,6 +2318,11 @@ class MainWindow(QMainWindow):
         if self._active_surface is not None:
             self._active_surface.append_collection_log("任务超时未响应，已强制结束")
         self._on_worker_finished()
+
+    def _suggest_keywords(self, industry: str) -> List[str]:
+        """视频采集页「推荐关键词」：读设置里的 DeepSeek 配置并发起请求。"""
+        config = ai_keywords.load_config(self.database)
+        return ai_keywords.recommend_keywords(industry, config)
 
     def _start_worker(
         self,
