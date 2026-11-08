@@ -290,6 +290,17 @@ def profile_from_storage_state(storage_state: Dict[str, Any]) -> AccountProfile:
     return profile
 
 
+def _playwright_cookies(cookies: Any) -> List[Dict[str, Any]]:
+    """把 storage_state 里的 cookie 过滤成 add_cookies 能接受的字段。"""
+    allowed = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+    result: List[Dict[str, Any]] = []
+    for cookie in cookies or []:
+        if not isinstance(cookie, dict) or not cookie.get("name"):
+            continue
+        result.append({key: cookie[key] for key in allowed if key in cookie})
+    return result
+
+
 def _safe_int(value: Any) -> int:
     try:
         return int(value or 0)
@@ -1771,14 +1782,32 @@ class EdgeBrowserService:
         headless = True
         progress("正在启动无头浏览器...")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
+            context, first_time = self._new_persistent_context(
+                playwright, edge_path, storage_state, account_id
+            )
             try:
-                context = self._new_context(
-                    browser,
-                    storage_state,
-                    viewport={"width": 600, "height": 600},
-                    account_id=account_id,
-                )
+                def context_alive() -> bool:
+                    try:
+                        return bool(context.pages)
+                    except Exception:  # noqa: BLE001 - context 关闭后访问 pages 会抛错
+                        return False
+
+                if first_time:
+                    # 首次在本机使用该账号：先像真人一样在首页/推荐流停留一会儿，
+                    # 再进搜索页。直接搜索是「新设备 + 立即搜索」，最容易被风控。
+                    progress("首次在本机使用该账号，先预热浏览 20~40 秒...")
+                    try:
+                        warm_page = context.pages[0] if context.pages else context.new_page()
+                        warm_page.goto(
+                            self.config.home_url,
+                            wait_until="domcontentloaded",
+                            timeout=self.config.validation_timeout_seconds * 1000,
+                        )
+                        warm_page.wait_for_timeout(random.randint(20000, 40000))
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        pass
+                    progress("预热完成，开始采集。")
+
                 context.route(
                     "**/*",
                     lambda route: route.abort()
@@ -1816,7 +1845,7 @@ class EdgeBrowserService:
                                     duplicate_count=total_duplicate,
                                     storage_state=context.storage_state(),
                                 )
-                            if not browser.is_connected() or page.is_closed():
+                            if not context_alive() or page.is_closed():
                                 return VideoCollectionResult(
                                     status="needs_human",
                                     message="自动验证后浏览器窗口已关闭，采集记录已暂停。",
@@ -1863,7 +1892,7 @@ class EdgeBrowserService:
                                 duplicate_count=total_duplicate,
                                 storage_state=context.storage_state(),
                             )
-                        if not browser.is_connected() or page.is_closed():
+                        if not context_alive() or page.is_closed():
                             return VideoCollectionResult(
                                 status="needs_human",
                                 message="验证窗口已关闭，采集记录已暂停。",
@@ -2038,6 +2067,9 @@ class EdgeBrowserService:
                             if min_interval and max_interval
                             else 2.5
                         )
+                        if first_time:
+                            # 首次在本机采这个账号：翻页放慢，别像机器一样连点。
+                            wait_seconds *= 1.8
                         stop_event.wait(wait_seconds)
                         page.wait_for_timeout(600)
                         if search_page_needs_human(page, collector):
@@ -2170,8 +2202,10 @@ class EdgeBrowserService:
                     storage_state=context.storage_state(),
                 )
             finally:
-                if browser.is_connected():
-                    browser.close()
+                try:
+                    context.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不影响已保存数据
+                    pass
 
     def collect_video_comments(
         self,
@@ -2919,6 +2953,66 @@ class EdgeBrowserService:
         context = browser.new_context(**options)
         self._apply_stealth(context, device)
         return context
+
+    def _persistent_profile_dir(self, account_id: Optional[str]) -> Path:
+        """每个账号一个固定 profile 目录：cookie、缓存、localStorage 都留在里面。"""
+        base = Path(self.config.database_path).parent / "profiles"
+        return base / str(account_id or "default")
+
+    def _new_persistent_context(
+        self,
+        playwright,
+        executable: Path,
+        storage_state: Optional[Dict[str, Any]],
+        account_id: Optional[str],
+    ):
+        """按账号持久化浏览器 profile，返回 ``(context, 是否首次使用)``。
+
+        为什么不用 ``browser.new_context``：每次新建 context 等于「一台新设备」，
+        抖音会把老账号也当成新设备，首次搜索必触发验证码。持久化 profile 让同一
+        账号第二次起复用 cookie / 缓存 / localStorage，设备指纹保持一致。
+
+        指纹本身由 :meth:`profile_manager.device` 按账号固定，这里只负责把
+        profile 目录、Cookie 和 stealth 脚本接起来。
+        """
+        device = self.profile_manager.device(account_id or "default", self.browser_version())
+        profile_dir = self._persistent_profile_dir(account_id)
+        first_time = not profile_dir.exists() or not any(profile_dir.iterdir())
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        options = self.launch_options(executable, True)
+        options.update({
+            "user_data_dir": str(profile_dir),
+            "viewport": {
+                "width": int(device["viewport"][0]),
+                "height": int(device["viewport"][1]),
+            },
+            "screen": {
+                "width": int(device["screen"][0]),
+                "height": int(device["screen"][1]),
+            },
+            "device_scale_factor": device.get("device_scale_factor", 1),
+            "locale": "zh-CN",
+            "timezone_id": str(device.get("timezone") or "Asia/Shanghai"),
+            "color_scheme": "light",
+            "has_touch": False,
+            "is_mobile": False,
+            "user_agent": self.headless_safe_user_agent(None, executable),
+            "extra_http_headers": fingerprint.extra_headers(device),
+        })
+        proxy_address = self.proxy_for(account_id or "")
+        proxy_config = parse_proxy(proxy_address) if proxy_address else None
+        if proxy_config:
+            options["proxy"] = proxy_config
+        context = playwright.chromium.launch_persistent_context(**options)
+        if first_time and storage_state and storage_state.get("cookies"):
+            # 首次建立 profile 时把数据库里的 Cookie 种进去；之后交给 profile
+            # 自己维护，不能再覆盖 —— 覆盖会冲掉抖音新发的通行证。
+            try:
+                context.add_cookies(_playwright_cookies(storage_state["cookies"]))
+            except Exception:  # noqa: BLE001 - Cookie 格式异常不挡采集
+                pass
+        self._apply_stealth(context, device)
+        return context, first_time
 
     @classmethod
     def _apply_stealth(cls, context: BrowserContext, device: Optional[Dict[str, Any]] = None) -> None:
