@@ -8,12 +8,21 @@ import sys
 from typing import Iterable, Optional
 
 
+def is_frozen() -> bool:
+    """源码运行返回 False；PyInstaller / Nuitka 编译产物返回 True。
+
+    PyInstaller 会设置 ``sys.frozen``；Nuitka 不设它，而是在每个被编译模块里
+    注入 ``__compiled__``。两者都要认，否则数据目录和启动闸门会判断错。
+    """
+    return bool(getattr(sys, "frozen", False) or "__compiled__" in globals())
+
+
 def _project_root() -> Path:
     """源码运行时用项目根目录；打包成 exe 后用 exe 所在目录。
 
     这样数据库、日志等可写数据始终落在 exe 旁边，不会随临时解包目录一起消失。
     """
-    if getattr(sys, "frozen", False):
+    if is_frozen():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]
 
@@ -215,7 +224,7 @@ class AppConfig:
     # 打包后不再读取该变量，避免一个环境变量就能绕过第二道校验。
     access_guard_enabled: bool = field(
         default_factory=lambda: (
-            True if getattr(sys, "frozen", False) else _env_flag("DYOPS_ACCESS_GUARD", True)
+            True if is_frozen() else _env_flag("DYOPS_ACCESS_GUARD", True)
         )
     )
     # 凭据有效期（小时）。会话仍有效时到期会自动续期，不会打断使用。

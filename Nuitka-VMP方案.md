@@ -173,3 +173,93 @@ build_nuitka.bat
 1. 是否允许安装 Nuitka 与 MSVC 构建工具（新增依赖）；
 2. 阶段 4 的 VMP 授权锁是否要做（决定是否写 C 层，以及后台开关何时能开）；
 3. 发布时是否接受“每次发版重新编译+加壳”的流程成本。
+
+## 十一、执行记录（2026-11-07）
+
+### 实际环境
+
+| 项 | 值 |
+|---|---|
+| Nuitka | 2.8.10（pip 安装，Python 3.8 兼容） |
+| C 编译器 | MSYS2 的 mingw-w64 gcc 16.2.0（GitHub 的 winlibs 下载仅 20 KB/s，改用清华镜像的 MSYS2） |
+| VMProtect | Ultimate 3.8.4 build 1754（`C:\Program Files\VMProtect Ultimate`） |
+| Python | 3.8.6 64 位 |
+
+### 构建路径
+
+源码含中文（`E:\抖鲸私信助手`），MinGW 的 gcc 无法处理中文路径，构建统一复制到纯 ASCII 路径 `E:\dyops_build` 执行；产物再复制回项目。
+
+构建脚本：`E:\dyops_build\build_nuitka.bat`（内容与第三节命令一致，额外加了）：
+
+```
+--jobs=2
+--nofollow-import-to=PyInstaller --nofollow-import-to=pytest
+--nofollow-import-to=sympy --nofollow-import-to=mpmath
+--nofollow-import-to=onnxruntime.transformers
+```
+
+排除 sympy/mpmath 的依据：运行时 `import onnxruntime` / `import ddddocr` 都不会加载 sympy（实测 `sys.modules` 中不存在），排除后编译时间从数小时降到约 40 分钟。
+
+### 源码兼容修复
+
+Nuitka 不设置 `sys.frozen`，而是在每个编译模块注入 `__compiled__`。原有代码只认 `sys.frozen`，导致：
+
+- `data/` 会落到源码目录而不是 exe 旁边；
+- 启动闸门在 Nuitka 产物里不生效。
+
+已修复：`config.py` 新增 `is_frozen()`（`sys.frozen` 或 `__compiled__`），并替换 `config.py`、`kauth_client.py`、`ui_main.py` 中的四处判断。测试 76 项通过。
+
+### VMP 加壳
+
+```
+VMProtect_Con.exe "run_app.dist\run_app.exe" "dist_nuitka4\run_app_vmp.exe"
+```
+
+- 未使用 `.vmp` 工程，走默认选项；
+- 输出 41 MB（原 68 MB，压缩约 60%）；
+- 替换后启动正常，停在登录窗口。
+
+### 产物与验证
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `dist_nuitka\run_app.dist`（840 MB，含随包 Chromium） |
+| exe | 41 MB（加壳后） |
+| 启动 | 正常到登录窗口，`responding=True` |
+| 数据目录 | `run_app.dist\data`（exe 旁），`auth.log` 正常生成 |
+| pyc | 0 个 |
+| `selector_tables_src` | 不在包内 |
+| 原版 exe | 保留为 `run_app_orig.exe`（68 MB，便于对比） |
+
+### 已知限制
+
+1. 默认加壳只覆盖压缩/变异/保护模式检测；**Debugger detection、Integrity check、Import/Resource protection 需要在 VMProtect GUI 里勾选并保存 `.vmp` 工程**，再用 `VMProtect_Con -pf project.vmp` 批量加壳。具体步骤见下节。
+2. Nuitka 警告缺少 `msvcp140.dll` / `msvcp140_1.dll`（VC++ 运行库），目标机器需安装 VC++ 2015-2022 运行库，或后续在构建机安装 VS 后随包分发。
+3. 构建耗时约 40 分钟（优化 15 分钟 + 编译 25 分钟），每次发版都要重跑。
+4. 加壳后未做完整功能回归（登录、私信、采集、养号），需要实际登录验证。
+
+### 反调试/完整性（已配置）
+
+已在 VMProtect GUI 里对 `run_app_orig.exe` 完成配置并保存工程：
+
+- 工程文件：`dist_nuitka\run_app.vmp`（另有一份在 `run_app.dist\run_app_orig.exe.vmp`）
+- 已开启：
+  - 检测 → 调试器：`User-mode`
+  - 检测 → 虚拟机工具：`是`
+  - 文件 → 内存保护 / 导入保护信息 / 资源保护 / 压缩输出的文件：均为 `是`
+- 输出文件：`run_app_orig.vmp.exe`（工程内相对路径）
+
+命令行加壳（**必须在 `run_app.dist` 目录执行**，工程里的输入文件名是相对路径）：
+
+```bat
+cd /d E:\抖鲸私信助手\dist_nuitka\run_app.dist
+"C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe" ^
+  "run_app_orig.exe" "run_app.exe" -pf "run_app_orig.exe.vmp"
+```
+
+实测产物 40.2 MB（原 68.8 MB，压缩约 58%），启动正常，`data` 在 exe 旁边。
+
+每次发版流程：Nuitka 重新编译 → 覆盖 `run_app_orig.exe` → 跑上面这条命令 → 替换 `run_app.exe`。
+
+注意：受保护函数目前只能整体加壳，没有函数级虚拟化；要做函数级虚拟化需要阶段 4 的 C 扩展 + `VMProtectBeginUltra/End` 标记。
+

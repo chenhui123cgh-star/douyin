@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 from datetime import datetime
@@ -41,6 +40,7 @@ from . import theme
 from . import hardware
 from . import ai_keywords
 from .concurrency import run_in_channels
+from .config import is_frozen
 from .workers import BrowserTaskThread
 from .private_message_browser import PrivateMessageBrowserTransport
 from .private_message_runtime import PauseControl, PrivateMessageRunner
@@ -2334,7 +2334,7 @@ class MainWindow(QMainWindow):
         # 第二道校验：启动时那次登录判断之外，任务真正要跑之前再核一次会话。
         # 只补一处跳转不足以让任务跑起来。打包产物里校验对象缺失一律按未授权处理。
         if self._access is None:
-            if getattr(sys, "frozen", False):
+            if is_frozen():
                 self._show_warning("无法启动任务", "授权校验未就绪，请重新登录后再试。")
                 return
         else:

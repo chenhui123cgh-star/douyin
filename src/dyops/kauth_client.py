@@ -1,4 +1,4 @@
-"""Kauth 网络验证客户端封装。
+﻿"""Kauth 网络验证客户端封装。
 
 依赖官方 SDK 文件 ``kauth.py`` 与 ``httpResp.py``，放到本目录即可生效。
 若 SDK 缺失，会给出明确提示而不是直接崩溃。
@@ -10,14 +10,13 @@ import json
 import logging
 import os
 import platform
-import sys
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import AppConfig
+from .config import AppConfig, is_frozen
 
 
 VIDEO_TICKET_FUNCTION = "dyops_video_ticket_v1"
@@ -83,7 +82,7 @@ def evaluate_startup_gate(
     远程读不到（值为空）一律放行，保证后台没配置时不影响使用。
     """
     if frozen is None:
-        frozen = bool(getattr(sys, "frozen", False))
+        frozen = is_frozen()
     if not frozen:
         return True, ""
 
