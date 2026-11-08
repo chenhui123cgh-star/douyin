@@ -318,35 +318,35 @@ class NurtureRunnerTests(unittest.TestCase):
         self.assertEqual(sum(1 for event in events if event["kind"] == "skip"), 1)
 
     def test_endless_live_does_not_spin_forever(self):
-        """一直停在直播间时：每次换页面出去，连试 3 次都不行就结束本轮。"""
-        transport = FakeNurtureTransport(live_pattern=[True] * 20)
+        """一直停在直播间时：先休息换源，多轮都不行才跳过账号，不标失败。"""
+        transport = FakeNurtureTransport(live_pattern=[True] * 100)
         summary = self._run(transport, {
             "video_limit": 5, "like_chance": 0, "collect_chance": 0,
             "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
         })
         self.assertEqual(len(transport.watched), 0)
-        self.assertEqual(transport.leave_live_calls, 3)
         self.assertEqual(transport.skip_live_calls, 0)
-        # 首轮取一次内容源，之后不再因为 videos == 0 反复重开
-        self.assertEqual(transport.opened_recommend, 1)
-        # 换过页面还是直播 = 抖音此刻直播多，不算失败但也不能写「已完成」
+        self.assertGreaterEqual(transport.leave_live_calls, 4)
+        # 首轮取一次内容源，之后每轮「休息 + 换源」再取一次
+        self.assertGreaterEqual(transport.opened_recommend, 7)
+        # 多轮换源仍是直播 = 这个账号本轮跳过，任务继续
         self.assertEqual(summary["state"], "live_skipped")
         runs = self.database.list_nurture_runs()
         self.assertEqual(runs[0]["state"], "live_skipped")
         self.assertIn("直播", runs[0]["reason"])
         skips = [e for e in self.database.list_nurture_events() if e["kind"] == "skip"]
-        self.assertEqual(len(skips), 4)
+        self.assertGreaterEqual(len(skips), 4)
 
-    def test_live_leave_failure_is_reported_as_failed(self):
-        """一次都没能离开直播间：是页面卡住，要报失败而不是悄悄结束。"""
-        transport = FakeNurtureTransport(live_pattern=[True] * 20, leave_ok=False)
+    def test_live_leave_failure_skips_account_instead_of_failing(self):
+        """一次都没能离开直播间：多轮重试后跳过账号，不把整轮标成失败。"""
+        transport = FakeNurtureTransport(live_pattern=[True] * 100, leave_ok=False)
         summary = self._run(transport, {
             "video_limit": 5, "like_chance": 0, "collect_chance": 0,
             "comment_chance": 0, "profile_chance": 0, "rest_every": 0,
         })
-        self.assertEqual(summary["state"], "failed")
+        self.assertEqual(summary["state"], "live_skipped")
         runs = self.database.list_nurture_runs()
-        self.assertEqual(runs[0]["state"], "failed")
+        self.assertEqual(runs[0]["state"], "live_skipped")
         self.assertIn("离开直播间失败", runs[0]["reason"])
 
     def test_live_reason_is_recorded_in_event_detail(self):

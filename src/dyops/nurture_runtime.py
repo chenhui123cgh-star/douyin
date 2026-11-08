@@ -30,10 +30,15 @@ from .models import SessionStatus
 from .nurture_store import parse_nurture_keywords
 from .private_message_runtime import MessageCancelled, PauseControl
 
-# 连续几次「进到直播间又出不来」就结束本轮。给 3 次：第一次是偶发（推荐流
-# 偶尔推直播，正常看完就能继续），连三次都拿不到播放页说明当下的流量确实
-# 全是直播，继续耗只是空转。
+# 连续几次「进到直播间又出不来」就进入「休息 + 换源」流程。给 3 次：第一次是
+# 偶发（推荐流偶尔推直播，正常看完就能继续），连三次都拿不到播放页说明当下的
+# 流量确实全是直播，继续原地耗只是空转 —— 但这时**不能结束任务**：先休息一段
+# 时间再重取内容源，抖音的推荐流是随时间变化的。
 LIVE_LEAVE_LIMIT = 3
+
+# 「休息 + 换源」最多重试几轮。超过之后才跳过这个账号（state=live_skipped，
+# 不是 failed —— 一个视频都没看成不代表程序坏了，任务继续跑下一个账号）。
+LIVE_REBLOCK_LIMIT = 6
 
 # 一次「取内容源」最多试几个关键词。一个关键词打不开（搜索页超时、被风控、
 # 结果为空）不代表整轮没戏，换下一个关键词接着来；全都不行再退回推荐页。
@@ -112,7 +117,7 @@ class NurtureRunner:
         keywords = parse_nurture_keywords(config.get("keywords"))
         counters = {
             "videos": 0, "likes": 0, "collects": 0, "comments": 0,
-            "profiles": 0, "live_skipped": 0, "live_streak": 0,
+            "profiles": 0, "live_skipped": 0, "live_streak": 0, "live_block": 0,
             "live_leave_ok": 0, "live_leave_fail": 0, "repeat_same": 0, "repeat_reopen": 0,
             "reopen_streak": 0,
         }
@@ -214,16 +219,39 @@ class NurtureRunner:
                         marker = str(self.transport.live_reason(account_id) or "")[:120]
                     self._log(account_id, account_name, "skip", "跳过直播", detail=marker)
                     if streak > LIVE_LEAVE_LIMIT:
-                        # 连退带换都试过了还是直播间：收尾要诚实 —— 这种一帧
-                        # 视频都没看成的轮次不能写「已完成」，用户会以为养过了。
+                        counters["live_block"] = int(counters.get("live_block") or 0) + 1
+                        blocks = counters["live_block"]
                         leave_fail = int(counters.get("live_leave_fail") or 0)
-                        reason = "连续 {} 次进到直播间都拿不到播放页".format(streak)
+                        if blocks <= LIVE_REBLOCK_LIMIT:
+                            # 不结束任务：休息一会儿再重取内容源。抖音推荐流
+                            # 随时间变化，刚才全是直播不代表一直全是；硬停在
+                            # 直播间只会让用户看到「任务莫名结束」。
+                            reason = "连续 {} 次进到直播间，休息后重取内容源（{}/{}）".format(
+                                streak, blocks, LIVE_REBLOCK_LIMIT,
+                            )
+                            self._log(account_id, account_name, "skip", reason,
+                                      detail="block:{}".format(blocks))
+                            progress("[{}] {}，先休息再继续".format(account_name, reason))
+                            counters["live_streak"] = 0
+                            self.pause.wait(self.rng.uniform(60, 120), stop_event)
+                            opened = self._open_source(
+                                account_id, account_name, mode, keywords, keyword_cursor,
+                                stop_event, progress, dead_keywords,
+                            )
+                            if not opened.get("ok"):
+                                progress("[{}] 重取内容源失败（{}），稍后重试".format(
+                                    account_name, opened.get("error") or "未知原因"))
+                            keyword_cursor = int(opened.get("cursor", keyword_cursor))
+                            continue
+                        # 多轮休息 + 换源仍全是直播：跳过这个账号、继续下一个，
+                        # 不能把整轮标成 failed（一个视频都没看成不代表程序坏了）。
+                        reason = "连续 {} 次进到直播间，{} 轮休息换源后仍拿不到播放页".format(
+                            streak, LIVE_REBLOCK_LIMIT)
                         if leave_fail:
                             reason += "（离开直播间失败 {} 次）".format(leave_fail)
-                        # 换过页面仍是直播 = 抖音此刻直播多；一次都没离开 = 页面卡住
-                        state = "live_skipped" if counters.get("live_leave_ok") else "failed"
-                        self._log(account_id, account_name, "error", reason)
-                        progress("[{}] {}，养号结束".format(account_name, reason))
+                        state = "live_skipped"
+                        self._log(account_id, account_name, "skip", reason)
+                        progress("[{}] {}，本账号本轮跳过（任务继续）".format(account_name, reason))
                         break
                     progress("[{}] 当前是直播，离开直播间（第 {}/{} 次）".format(
                         account_name, streak, LIVE_LEAVE_LIMIT))

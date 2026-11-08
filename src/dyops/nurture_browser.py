@@ -24,7 +24,7 @@ import random
 import re
 import time
 from typing import Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from playwright.sync_api import Browser, Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
@@ -55,6 +55,29 @@ KEY_PROFILE = "f"
 KEY_NEXT = "ArrowDown"
 
 LIVE_MARKERS = ("直播中", "正在直播", "进入直播间")
+
+
+def live_url_reason(url: str) -> str:
+    """按 URL 判断是否在直播间；不是直播间返回空串。
+
+    注意 ``https://live.douyin.com/`` 这种广场页 URL 里天然带 ``//live``，
+    以前用 ``"/live" in url`` 会把广场页也判成直播间，养号于是永远停在
+    「跳过直播」里出不来（实测广场页 go_back 后仍然命中）。这里改成按
+    「主机名 + 路径」判断：只有 ``live.douyin.com/<房间号>`` 才算直播间，
+    广场页 ``live.douyin.com/`` 不算。
+    """
+    try:
+        parsed = urlparse(url or "")
+    except ValueError:
+        return ""
+    host = (parsed.netloc or "").lower()
+    path = parsed.path or ""
+    query = parsed.query or ""
+    if host.startswith("live.douyin.com"):
+        return ("url:" + url[:120]) if path.strip("/") else ""
+    if "/live" in path or "room_id=" in query:
+        return "url:" + url[:120]
+    return ""
 
 
 def _selector_group(prefix: str, count: int) -> tuple:
@@ -646,6 +669,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return False
 
     GRID_CARD_SELECTORS = (
+        "a[href*='/video/']",
         "div.search-result-card",
         "div[class*='card']:has(img)",
         "[class*='videoCard']",
@@ -688,6 +712,13 @@ class NurtureBrowserTransport(MessageVerificationMixin):
                 box = node.bounding_box()
                 if not box or box["width"] < 120 or box["height"] < 120:
                     continue
+                # 跳过直播卡片：网格/精选页里的直播卡片点进去就是直播间，
+                # 而直播间全屏、没有关闭按钮，点进去只能靠后退逃生。
+                try:
+                    if node.locator("text=直播中").count() or node.locator("a[href*='live']").count():
+                        continue
+                except PlaywrightError:
+                    pass
                 node.scroll_into_view_if_needed(timeout=3000)
                 node.click(timeout=6000)
                 page.wait_for_timeout(1500)
@@ -1140,8 +1171,9 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         page = session[1]
         try:
             url = page.url or ""
-            if "/live" in url or "room_id=" in url:
-                return "url:" + url[:120]
+            url_reason = live_url_reason(url)
+            if url_reason:
+                return url_reason
             marker = page.evaluate(
                 """() => {
                 const markers = ["[data-e2e*='living']", "[data-e2e*='live-badge']",
@@ -1728,12 +1760,32 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         #    注意不能裸 goto /recommend —— 实测会被重定向到 /jingxuan 精选
         #    网格页，那里根本不自动播放，等于换个地方继续空转。
         result = self.open_recommend(account_id, stop, pause, progress)
-        if not result.get("ok"):
-            return False
         page = self._page_of(account_id) or page
+        if not result.get("ok"):
+            # open_recommend 也失败时，最后兜底一次「整页导航回首页」：
+            # 直播间会污染 history，go_back 可能一直回到直播页；
+            # 直接 goto 首页不走历史，是最后一条能出去的路。
+            try:
+                page.goto(
+                    self.config.home_url,
+                    wait_until="domcontentloaded",
+                    timeout=self.config.validation_timeout_seconds * 1000,
+                )
+                page.wait_for_timeout(3000)
+            except (PlaywrightError, PlaywrightTimeoutError):
+                return False
         if pause is not None and stop is not None:
             pause.checkpoint(stop)
+        page = self._page_of(account_id) or page
         if self.live_reason(account_id):
+            # 「直播已结束 / 回放」页面已经没有直播内容，算离开成功，
+            # 不要因为 URL 还带 live 就判失败、继续空转。
+            try:
+                body = page.inner_text("body")[:4000]
+            except (PlaywrightError, PlaywrightTimeoutError):
+                body = ""
+            if "直播已结束" in body or "回放" in body:
+                return True
             return False
         self._wait_playable(account_id, page, stop, pause, timeout=8.0)
         return not self.live_reason(account_id)
