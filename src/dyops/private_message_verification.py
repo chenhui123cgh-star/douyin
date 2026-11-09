@@ -363,7 +363,10 @@ class MessageVerificationMixin:
             if stop.is_set():
                 raise MessageCancelled("验证已停止")
             browser = self._launch_manual_browser()
-            context = self.service._new_context(browser, storage)
+            # 人工验证窗口必须沿用账号自己的代理与设备档案：漏传 account_id 会
+            # 走全局代理/default 指纹，验证请求与无头会话不同源，验证码在新窗口
+            # 经常不复现，整轮私信最后以 needs_human 停下。
+            context = self.service._new_context(browser, storage, account_id=account.id)
             context.set_default_timeout(min(self.timeout_ms, 5000))
             hide_trust_login(context)
             context.add_init_script(

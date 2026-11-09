@@ -353,6 +353,9 @@ class ActivationWindow(QDialog):
         super().__init__()
         self._c = client
         self._busy = False
+        # 提交时记下是哪个页签发的请求：请求期间用户可以自由切页，
+        # 回调必须按提交页处理，否则会把登录结果当成注册结果、或 _btns[page] KeyError。
+        self._pending_page: Optional[int] = None
         self._worker: Optional[_Worker] = None
         self._drag_offset = None
         self._btns: dict[int, QPushButton] = {}
@@ -908,6 +911,7 @@ class ActivationWindow(QDialog):
             return
         fn, args = spec
         self._busy = True
+        self._pending_page = page
         self._btns[page].setEnabled(False)
         self._hint.setStyleSheet("font-size:12px;color:#64748B;background:transparent;")
         self._hint.setText("正在验证…")
@@ -917,8 +921,11 @@ class ActivationWindow(QDialog):
 
     def _on_done(self, s: AuthSession):
         self._busy = False
-        page = self._stack.currentIndex()
-        self._btns[page].setEnabled(True)
+        page = self._pending_page if self._pending_page is not None else self._stack.currentIndex()
+        button = self._btns.get(page)
+        if button is not None:
+            button.setEnabled(True)
+        self._pending_page = None
         if s.success:
             ok = {PAGE_RENEW: "续费成功", PAGE_UNBIND: "设备已解绑", PAGE_CHANGE_PW: "密码已修改",
                   PAGE_RECHARGE_KA: "以卡充卡成功", PAGE_UNBIND_CARD: "卡密解绑成功"}
@@ -929,7 +936,7 @@ class ActivationWindow(QDialog):
             if page == PAGE_REGISTER:
                 self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
                 self._hint.setText("注册成功，请登录")
-                self._switch_page(PAGE_LOGIN)
+                self._switch_tab(PAGE_LOGIN)
                 return
             self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
             self._hint.setText("验证成功…")

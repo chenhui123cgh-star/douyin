@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 from datetime import datetime
@@ -1557,7 +1558,14 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._show_warning("无法删除", "请先停止或等待当前采集完成。")
             return
-        count = len(aweme_ids) if aweme_ids is not None else self.video_page.result_table.rowCount()
+        # 删除全部时提示的条数必须是「全部结果」，不能用筛选后表格的可见行数：
+        # 用户勾的是全部结果，写 3 条却删 5 条会被当成删错。
+        total_results = len(getattr(self.video_page, "_result_rows", []) or [])
+        count = (
+            len(aweme_ids)
+            if aweme_ids is not None
+            else (total_results or self.video_page.result_table.rowCount())
+        )
         prompt = (
             "确定从累计视频结果中永久删除选中的 {} 条视频吗？".format(count)
             if aweme_ids is not None
@@ -2024,6 +2032,16 @@ class MainWindow(QMainWindow):
         try:
             manager = getattr(self.browser_service, "profile_manager", None)
             removed = manager.reset(account_id) if manager is not None else False
+            # 持久化浏览器 user-data 在数据库旁的 profiles/<id>，与 ProfileManager
+            # 的 %LOCALAPPDATA% 目录是两处；这里要一起清，否则「重置」只删了指纹
+            # 种子，Cookie/缓存/登录态仍留在 data/profiles 里。
+            safe = "".join(
+                char for char in str(account_id) if char.isalnum() or char in ("-", "_")
+            ) or "default"
+            persistent = self.database.path.parent / "profiles" / safe
+            if persistent.is_dir():
+                shutil.rmtree(persistent, ignore_errors=True)
+                removed = True
         except Exception as error:  # noqa: BLE001 - 删目录失败只提示
             show_floating_toast(self, "重置失败：{}".format(error), "error")
             return
@@ -2309,15 +2327,28 @@ class MainWindow(QMainWindow):
         if worker is None or not worker.isRunning():
             return
         # 30 秒还停不下来，说明 worker 卡在某个不响应 stop 的底层调用里。
-        # 强制终止线程并手动恢复界面，避免永久「正在停止…」。
+        # 先 terminate，但必须等线程真正结束再 deleteLater —— QThread 在运行中
+        # 被销毁会让 Qt 直接 abort（之前 terminate 后立刻走 _on_worker_finished
+        # → deleteLater，就是这个崩溃）。
         try:
             worker.terminate()
+            worker.wait(2000)
         except Exception:
             pass
         self.statusBar().showMessage("任务未能正常停止，已强制结束", 8000)
-        if self._active_surface is not None:
-            self._active_surface.append_collection_log("任务超时未响应，已强制结束")
-        self._on_worker_finished()
+        surface = self._active_surface
+        append_log = getattr(surface, "append_collection_log", None) if surface is not None else None
+        if callable(append_log):
+            try:
+                append_log("任务超时未响应，已强制结束")
+            except Exception:
+                pass
+        try:
+            self._on_worker_finished()
+        except Exception:
+            # 看门狗自身任何异常都不能让界面卡在「正在停止」。
+            self.worker = None
+            self._active_surface = None
 
     def _suggest_keywords(self, industry: str) -> List[str]:
         """视频采集页「推荐关键词」：读设置里的 DeepSeek 配置并发起请求。"""

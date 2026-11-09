@@ -215,7 +215,10 @@ def parse_keywords(text: str) -> List[str]:
         try:
             data = json.loads(raw[start : end + 1])
             if isinstance(data, list):
-                items = [str(item) for item in data]
+                items = [
+                    item.strip() for item in data
+                    if isinstance(item, str) and item.strip()
+                ]
         except (TypeError, ValueError):
             items = []
 

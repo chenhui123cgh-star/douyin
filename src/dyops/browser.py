@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import shutil
 import random
 import re
 import threading
@@ -561,23 +562,37 @@ def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -
     return sources
 
 
-def profile_phone_sources_from_rsc(html: str) -> List[str]:
-    """Extract known public profile text fields from a user-page RSC body."""
+def profile_phone_sources_from_rsc(html: str, sec_uid: str = "") -> List[str]:
+    """Extract known public profile text fields from a user-page RSC body.
+
+    只在目标 ``sec_uid`` 附近的片段里取字段：RSC 里还带着推荐作品/评论的
+    ``desc``/``title``，整页扫会把别人的号码当成目标用户的手机号。
+    页面里找不到 sec_uid 时才退回整页（与旧行为一致）。
+    """
     text = str(html or "")
     sources: List[str] = []
+    segments: List[str] = []
+    if sec_uid:
+        for match in re.finditer(re.escape(sec_uid), text):
+            start = max(0, match.start() - 1200)
+            end = min(len(text), match.end() + 1200)
+            segments.append(text[start:end])
+    if not segments:
+        segments = [text]
     # RSC payloads contain escaped JSON keys and values.  Only inspect the
     # profile fields used by the reference flow, then apply the same phone
     # matcher to those values.
     field_pattern = re.compile(
-        r"(?:signature|profile_signature|desc|description|bio|intro|"
-        r"custom_verify|enterprise_verify_reason|title)"
+        r"(?:signature|profile_signature|bio|intro|"
+        r"custom_verify|enterprise_verify_reason)"
         r"\\?['\"]?\s*:\s*\\?['\"]([^\\\"']{0,800})",
         re.IGNORECASE,
     )
-    for match in field_pattern.finditer(text):
-        value = match.group(1).replace(r"\\n", "\n").replace(r"\\u0026", "&")
-        if value and value not in sources:
-            sources.append(value)
+    for segment in segments:
+        for match in field_pattern.finditer(segment):
+            value = match.group(1).replace(r"\\n", "\n").replace(r"\\u0026", "&")
+            if value and value not in sources:
+                sources.append(value)
     return sources
 
 
@@ -1598,7 +1613,22 @@ class EdgeBrowserService:
                     pass
                 if page_needs_human(page):
                     if self._try_auto_solve(page, progress, "会话校验", stop_event):
-                        progress("验证已通过，继续校验会话。")
+                        # 自动验证返回 True 不代表页面真的过了：验证码页可能还停着。
+                        # 再观察两轮，仍然像验证页就按 NEEDS_HUMAN 处理。
+                        passed = False
+                        for _ in range(2):
+                            page.wait_for_timeout(1200)
+                            if not page_needs_human(page):
+                                passed = True
+                                break
+                        if passed:
+                            progress("验证已通过，继续校验会话。")
+                        else:
+                            return SessionCheckResult(
+                                status=SessionStatus.NEEDS_HUMAN,
+                                message="检测到验证，请使用可见浏览器手动处理。",
+                                current_url=page.url,
+                            )
                     else:
                         return SessionCheckResult(
                             status=SessionStatus.NEEDS_HUMAN,
@@ -1851,7 +1881,7 @@ class EdgeBrowserService:
                                     message="自动验证后浏览器窗口已关闭，采集记录已暂停。",
                                     collected_count=total_inserted,
                                     duplicate_count=total_duplicate,
-                                    storage_state=context.storage_state(),
+                                    storage_state=None,
                                 )
                             if not search_page_needs_human(page, collector):
                                 if not collector.search_response_seen:
@@ -1898,7 +1928,7 @@ class EdgeBrowserService:
                                 message="验证窗口已关闭，采集记录已暂停。",
                                 collected_count=total_inserted,
                                 duplicate_count=total_duplicate,
-                                storage_state=context.storage_state(),
+                                storage_state=None,
                             )
                         if not search_page_needs_human(page, collector):
                             if not collector.search_response_seen:
@@ -2678,9 +2708,10 @@ class EdgeBrowserService:
             try:
                 context = self._new_context(browser, storage_state)
 
-                def read_profile(sec_uid: str) -> Tuple[str, int, bool]:
+                def read_profile(sec_uid: str) -> Tuple[str, int, bool, bool]:
                     api_status = 0
                     sources: List[str] = []
+                    any_ok = False
                     for profile_url in (
                         reference_user_detail_api_url(sec_uid),
                         user_detail_api_url(sec_uid),
@@ -2697,6 +2728,7 @@ class EdgeBrowserService:
                             )
                             api_status = int(response.status)
                             if response.ok:
+                                any_ok = True
                                 sources.extend(
                                     profile_phone_sources_from_payload(response.json(), sec_uid)
                                 )
@@ -2707,7 +2739,7 @@ class EdgeBrowserService:
 
                     phone = _extract_phone(*sources)
                     if phone:
-                        return phone, api_status, False
+                        return phone, api_status, False, True
 
                     # The reference build falls back to the public user page's
                     # RSC stream when the profile endpoint is empty or rate
@@ -2722,10 +2754,13 @@ class EdgeBrowserService:
                             },
                         )
                         if page_response.ok:
-                            sources.extend(profile_phone_sources_from_rsc(page_response.text()))
+                            any_ok = True
+                            sources.extend(
+                                profile_phone_sources_from_rsc(page_response.text(), sec_uid)
+                            )
                     except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
                         pass
-                    return _extract_phone(*sources), api_status, True
+                    return _extract_phone(*sources), api_status, True, any_ok
 
                 for index, sec_uid in enumerate(unique_ids, start=1):
                     if stop_event.is_set():
@@ -2735,7 +2770,7 @@ class EdgeBrowserService:
                             processed, matched, updated, context.storage_state(),
                         )
                     progress("正在读取第 {}/{} 个用户：{}".format(index, len(unique_ids), sec_uid))
-                    phone, api_status, used_fallback = read_profile(sec_uid)
+                    phone, api_status, used_fallback, any_ok = read_profile(sec_uid)
                     processed += 1
                     if phone:
                         matched += 1
@@ -2746,6 +2781,14 @@ class EdgeBrowserService:
                         progress("用户 {}：识别到手机号 {}，更新 {} 条已有数据。".format(
                             sec_uid, phone, updated_count
                         ))
+                    elif not any_ok and not phone:
+                        # 三个资料接口 + 用户页兜底全部异常/失败：这是网络或会话
+                        # 问题，不能记成「资料里没有手机号」，否则这些用户永远
+                        # 不会进入 pending/failed 重试队列。
+                        failures += 1
+                        if on_result:
+                            on_result(sec_uid, "failed", "资料接口全部请求失败")
+                        progress("用户 {}：资料接口全部请求失败，未识别到手机号。".format(sec_uid))
                     elif api_status >= 400:
                         failures += 1
                         if on_result:
@@ -3004,13 +3047,27 @@ class EdgeBrowserService:
         if proxy_config:
             options["proxy"] = proxy_config
         context = playwright.chromium.launch_persistent_context(**options)
-        if first_time and storage_state and storage_state.get("cookies"):
-            # 首次建立 profile 时把数据库里的 Cookie 种进去；之后交给 profile
-            # 自己维护，不能再覆盖 —— 覆盖会冲掉抖音新发的通行证。
+        if storage_state and storage_state.get("cookies"):
+            # 首次建立 profile、或 profile 里的登录态已经失效时，用数据库里的
+            # Cookie 兜底。profile 里有有效登录态就不覆盖（覆盖会冲掉抖音新发
+            # 的通行证）；CK 重登后数据库里的新会话也靠这条同步进来。
             try:
-                context.add_cookies(_playwright_cookies(storage_state["cookies"]))
-            except Exception:  # noqa: BLE001 - Cookie 格式异常不挡采集
-                pass
+                logged_in = has_authenticated_session(context.cookies())
+            except Exception:  # noqa: BLE001 - 读不到 cookie 就当未登录处理
+                logged_in = False
+            if first_time or not logged_in:
+                try:
+                    context.add_cookies(_playwright_cookies(storage_state["cookies"]))
+                except Exception as error:  # noqa: BLE001
+                    if first_time:
+                        # 首次就种失败：删掉刚建的 profile，让下次还能按「首次」
+                        # 重试；否则目录已建、first_time 变假，账号会静默未登录。
+                        try:
+                            context.close()
+                        except Exception:
+                            pass
+                        shutil.rmtree(profile_dir, ignore_errors=True)
+                        raise RuntimeError("浏览器 Cookie 写入失败：{}".format(error)) from error
         self._apply_stealth(context, device)
         return context, first_time
 

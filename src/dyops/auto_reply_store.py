@@ -46,11 +46,15 @@ AUTO_REPLY_LIMITS: Dict[str, tuple] = {
 REPLY_STATE_SENT = "sent"
 REPLY_STATE_FAILED = "failed"
 REPLY_STATE_SKIPPED = "skipped"
+# 已点击发送、但没等到回显：既不能当失败重发（会重复发给客户），
+# 也不能当成功。单独一个状态，写回指纹后由人工核实。
+REPLY_STATE_UNKNOWN = "unknown"
 
 REPLY_STATE_LABELS = {
     REPLY_STATE_SENT: "已回复",
     REPLY_STATE_FAILED: "回复失败",
     REPLY_STATE_SKIPPED: "已跳过",
+    REPLY_STATE_UNKNOWN: "结果未知（需核实）",
 }
 
 

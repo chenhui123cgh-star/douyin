@@ -179,7 +179,7 @@ class ProfileManager:
             "viewport": [viewport_w, viewport_h],
             "device_scale_factor": dpr,
             "hardware_concurrency": rng.choice((4, 8, 12, 16)),
-            "device_memory": rng.choice((8, 16)),
+            "device_memory": rng.choice((4, 8)),
             "languages": ["zh-CN", "zh"],
             "timezone": "Asia/Shanghai",
             "platform": "Windows",

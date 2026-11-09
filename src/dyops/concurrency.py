@@ -19,9 +19,11 @@ from typing import Callable, Dict, Iterable, List
 
 # 汇总时 state 的优先级：越靠后越"差"，合并取最差的，避免"部分失败"被写成完成
 # live_skipped / skipped 表示「这轮没做成但不是故障」，排在 completed 之后。
+# attention 表示「需要人工关注」，比 stopped 更接近失败；未知状态按最差处理，
+# 否则某个通道返回了新状态（如 attention）会被合并成 completed。
 _STATE_ORDER = {
     "completed": 0, "live_skipped": 1, "skipped": 1,
-    "partial": 2, "stopped": 3, "failed": 4,
+    "partial": 2, "stopped": 3, "attention": 3, "failed": 4,
 }
 
 
@@ -45,7 +47,7 @@ def _merge_stats(results: Iterable[Dict]) -> Dict[str, object]:
         for key, value in stats.items():
             if key == "state":
                 state = str(value or "completed")
-                if _STATE_ORDER.get(state, 0) > _STATE_ORDER.get(worst, 0):
+                if _STATE_ORDER.get(state, 4) > _STATE_ORDER.get(worst, 0):
                     worst = state
                 continue
             if isinstance(value, (int, float)) and not isinstance(value, bool):

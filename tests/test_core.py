@@ -359,8 +359,12 @@ class VideoParserTests(unittest.TestCase):
         self.assertIn("联系 13800138000", sources)
         self.assertIn("认证 13900139000", sources)
         self.assertEqual(profile_phone_sources_from_rsc(
-            r'"desc":"请联系 13900139000"'
+            r'"signature":"请联系 13900139000"'
         ), ["请联系 13900139000"])
+        # 他人作品的 desc/title 不能当目标用户手机号来源（防错配）
+        self.assertEqual(profile_phone_sources_from_rsc(
+            r'"desc":"请联系 13900139000"'
+        ), [])
 
     def test_separate_reply_payload_uses_requested_parent_id(self) -> None:
         rows = comment_records_from_payload(

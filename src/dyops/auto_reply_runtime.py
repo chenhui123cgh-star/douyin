@@ -26,6 +26,7 @@ from .auto_reply_store import (
     REPLY_STATE_FAILED,
     REPLY_STATE_SENT,
     REPLY_STATE_SKIPPED,
+    REPLY_STATE_UNKNOWN,
     parse_keyword_lines,
 )
 from .auto_reply_browser import snippet_looks_like_own_text
@@ -227,6 +228,9 @@ class AutoReplyRunner:
                     account_id, name, peer_name=name,
                     conversation_id=str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread, baseline_done=True,
+                    # 基线也要写 replied_fingerprint：否则下一轮 baseline=False 时
+                    # 这些「历史未读」会话会满足 unread>0，被一次性批量回复。
+                    replied_fingerprint=fingerprint,
                 )
                 stats["skipped"] += 1
                 continue
@@ -321,6 +325,16 @@ class AutoReplyRunner:
                     conversation_id=str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
+            elif outcome == REPLY_STATE_UNKNOWN:
+                # 消息可能已经发出去了：写回指纹，避免下一轮把它当新消息重发；
+                # 统计单列，别混进「已回复」或「失败」。
+                stats["unknown"] = int(stats.get("unknown") or 0) + 1
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=True, unread=unread,
+                    replied_fingerprint=fingerprint,
+                )
             else:
                 stats["skipped"] += 1
                 # 「最后一条是自己发的」走的是这里的 SKIPPED 分支：不写库的话，
@@ -372,6 +386,19 @@ class AutoReplyRunner:
         reply_text = self._pick_line(lines)
         self._check_message_ticket(stop_event)
         outcome = self.transport.send_text(account_id, reply_text, stop_event, self.pause, progress)
+        if outcome.state == "unknown":
+            # 已点击发送但没等到回显：既不能当失败重试（客户会收到两条），
+            # 也不能当成功。单独记「结果未知」，由主循环写回指纹避免自动重发。
+            progress("「{}」{}：结果未知（{}），已停止自动重试，请人工核实".format(
+                account_name, name, outcome.error or "未收到回显"))
+            self.database.record_auto_reply(
+                account_id, account_name, name, last_peer or snippet, reply_text,
+                REPLY_STATE_UNKNOWN, outcome.error,
+                conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+            )
+            if outcome.session_status:
+                self._mark_account_attention(account_id, outcome.error, outcome.session_status)
+            return REPLY_STATE_UNKNOWN, reply_text
         if outcome.state != "sent":
             progress("「{}」{}：回复失败（{}）".format(account_name, name, outcome.error or "未说明原因"))
             self.database.record_auto_reply(

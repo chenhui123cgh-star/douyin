@@ -604,13 +604,9 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             except (PlaywrightError, PlaywrightTimeoutError):
                 continue
             if normalize_message(title) != target:
-                # 兜底：整行文本里包含目标即可（会话用 uid 命名、昵称被截断时常见）
-                try:
-                    row_text = normalize_message(row.inner_text(timeout=1000))
-                except (PlaywrightError, PlaywrightTimeoutError):
-                    row_text = ""
-                if not target or target not in row_text:
-                    continue
+                # 不做子串兜底：会话摘要里出现目标昵称（别人提到他）时会点错会话，
+                # 话术就发给别人了。匹配不到就继续找，找不到返回失败交人工处理。
+                continue
             try:
                 row.scroll_into_view_if_needed(timeout=2000)
                 row.click(timeout=5000)

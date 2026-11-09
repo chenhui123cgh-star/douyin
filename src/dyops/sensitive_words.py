@@ -51,11 +51,15 @@ def _pick(values, rng):
 
 def synonym_replace(text: str, rng: Optional[random.Random] = None) -> str:
     rng = rng or random
-    result = str(text or "")
-    for source, choices in SYNONYMS:
-        if source in result:
-            result = result.replace(source, _pick(choices, rng))
-    return result
+    source = str(text or "")
+    if not source:
+        return source
+    # 一次扫描替换：按长度降序拼 alternation，避免「手机号码」先换成
+    # 「联系电话码」之后又被更短的「手机号」二次命中，产出错别字。
+    ordered = sorted(SYNONYMS, key=lambda pair: -len(pair[0]))
+    mapping = {word: _pick(choices, rng) for word, choices in ordered}
+    pattern = re.compile("|".join(re.escape(word) for word, _ in ordered))
+    return pattern.sub(lambda match: mapping.get(match.group(0), match.group(0)), source)
 
 def chinese_variants(text: str, intensity: str = "normal", rng: Optional[random.Random] = None) -> str:
     rng = rng or random

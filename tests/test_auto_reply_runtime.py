@@ -192,10 +192,14 @@ class AutoReplyRunnerTests(unittest.TestCase):
         transport = FakeTransport([conversation("张三", "你好，多少钱？")], last_peer="你好，多少钱？")
         self._run(transport, self._job(lines=lines))                  # 基线
         transport.conversations = [conversation("张三", "你好，多少钱？")]
-        stats = self._run(transport, self._job(lines=lines))          # 有未读 → 回复一次
+        # 基线已把这批历史未读标记成「处理过」，第二轮不再回复
+        stats = self._run(transport, self._job(lines=lines))
+        self.assertEqual(stats["replied"], 0)
+        transport.conversations = [conversation("张三", "能便宜点吗")]
+        stats = self._run(transport, self._job(lines=lines))
         self.assertEqual(stats["replied"], 1)
         first = transport.sent[-1]
-        # 第二轮：未读角标归零，但摘要变成了刚发出去的话
+        # 第三轮：未读角标归零，但摘要变成了刚发出去的话
         transport.conversations = [conversation("张三", first, unread=0)]
         stats = self._run(transport, self._job(lines=lines))
         self.assertEqual(stats["replied"], 0)
@@ -283,12 +287,12 @@ class AutoReplyRunnerTests(unittest.TestCase):
         transport = FakeTransport([conversation("张三", "你好，多少钱？")])
         self._run(transport, self._job(lines=lines))                     # 基线
         transport.conversations = [conversation("张三", "你好，多少钱？")]
-        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        # 基线已标记历史未读，同摘要不再回复
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 0)
         for _ in range(3):                                               # 角标一直不消失
             stats = self._run(transport, self._job(lines=lines))
             self.assertEqual(stats["replied"], 0)
-        self.assertEqual(len(transport.sent), 1)
-        self.assertTrue(any("已经回过" in line for line in self.logs))
+        self.assertEqual(len(transport.sent), 0)
 
     def test_replies_again_after_peer_sends_something_new(self):
         """同一个会话，对方真发了新内容时仍然要回。"""
@@ -296,10 +300,11 @@ class AutoReplyRunnerTests(unittest.TestCase):
         transport = FakeTransport([conversation("张三", "你好，多少钱？")])
         self._run(transport, self._job(lines=lines))
         transport.conversations = [conversation("张三", "你好，多少钱？")]
-        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
+        # 历史未读不回复
+        self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 0)
         transport.conversations = [conversation("张三", "那能便宜点吗")]
         self.assertEqual(self._run(transport, self._job(lines=lines))["replied"], 1)
-        self.assertEqual(len(transport.sent), 2)
+        self.assertEqual(len(transport.sent), 1)
 
     def test_card_text_is_not_treated_as_new_message(self):
         """引导文案是自己发的第二条消息，摘要变成它时不能再回一次。"""
@@ -308,6 +313,9 @@ class AutoReplyRunnerTests(unittest.TestCase):
         transport = FakeTransport([conversation("张三", "你好，多少钱？")])
         self._run(transport, self._job(config, lines=lines))
         transport.conversations = [conversation("张三", "你好，多少钱？")]
+        # 历史未读不回复
+        self.assertEqual(self._run(transport, self._job(config, lines=lines))["replied"], 0)
+        transport.conversations = [conversation("张三", "想了解一下")]
         self.assertEqual(self._run(transport, self._job(config, lines=lines))["replied"], 1)
         self.assertEqual(transport.sent[-1], "挖客云资料 追加")
         # 列表摘要变成刚发出去的引导文案，未读角标还在

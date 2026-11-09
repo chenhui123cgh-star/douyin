@@ -1064,6 +1064,7 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                  AND u.task_type = ?
                  AND u.started_at >= ?
                 WHERE a.session_status = ?
+                  AND a.enabled = 1
                 GROUP BY a.id
                 ORDER BY usage_count ASC,
                          COALESCE(latest_usage, '') ASC,
@@ -1172,6 +1173,17 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                     inserted += 1
                 else:
                     duplicate += 1
+                    # 重复入库时不能用空值把作者信息冲掉：新记录可能只带了
+                    # aweme_id（二次采集/补评论），昵称、uid、sec_uid 为空。
+                    existing = connection.execute(
+                        "SELECT * FROM videos WHERE aweme_id = ?", (record.aweme_id,)
+                    ).fetchone()
+
+                    def _keep(value, column):
+                        if value not in ("", None):
+                            return value
+                        return existing[column] if existing is not None else value
+
                     connection.execute(
                         """
                         UPDATE videos
@@ -1183,16 +1195,16 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                         WHERE aweme_id = ?
                         """,
                         (
-                            record.description,
-                            record.create_time,
-                            record.nickname,
-                            record.uid,
-                            record.sec_uid,
-                            record.unique_id,
-                            record.short_id,
-                            record.ip_label,
-                            record.gender,
-                            record.age,
+                            _keep(record.description, "description"),
+                            record.create_time or (existing["create_time"] if existing else 0),
+                            _keep(record.nickname, "nickname"),
+                            _keep(record.uid, "uid"),
+                            _keep(record.sec_uid, "sec_uid"),
+                            _keep(record.unique_id, "unique_id"),
+                            _keep(record.short_id, "short_id"),
+                            _keep(record.ip_label, "ip_label"),
+                            _keep(record.gender, "gender"),
+                            record.age or (existing["age"] if existing else 0),
                             record.recommend_count,
                             record.admire_count,
                             record.digg_count,

@@ -81,7 +81,10 @@ def live_url_reason(url: str) -> str:
 
 
 def _selector_group(prefix: str, count: int) -> tuple:
-    return tuple(sel("{}.{}".format(prefix, index)) for index in range(1, count + 1))
+    # 选择器表的键名是 nu.like_1 / nu.search_result_1（下划线），
+    # 旧代码拼成 nu.like.1，sel() 查不到，养号的分组选择器全部落到
+    # [data-dyops-unavailable]，点赞/评论/主页兜底全失效。
+    return tuple(sel("{}_{}".format(prefix, index)) for index in range(1, count + 1))
 
 
 def search_page_url(keyword: str) -> str:
@@ -1767,12 +1770,12 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             # 直接 goto 首页不走历史，是最后一条能出去的路。
             try:
                 page.goto(
-                    self.config.home_url,
+                    DOUYIN_ORIGIN,
                     wait_until="domcontentloaded",
-                    timeout=self.config.validation_timeout_seconds * 1000,
+                    timeout=self.timeout_ms,
                 )
                 page.wait_for_timeout(3000)
-            except (PlaywrightError, PlaywrightTimeoutError):
+            except Exception:  # noqa: BLE001 - 最后兜底失败就返回 False，不能抛给上层
                 return False
         if pause is not None and stop is not None:
             pause.checkpoint(stop)

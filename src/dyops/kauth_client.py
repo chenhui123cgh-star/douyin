@@ -1,4 +1,4 @@
-﻿"""Kauth 网络验证客户端封装。
+"""Kauth 网络验证客户端封装。
 
 依赖官方 SDK 文件 ``kauth.py`` 与 ``httpResp.py``，放到本目录即可生效。
 若 SDK 缺失，会给出明确提示而不是直接崩溃。
@@ -33,9 +33,6 @@ KILL_SWITCH_VAR = "dyops.kill_switch"
 
 _LOG = logging.getLogger("dyops.auth")
 
-# 这些取值视为“服务端已停用本程序”。
-_KILL_VALUES = ("off", "0", "false", "no", "disable", "disabled", "stop")
-
 
 def _ver_tuple(value: Any) -> tuple:
     """把 1.0.2 这类版本号转成可比较的元组；解析不了的部分按 0 处理。"""
@@ -46,6 +43,13 @@ def _ver_tuple(value: Any) -> tuple:
         except (TypeError, ValueError):
             parts.append(0)
     return tuple(parts)
+
+
+def _version_lt(left: Any, right: Any) -> bool:
+    """按「补 0 到同长」比较版本号，1.0.2 与 1.0.2.0 视为相同。"""
+    a, b = _ver_tuple(left), _ver_tuple(right)
+    size = max(len(a), len(b))
+    return a + (0,) * (size - len(a)) < b + (0,) * (size - len(b))
 
 
 def _as_bool(value: Any) -> bool:
@@ -86,17 +90,19 @@ def evaluate_startup_gate(
     if not frozen:
         return True, ""
 
-    kill = str(policy.get("kill_switch") or "").strip().lower()
-    if kill in _KILL_VALUES:
+    # kill_switch 是「开启即熔断」：只有显式为真（1/true/yes/on/enable）才拦截。
+    # 以前用 `kill in _KILL_VALUES` 判断，等于 off/0/false 反而拦截所有人、
+    # 后台想开熔断填 1 却不生效，语义完全反了。
+    if _as_bool(policy.get("kill_switch")):
         return False, "服务端已暂停本程序使用，请稍后再试。"
 
     min_version = str(policy.get("min_version") or "").strip()
-    if min_version and _ver_tuple(local_version) < _ver_tuple(min_version):
+    if min_version and _version_lt(local_version, min_version):
         return False, "当前版本已停用，请更新到最新版本后再使用。"
 
     latest = str(policy.get("latest_version") or "").strip()
     if _as_bool(policy.get("force_update")) and latest:
-        if _ver_tuple(local_version) < _ver_tuple(latest):
+        if _version_lt(local_version, latest):
             return False, "当前版本已停用，请更新到最新版本后再使用。"
 
     return True, ""
@@ -566,13 +572,7 @@ class KauthClient:
         try:
             r = self._sdk.getNewestScript("main")
             if r.success and r.versionNumber:
-                def _ver_tuple(v):
-                    parts = []
-                    for x in str(v).split("."):
-                        try: parts.append(int(x))
-                        except ValueError: parts.append(0)
-                    return tuple(parts)
-                if _ver_tuple(r.versionNumber) > _ver_tuple(self._config.app_version):
+                if _version_lt(self._config.app_version, r.versionNumber):
                     result["has_update"] = True
                     result["version"] = r.versionNumber
                     result["description"] = r.versionDescription
