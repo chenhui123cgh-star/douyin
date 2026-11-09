@@ -268,7 +268,7 @@ class AutoReplyRunner:
             elif fallback_new and snippet and snippet == replied_snippets.get(name):
                 # 兜底分支最容易把「自己刚发出去的话」当成新消息，先按去重挡一层
                 skip_reason = "刚回复过（摘要未变）"
-            elif snippet and snippet_looks_like_own_text(
+            elif int(config.get("skip_self_snippet") or 0) and snippet and snippet_looks_like_own_text(
                 snippet, own_texts + [replied_texts.get(name, "")]
             ):
                 # 摘要就是我们自己的话术/引导文案：对方没说新话，没什么可回。

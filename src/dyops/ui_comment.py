@@ -427,6 +427,11 @@ class CommentCollectionPage(QWidget):
             )
             self.collection_mode.blockSignals(False)
 
+    def _set_operation_status(self, message: str) -> None:
+        """操作提示统一入口：这个标签构造时是隐藏的，只 setText 用户看不到。"""
+        self.operation_status.setText(message)
+        self.operation_status.setVisible(True)
+
     def _request_refresh(self) -> None:
         """刷新并给可见反馈（原来点完没有任何提示）。"""
         self.refresh_requested.emit()
@@ -436,15 +441,15 @@ class CommentCollectionPage(QWidget):
         try:
             limit = int(self.limit_input.text().strip())
         except ValueError:
-            self.operation_status.setText("采集上限必须是正整数")
+            self._set_operation_status("采集上限必须是正整数")
             show_floating_toast(self, "采集上限必须是正整数", "warning")
             return
         if limit < 1:
-            self.operation_status.setText("采集上限必须是正整数")
+            self._set_operation_status("采集上限必须是正整数")
             show_floating_toast(self, "采集上限必须是正整数", "warning")
             return
         if not self._queue_rows:
-            self.operation_status.setText("请先从视频结果推送视频到评论采集")
+            self._set_operation_status("请先从视频结果推送视频到评论采集")
             show_floating_toast(self, "请先从视频结果推送视频到评论采集", "warning")
             return
         self.start_requested.emit(limit)
@@ -885,7 +890,7 @@ class CommentCollectionPage(QWidget):
         self.stop_button.setEnabled(True)
         self.refresh_button.setEnabled(not busy)
         if message:
-            self.operation_status.setText(message)
+            self._set_operation_status(message)
 
     def _request_stop(self) -> None:
         """点击停止：先进入“停止中”状态并禁用按钮，避免重复点击看起来没反应。"""

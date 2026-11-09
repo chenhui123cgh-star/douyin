@@ -11,7 +11,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Sequence
 
-from .private_targets import utc_now
+from .private_targets import local_day_utc_range, utc_now
 
 
 NURTURE_MODE_RECOMMEND = "recommend"
@@ -348,14 +348,15 @@ class NurtureStoreMixin:
         return [dict(row) for row in rows]
 
     def nurture_today_totals(self) -> Dict[str, int]:
-        today = utc_now()[:10]
+        # 按本地日统计：数据库存 UTC，早 8 点前用 UTC 日期会把当天算进昨天。
+        start, end = local_day_utc_range()
         with self._nurture_commit() as connection:
             row = connection.execute(
                 "SELECT COUNT(DISTINCT account_id) AS accounts, "
                 "COALESCE(SUM(videos_watched), 0) AS videos, "
                 "COALESCE(SUM(likes), 0) AS likes "
-                "FROM nurture_runs WHERE substr(started_at, 1, 10) = ?",
-                (today,),
+                "FROM nurture_runs WHERE started_at >= ? AND started_at < ?",
+                (start, end),
             ).fetchone()
         return {
             "accounts": int(row["accounts"] if row else 0),

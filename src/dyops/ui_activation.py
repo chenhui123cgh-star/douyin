@@ -3,11 +3,11 @@
 完全重写，不复用旧版任何 UI 与排版：
 - 竖向单列布局：品牌栏、公告、三段页签、表单堆栈依次排列。
 - 三段页签：登录 / 注册 / 账户管理；账户管理页以「图标卡片」进入
-  卡密续费 / 以卡充卡 / 解绑设备 / 卡密解绑 / 修改密码 五个子表单。
+  续费激活码 / 以码换码 / 解绑设备 / 解绑激活码 / 修改密码 五个子表单。
 - 无副标题；窗口控制按钮置于品牌区右上角。
 
-功能与信号契约与原版完全一致：账号登录 / 注册 / 卡密续费 / 解绑设备 /
-修改密码 / 以卡充卡 / 卡密解绑 / 记住密码 / 自动登录 / 忘记密码 / 顶部公告栏。
+功能与信号契约与原版完全一致：账号登录 / 注册 / 续费激活码 / 解绑设备 /
+修改密码 / 以码换码 / 解绑激活码 / 记住密码 / 自动登录 / 忘记密码 / 顶部公告栏。
 """
 from __future__ import annotations
 
@@ -649,7 +649,7 @@ class ActivationWindow(QDialog):
         self.r_nick = self._field("昵称（可选）")
         w._lay.addWidget(self.r_nick)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
-        self.r_card = self._field("注册卡密", "card")
+        self.r_card = self._field("注册激活码", "card")
         w._lay.addWidget(self.r_card)  # type: ignore[attr-defined]
         w._lay.addSpacing(6)
         w._lay.addWidget(self._submit("注册", PAGE_REGISTER))  # type: ignore[attr-defined]
@@ -662,10 +662,10 @@ class ActivationWindow(QDialog):
         grid = QGridLayout()
         grid.setSpacing(12)
         cards = (
-            ("renew", "卡密续费", PAGE_RENEW),
-            ("repeat", "以卡充卡", PAGE_RECHARGE_KA),
+            ("renew", "续费激活码", PAGE_RENEW),
+            ("repeat", "以码换码", PAGE_RECHARGE_KA),
             ("unlink", "解绑设备", PAGE_UNBIND),
-            ("unlock", "卡密解绑", PAGE_UNBIND_CARD),
+            ("unlock", "解绑激活码", PAGE_UNBIND_CARD),
             ("key", "修改密码", PAGE_CHANGE_PW),
             ("back", "返回登录", None),
         )
@@ -680,13 +680,13 @@ class ActivationWindow(QDialog):
         self.x_user = self._field("登录账号", "user")
         w._lay.addWidget(self.x_user)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
-        self.x_card = self._field("续费卡密", "card")
+        self.x_card = self._field("续费激活码", "card")
         w._lay.addWidget(self.x_card)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
         row = QHBoxLayout()
         row.addWidget(self._back_link(w))
         row.addStretch(1)
-        row.addWidget(self._link("以卡充卡", PAGE_RECHARGE_KA, w))
+        row.addWidget(self._link("以码换码", PAGE_RECHARGE_KA, w))
         w._lay.addLayout(row)  # type: ignore[attr-defined]
         w._lay.addSpacing(6)
         w._lay.addWidget(self._submit("立即续费", PAGE_RENEW))  # type: ignore[attr-defined]
@@ -705,7 +705,7 @@ class ActivationWindow(QDialog):
         row = QHBoxLayout()
         row.addWidget(self._back_link(w))
         row.addStretch(1)
-        row.addWidget(self._link("卡密解绑", PAGE_UNBIND_CARD, w))
+        row.addWidget(self._link("解绑激活码", PAGE_UNBIND_CARD, w))
         w._lay.addLayout(row)  # type: ignore[attr-defined]
         w._lay.addSpacing(6)
         w._lay.addWidget(self._submit("解绑设备", PAGE_UNBIND))  # type: ignore[attr-defined]
@@ -736,10 +736,10 @@ class ActivationWindow(QDialog):
 
     def _build_recharge_ka(self):
         w = self._page()
-        self.k_from = self._field("源卡密", "card")
+        self.k_from = self._field("源激活码", "card")
         w._lay.addWidget(self.k_from)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
-        self.k_to = self._field("目标卡密", "card")
+        self.k_to = self._field("目标激活码", "card")
         w._lay.addWidget(self.k_to)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
         row = QHBoxLayout()
@@ -754,7 +754,7 @@ class ActivationWindow(QDialog):
 
     def _build_unbind_card(self):
         w = self._page()
-        self.uc_card = self._field("解绑卡密", "card")
+        self.uc_card = self._field("解绑激活码", "card")
         w._lay.addWidget(self.uc_card)  # type: ignore[attr-defined]
         w._lay.addSpacing(12)
         row = QHBoxLayout()
@@ -873,15 +873,15 @@ class ActivationWindow(QDialog):
             if not 6 <= len(d["passwd"]) <= 20:
                 return self._err("密码6-20位")
             if not d["card"]:
-                return self._err("请输入注册卡密")
+                return self._err("请输入注册激活码")
             if len(d["card"]) != 12:
-                return self._err("卡密应为12位")
+                return self._err("激活码应为12位")
             return (self._c.register, (d["user"], d["passwd"], d["nick"], d["card"]))
         if page == PAGE_RENEW:
             if not d["user"] or not d["card"]:
-                return self._err("请输入账号和卡密")
+                return self._err("请输入账号和激活码")
             if len(d["card"]) != 12:
-                return self._err("卡密应为12位")
+                return self._err("激活码应为12位")
             return (self._c.recharge, (d["user"], d["card"]))
         if page == PAGE_UNBIND:
             if not d["user"] or not d["passwd"]:
@@ -895,11 +895,11 @@ class ActivationWindow(QDialog):
             return (self._c.change_password, (d["user"], d["old"], d["new"]))
         if page == PAGE_RECHARGE_KA:
             if not d["from_"] or not d["to"]:
-                return self._err("请输入源卡密和目标卡密")
+                return self._err("请输入源激活码和目标激活码")
             return (self._c.recharge_ka, (d["from_"], d["to"]))
         if page == PAGE_UNBIND_CARD:
             if not d["card"]:
-                return self._err("请输入卡密")
+                return self._err("请输入激活码")
             return (self._c.unbind_by_card, (d["card"],))
         return None
 
@@ -928,7 +928,7 @@ class ActivationWindow(QDialog):
         self._pending_page = None
         if s.success:
             ok = {PAGE_RENEW: "续费成功", PAGE_UNBIND: "设备已解绑", PAGE_CHANGE_PW: "密码已修改",
-                  PAGE_RECHARGE_KA: "以卡充卡成功", PAGE_UNBIND_CARD: "卡密解绑成功"}
+                  PAGE_RECHARGE_KA: "换码成功", PAGE_UNBIND_CARD: "解绑激活码成功"}
             if page in ok:
                 self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
                 self._hint.setText(ok[page])

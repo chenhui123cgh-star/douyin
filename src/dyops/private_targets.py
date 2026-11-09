@@ -7,12 +7,29 @@ does the nickname become the deciding evidence.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Dict, List, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def local_day_utc_range(day: Optional[datetime] = None) -> Tuple[str, str]:
+    """本地「今天」对应的 UTC 起止（左闭右开）。
+
+    数据库里时间戳都按 UTC 存，但用户看的是本地日期；早 8 点前用 UTC 日期
+    统计会把当天的数据算进「昨天」。
+    """
+    local_now = day or datetime.now().astimezone()
+    if local_now.tzinfo is None:
+        local_now = local_now.astimezone()
+    start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    return (
+        start_local.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        end_local.astimezone(timezone.utc).isoformat(timespec="seconds"),
+    )
 
 
 # 私信目标按“同一用户只保留一条”处理：SecUID、UID、抖音号任一相同即视为同一目标；

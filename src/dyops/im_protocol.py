@@ -464,7 +464,9 @@ def parse_send(response: bytes) -> Dict[str, object]:
     code = 0
     if inner.get(3):
         value = inner[3][0]
-        code = int(value) if isinstance(value, int) else 0
+        # 字段 3 不是 varint（wire type 2 等）说明报文形态变了：不能当 0（成功），
+        # 否则被平台拒绝的回复会被记成已发送。
+        code = int(value) if isinstance(value, int) else -1
     message_id = _as_text((inner.get(1) or [""])[0])
     detail = _as_text((inner.get(6) or [""])[0]) or _as_text((inner.get(4) or [""])[0])
     status_text = _as_text((parse_fields(response).get(4) or [""])[0])

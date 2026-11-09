@@ -26,6 +26,9 @@ _STATE_ORDER = {
     "partial": 2, "stopped": 3, "attention": 3, "failed": 4,
 }
 
+# 并行通道 join 兜底：单通道卡死时最多等这么久，超时记异常收尾。
+CHANNEL_JOIN_TIMEOUT = 1800
+
 
 def split_round_robin(jobs: List[Dict], channels: int) -> List[List[Dict]]:
     """把作业按轮转分到若干通道，保证通道之间数量最多差 1。"""
@@ -103,7 +106,12 @@ def run_in_channels(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        # 通道线程无限等待会让「停止」失效：某通道浏览器卡死时整个任务挂住。
+        # 超时后放弃等待并把该通道记成异常，至少让任务能收尾。
+        thread.join(timeout=CHANNEL_JOIN_TIMEOUT)
+        if thread.is_alive():
+            with lock:
+                errors.append("{}：超过 {} 秒未结束，已放弃等待".format(thread.name, CHANNEL_JOIN_TIMEOUT))
 
     if errors and progress:
         for line in errors:

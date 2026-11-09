@@ -14,7 +14,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Sequence
 
-from .private_targets import utc_now
+from .private_targets import local_day_utc_range, utc_now
 
 
 # 与参考实现「给每个账号单独配置」弹窗一致的默认值：
@@ -490,12 +490,13 @@ class AutoReplyStoreMixin:
         return [dict(row) for row in rows]
 
     def auto_reply_today_count(self, account_id: str = "") -> int:
-        today = utc_now()[:10]
+        # 按本地日统计：数据库存 UTC，早 8 点前用 UTC 日期会把当天算进昨天。
+        start, end = local_day_utc_range()
         query = (
             "SELECT COUNT(*) AS total FROM auto_reply_records "
-            "WHERE state = ? AND substr(created_at, 1, 10) = ?"
+            "WHERE state = ? AND created_at >= ? AND created_at < ?"
         )
-        params: list = [REPLY_STATE_SENT, today]
+        params: list = [REPLY_STATE_SENT, start, end]
         if account_id:
             query += " AND account_id = ?"
             params.append(str(account_id))

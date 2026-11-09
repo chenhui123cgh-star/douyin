@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence, Tuple
 
+from .private_targets import local_day_utc_range
+
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
@@ -610,11 +612,16 @@ class OverviewPage(QWidget):
 
     # ---- KPI
     def _fill_kpi(self, now: datetime) -> None:
-        day = now.strftime("%Y-%m-%d")
+        # 按本地日统计：数据库存 UTC，早 8 点前按 UTC 日期会把当天算进昨天。
+        local_now = datetime.now().astimezone()
+        day = local_now.strftime("%Y-%m-%d")
+        start_utc, end_utc = local_day_utc_range(local_now)
         self._set_kpi(
             "videos",
             self._scalar(
-                "SELECT COUNT(*) FROM videos WHERE substr(first_collected_at,1,10)=?", (day,)
+                "SELECT COUNT(*) FROM videos "
+                "WHERE first_collected_at >= ? AND first_collected_at < ?",
+                (start_utc, end_utc),
             ),
         )
         self._set_kpi("keywords", self._search_keyword_total())

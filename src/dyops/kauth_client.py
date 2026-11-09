@@ -220,16 +220,26 @@ class KauthClient:
     # 只保留一条用途：页面定位数据的解密密钥 dyops.key。
     # 策略 / 计数 / 准入三件套已于 2026-11-03 移除，见 docs/远程能力配置说明.md。
     def remote_var(self, key: str) -> Optional[str]:
-        """读远程变量。失败返回 None，成功返回字符串（可能是空串）。"""
+        """读远程变量。失败返回 None，成功返回字符串（可能是空串）。
+
+        getRemoteVar 有服务端缓存：后台改了值，客户端要等缓存过期才生效
+        （实测改完 3 分钟仍读旧值，同时 getRemoteData 已经是新值）。这里优先用
+        明文的 getRemoteData，拿不到再退回 getRemoteVar。
+        """
         if self._sdk is None:
             return None
-        try:
-            r = self._sdk.getRemoteVar(key)
-        except Exception:  # noqa: BLE001 - 远程层出问题不能把异常抛进界面
-            return None
-        if not getattr(r, "success", False):
-            return None
-        return str(getattr(r, "value", "") or "")
+        for getter in ("getRemoteData", "getRemoteVar"):
+            try:
+                r = getattr(self._sdk, getter)(key)
+            except Exception:  # noqa: BLE001 - 远程层出问题不能把异常抛进界面
+                continue
+            if not getattr(r, "success", False):
+                continue
+            value = getattr(r, "value", None)
+            if value is None:
+                continue
+            return str(value or "")
+        return None
 
     # ---------------------------------------------------- 启动闸门（版本/开关）
     def fetch_program_detail(self) -> dict:
@@ -244,14 +254,21 @@ class KauthClient:
             return {}
         current = getattr(r, "currentVersion", None)
         download_url = ""
+        version_desc = ""
         if isinstance(current, dict):
             download_url = str(
                 current.get("versionDownUrl") or current.get("version_down_url") or ""
+            ).strip()
+            # 版本说明在 currentVersion.versionDesc（不是 notice）：notice 是公告，
+            # 拿来当「更新内容」会把公告显示在更新弹窗里。
+            version_desc = str(
+                current.get("versionDesc") or current.get("versionDescription") or ""
             ).strip()
         return {
             "force_update": _as_bool(getattr(r, "forceUpdateDict", None)),
             "latest_version": _latest_version(current),
             "download_url": download_url,
+            "version_desc": version_desc,
             "notice": str(getattr(r, "notice", "") or ""),
         }
 
@@ -565,19 +582,38 @@ class KauthClient:
             return AuthSession(success=False, message="网络错误：{}".format(exc))
 
     def check_update(self) -> dict:
-        """检查脚本更新，服务器版本号大于本地则返回更新信息。"""
+        """检查更新：取「程序详情版本」与「脚本版本」里较高的那个。
+
+        只认脚本版本会出现「后台版本配置改成 1.0.3，客户端仍提示已是最新」；
+        只认程序详情则会漏掉脚本管理里发布的版本。两个来源都看，取最高。
+        """
         result = {"has_update": False, "version": "", "description": "", "download_url": ""}
         if not self.available():
             return result
+        detail = self.fetch_program_detail()
+        # 更新内容只认版本说明：脚本版本的 versionDescription → 版本配置的
+        # versionDesc。拿公告（notice）充数会把公告文字显示成「更新内容」。
+        candidates = [(str(detail.get("latest_version") or "").strip(), str(detail.get("version_desc") or ""))]
         try:
             r = self._sdk.getNewestScript("main")
-            if r.success and r.versionNumber:
-                if _version_lt(self._config.app_version, r.versionNumber):
-                    result["has_update"] = True
-                    result["version"] = r.versionNumber
-                    result["description"] = r.versionDescription
-        except Exception:  # noqa: BLE001
+            if getattr(r, "success", False) and getattr(r, "versionNumber", None):
+                candidates.append((
+                    str(r.versionNumber).strip(),
+                    str(getattr(r, "versionDescription", "") or ""),
+                ))
+        except Exception:  # noqa: BLE001 - 脚本版本拿不到不影响详情来源
             pass
+        newest, description = "", ""
+        for version, desc in candidates:
+            if not version:
+                continue
+            if not newest or _version_lt(newest, version):
+                newest, description = version, desc
+        if newest and _version_lt(self._config.app_version, newest):
+            result["has_update"] = True
+            result["version"] = newest
+            result["description"] = description
+            result["download_url"] = str(detail.get("download_url") or "")
         return result
 
     def get_update_download_url(self, version: str) -> str:

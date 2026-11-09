@@ -879,6 +879,13 @@ class VideoCollectionPage(QWidget):
             and not self._busy
         )
         self.refresh_button.setEnabled(not self._busy)
+        # needs_human / expired 的任务需要一个手动「继续验证」入口，
+        # 这个按钮以前构造时 setVisible(False) 就再也没显示过。
+        self.verify_button.setVisible(
+            selected is not None
+            and str(getattr(selected, "status", "")) in ("needs_human", "expired")
+            and not self._busy
+        )
 
     @staticmethod
     def _format_time(value: str) -> str:

@@ -1600,6 +1600,12 @@ class PrivateMessagePage(QWidget):
                 "，将无头运行浏览器实际发送；验证码自动未通过时打开可见浏览器供人工处理" if execute else "（预览模式，不会实际发送）",
             )
         )
+        if not self._send_plan:
+            # 额度用尽/目标都未分配时计划是 0 条：不能提示「正在启动真实发送」，
+            # 否则用户会以为任务已经跑起来了。
+            self.append_task_log("发送计划为空：额度已用尽或目标都未分配，未启动发送")
+            self._set_status("发送计划为空，未启动")
+            return
         self._set_status("已生成 {} 条发送计划{}".format(
             len(self._send_plan), "，正在启动真实发送" if execute else "（预览模式）"
         ))
