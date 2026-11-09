@@ -49,12 +49,15 @@ REPLY_STATE_SKIPPED = "skipped"
 # 已点击发送、但没等到回显：既不能当失败重发（会重复发给客户），
 # 也不能当成功。单独一个状态，写回指纹后由人工核实。
 REPLY_STATE_UNKNOWN = "unknown"
+# 发送被平台拦截（需人工处理）：只停当前账号，其它账号继续监控。
+REPLY_STATE_HALTED = "halted"
 
 REPLY_STATE_LABELS = {
     REPLY_STATE_SENT: "已回复",
     REPLY_STATE_FAILED: "回复失败",
     REPLY_STATE_SKIPPED: "已跳过",
     REPLY_STATE_UNKNOWN: "结果未知（需核实）",
+    REPLY_STATE_HALTED: "已暂停（需人工处理）",
 }
 
 

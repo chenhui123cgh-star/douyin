@@ -124,7 +124,7 @@ def requests_proxies(address: str, kind: str = "http") -> Optional[Dict[str, str
         auth = "{}:{}@".format(
             quote(proxy["username"], safe=""), quote(proxy.get("password", ""), safe="")
         )
-    url = "http://" + auth + server.split("://", 1)[-1]
+    url = "{}://{}{}".format(server.split("://", 1)[0] or "http", auth, server.split("://", 1)[-1])
     return {"http": url, "https": url}
 
 
@@ -164,8 +164,20 @@ def extract(text: str, kind: str = "http") -> List[str]:
     found: List[str] = []
     for item in candidates:
         address = normalize(item, kind)
-        if address and address not in found:
+        if not address:
+            continue
+        # 同一个 host:port 只保留一条：服务商返回里既有带凭据的完整地址、
+        # 也有正则从它内部抠出来的裸地址；两条都留着的话，用户选中裸地址后
+        # 浏览器连代理会 407。带凭据的优先。
+        def _base(value: str) -> str:
+            return value.split("://", 1)[-1].rsplit("@", 1)[-1]
+
+        base = _base(address)
+        existing = next((i for i, value in enumerate(found) if _base(value) == base), None)
+        if existing is None:
             found.append(address)
+        elif "@" in address and "@" not in found[existing]:
+            found[existing] = address
     return found
 
 
@@ -208,8 +220,12 @@ def check(address: str, kind: str = "http", timeout: float = 15.0) -> Tuple[bool
     for url in _PROBE_URLS:
         started = time.monotonic()
         try:
-            requests.get(url, proxies=proxies, timeout=timeout)
-            return True, int((time.monotonic() - started) * 1000), ""
+            response = requests.get(url, proxies=proxies, timeout=timeout)
+            # requests 对 4xx/5xx 不抛异常：407（代理认证失败）、502（上游挂了）
+            # 以前都会被判成「可用」。这里只认 2xx/3xx。
+            if 200 <= int(response.status_code) < 400:
+                return True, int((time.monotonic() - started) * 1000), ""
+            last_error = "HTTP {}".format(response.status_code)
         except Exception as error:  # noqa: BLE001 - 任何网络异常都算不可用
             last_error = str(error).splitlines()[0][:80] if str(error) else error.__class__.__name__
     return False, 0, last_error or "连接失败"

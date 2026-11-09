@@ -2052,17 +2052,17 @@ class EdgeBrowserService:
                                 duplicate_count=total_duplicate,
                                 storage_state=context.storage_state(),
                             )
-                        grew = False
-                        while collector.batches:
-                            batch = collector.batches.pop(0)
-                            keyword_received += len(batch)
-                            if max_count:
-                                remaining = max_count - keyword_inserted
-                                if remaining <= 0:
+                            grew = False
+                            while collector.batches:
+                                batch = collector.batches.pop(0)
+                                keyword_received += len(batch)
+                                if max_count and keyword_inserted >= max_count:
                                     stop_reason = "max_count"
                                     break
-                                batch = batch[:remaining]
-                            inserted, duplicate = on_batch(keyword, batch)
+                                # 不按「新增预算」预截断：重复项会占名额，把尾部
+                                # 数据从队列里丢掉、本轮及以后都不再被消费。整包
+                                # 交给 on_batch，插入后统一判断是否达到上限。
+                                inserted, duplicate = on_batch(keyword, batch)
                             keyword_inserted += inserted
                             keyword_duplicate += duplicate
                             total_inserted += inserted
@@ -2089,6 +2089,14 @@ class EdgeBrowserService:
                         # 经常只拿到首屏那一条。这里直接滚到底并多等一会儿。
                         try:
                             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                        except (PlaywrightError, PlaywrightTimeoutError):
+                            pass
+                        # 先把鼠标移进结果区再滚轮：Playwright 的鼠标初始在 (0,0)，
+                        # 那里是顶部导航条，wheel 不会落到内部滚动容器上，分页
+                        # 根本不会触发（实测每轮空转、6 轮后判「没有新视频」）。
+                        try:
+                            size = page.evaluate("() => [window.innerWidth, window.innerHeight]")
+                            page.mouse.move(float(size[0]) / 2, float(size[1]) / 2)
                         except (PlaywrightError, PlaywrightTimeoutError):
                             pass
                         page.mouse.wheel(0, 2400)
@@ -2331,7 +2339,10 @@ class EdgeBrowserService:
                 profile_fetch_success = 0
                 profile_cache_hits = 0
                 reply_settle_until = 0.0
-                deadline = time.monotonic() + 120
+                # 时限按目标条数估算：固定 120 秒会让大视频只采到几十条就报完成。
+                # 每个评论约 0.5 秒，最少 120 秒、最多 30 分钟。
+                comment_timeout = max(120, min(1800, int(limit * 0.5)))
+                deadline = time.monotonic() + comment_timeout
 
                 def fetch_profile_batch(sec_uids: Sequence[str]) -> List[Dict[str, Any]]:
                     """Fetch several public profiles with the current Edge session.
@@ -2514,7 +2525,9 @@ class EdgeBrowserService:
                     before = inserted
                     while collector.batches and inserted < limit:
                         batch = collector.batches.pop(0)
-                        batch = batch[: limit - inserted]
+                        # 不预截断：重复项会占名额，把尾部评论（可能带 sec_uid、
+                        # 需要补手机号）永久丢掉。整包交给 on_batch，超过上限
+                        # 由外层 while 条件收口。
                         added, repeated = on_batch(batch)
                         for item in batch:
                             if fetch_user_detail and item.sec_uid and item.sec_uid not in queued_sec_uids and (
@@ -2655,6 +2668,9 @@ class EdgeBrowserService:
                         len(collector.http_statuses), collector.http_statuses[-6:] or "无"
                     )
                 )
+                # 超时退出时 inserted 通常没到 limit：文案要写清楚是被时限截断，
+                # 不能只报「完成」让人以为评论就这么多。
+                timed_out = time.monotonic() >= deadline and inserted < limit
                 if fetch_user_detail:
                     progress(
                         "简介补全汇总：处理 {} 个不同用户（本地缓存命中 {}，资料页读取成功 {}），回填 {} 条评论记录。".format(
@@ -2664,12 +2680,13 @@ class EdgeBrowserService:
                     )
                 return CommentCollectionResult(
                     "success",
-                    "评论采集完成：新增 {} 条，重复 {} 条，识别二级回复 {} 条。{}".format(
+                    "评论采集完成：新增 {} 条，重复 {} 条，识别二级回复 {} 条。{}{}".format(
                         inserted,
                         duplicate,
                         collector.reply_count,
                         "已展开入口 {} 次。".format(reply_clicks)
                         if include_replies else "二级回复采集未启用。",
+                        "（达到采集时长上限，目标 {} 条）".format(limit) if timed_out else "",
                     ),
                     inserted,
                     duplicate,

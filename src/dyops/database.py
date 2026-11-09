@@ -418,6 +418,12 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
         removed = 0
         with self.connect() as connection:
             for address in targets:
+                # 先清账号上的引用，再删代理：否则账号还留着已删除的地址，
+                # 下次启动浏览器直接连不上。
+                connection.execute(
+                    "UPDATE accounts SET proxy = '', updated_at = ? WHERE proxy = ?",
+                    (utc_now(), address),
+                )
                 cursor = connection.execute(
                     "DELETE FROM proxies WHERE address = ?", (address,)
                 )
@@ -427,8 +433,19 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
 
     def clear_dead_proxies(self) -> int:
         with self.connect() as connection:
+            addresses = [
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT address FROM proxies WHERE status = 'dead'"
+                )
+            ]
             cursor = connection.execute("DELETE FROM proxies WHERE status = 'dead'")
             removed = max(0, cursor.rowcount or 0)
+            for address in addresses:
+                connection.execute(
+                    "UPDATE accounts SET proxy = '', updated_at = ? WHERE proxy = ?",
+                    (utc_now(), address),
+                )
             connection.commit()
         return removed
 
@@ -1667,6 +1684,16 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                     batch,
                 )
                 deleted += max(0, int(cursor.rowcount))
+            # 被删评论对应的视频要从队列里放开：否则队列仍是 completed，
+            # enqueue_new_comment_videos 不会再收它们，等于永久无法重采。
+            aweme_ids = tuple(dict.fromkeys(item[0] for item in normalized))
+            for offset in range(0, len(aweme_ids), 400):
+                batch = aweme_ids[offset : offset + 400]
+                connection.execute(
+                    "UPDATE comment_queue SET status = 'removed', updated_at = ? "
+                    "WHERE aweme_id IN ({})".format(",".join("?" for _ in batch)),
+                    (utc_now(),) + batch,
+                )
             connection.commit()
         return deleted
 
@@ -1674,6 +1701,10 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
         with self.connect() as connection:
             cursor = connection.execute("DELETE FROM comments")
             deleted = max(0, int(cursor.rowcount))
+            # 清空评论后同样放开队列，否则这些视频永远无法重新入队。
+            connection.execute(
+                "UPDATE comment_queue SET status = 'removed', updated_at = ?", (utc_now(),)
+            )
             connection.commit()
         return deleted
 
@@ -1714,6 +1745,10 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
         with self.connect() as connection:
             if aweme_ids is None:
                 cursor = connection.execute("DELETE FROM videos")
+                # 结果删光了，任务计数也要归零，否则任务页还显示「采到 N 条」。
+                connection.execute(
+                    "UPDATE video_tasks SET collected_count = 0, duplicate_count = 0"
+                )
                 connection.commit()
                 return max(0, int(cursor.rowcount))
             normalized = tuple(dict.fromkeys(str(item) for item in aweme_ids if item))
@@ -1728,6 +1763,14 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                     batch,
                 )
                 deleted += max(0, int(cursor.rowcount))
+            # 按 aweme_id 删除时同样按剩余结果重算任务计数。
+            connection.execute(
+                """UPDATE video_tasks
+                   SET collected_count = (
+                       SELECT COUNT(*) FROM video_task_results r
+                       WHERE r.task_id = video_tasks.id
+                   )"""
+            )
             connection.commit()
             return deleted
 

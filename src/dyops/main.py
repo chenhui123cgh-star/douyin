@@ -239,18 +239,30 @@ def main() -> int:
             return 6
 
         # 启动心跳保活
+        # 心跳回调运行在 kauth 的子线程里：普通 threading.Thread 没有 Qt 事件
+        # 分发器，QTimer.singleShot 排进去根本不会执行（实测回调 0 次）。这里用
+        # QObject 信号桥接到主线程，Qt 会自动走 QueuedConnection。
+        from PySide6.QtCore import QObject, Signal
+
+        class _HeartbeatBridge(QObject):
+            failed = Signal(str)
+
+        heartbeat_bridge = _HeartbeatBridge()
+        # 挂到 app 上，避免局部对象被回收后信号断掉。
+        app._heartbeat_bridge = heartbeat_bridge
+
+        def _show_heartbeat_failure(reason: str) -> None:
+            QMessageBox.critical(
+                None, "连接已断开",
+                "心跳检测失败：{}，程序即将退出。".format(reason),
+            )
+            app.quit()
+
+        heartbeat_bridge.failed.connect(_show_heartbeat_failure)
+
         def _on_heartbeat_fail(reason):
-            # 心跳回调在 kauth 的子线程里，必须把弹窗/退出切回主线程
-            from PySide6.QtCore import QTimer
+            heartbeat_bridge.failed.emit(str(reason))
 
-            def _show():
-                QMessageBox.critical(
-                    None, "连接已断开",
-                    "心跳检测失败：{}，程序即将退出。".format(reason),
-                )
-                app.quit()
-
-            QTimer.singleShot(0, _show)
         kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
 
         # 任务级第二道校验的凭据：登录成功后才有，进程重启即失效。

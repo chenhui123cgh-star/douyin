@@ -24,6 +24,7 @@ from typing import Dict, List
 
 from .auto_reply_store import (
     REPLY_STATE_FAILED,
+    REPLY_STATE_HALTED,
     REPLY_STATE_SENT,
     REPLY_STATE_SKIPPED,
     REPLY_STATE_UNKNOWN,
@@ -80,12 +81,13 @@ class AutoReplyRunner:
             with self.transport:
                 # 参考实现点「开始」后有 800ms 启动延迟，给页面首帧留时间。
                 self.pause.wait(0.8, stop_event)
+                # 单会话「本轮最多 N 次」按整次运行计价：只在启动时清零。
+                # 每轮循环都清会让上限永远不生效（每轮 reply_count 都是 0）。
+                try:
+                    self.database.reset_auto_reply_conversation_counters()
+                except Exception:
+                    pass
                 while not stop_event.is_set():
-                    # 单会话「本轮最多 N 次」：每一轮监控开头清零，否则会变成整次运行的上限
-                    try:
-                        self.database.reset_auto_reply_conversation_counters()
-                    except Exception:
-                        pass
                     rounds_done = 0
                     for index, job in enumerate(jobs):
                         if stop_event.is_set():
@@ -213,7 +215,9 @@ class AutoReplyRunner:
             snippet = str(item.get("snippet") or "")
             fingerprint = str(item.get("fingerprint") or "")
             unread = int(item.get("unread") or 0)
-            state = states.get(name) or {}
+            # 会话键优先用 conversation_id：昵称会重名，同名客户会互相串状态。
+            conversation_key = str(item.get("conversation_id") or name)
+            state = states.get(conversation_key) or states.get(name) or {}
             seen = bool(state)
             reply_count = int(state.get("reply_count") or 0)
             last_fingerprint = str(state.get("last_fingerprint") or "")
@@ -310,13 +314,21 @@ class AutoReplyRunner:
                 stats["replied"] += 1
                 replied_snippets[name] = snippet
                 replied_texts[name] = str(reply_text or "")
-                self.database.remember_auto_reply_conversation(
-                    account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
-                    fingerprint=fingerprint, replied=True, unread=unread,
-                    replied_fingerprint=fingerprint,
-                )
-                states[name] = self.database.list_auto_reply_conversations(account_id).get(name, {})
+                try:
+                    self.database.remember_auto_reply_conversation(
+                        account_id, name, peer_name=name,
+                        conversation_id=str(item.get("conversation_id") or ""),
+                        fingerprint=fingerprint, replied=True, unread=unread,
+                        replied_fingerprint=fingerprint,
+                    )
+                except Exception as error:  # noqa: BLE001 - 写库失败会触发重复发送
+                    # 消息已经发出去了，但状态没写进去：下一轮会把它当新消息再发一遍。
+                    # 宁可停本轮，也不能对客户重复发送。
+                    detail = str(error).splitlines()[0][:120] if str(error) else error.__class__.__name__
+                    progress("「{}」{}：已发送但状态写入失败（{}），已停止本轮".format(
+                        account_name, name, detail))
+                    raise MessageCancelled("自动回复状态写入失败，已停止以避免重复发送")
+                states[conversation_key] = self.database.list_auto_reply_conversations(account_id).get(conversation_key, {})
                 self._trim_logs()
             elif outcome == REPLY_STATE_FAILED:
                 stats["failed"] += 1
@@ -325,6 +337,16 @@ class AutoReplyRunner:
                     conversation_id=str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
+            elif outcome == REPLY_STATE_HALTED:
+                # 发送被平台拦截（验证码/限流）：只停当前账号，其它账号继续监控。
+                stats["failed"] += 1
+                stats["halt"] = True
+                self.database.remember_auto_reply_conversation(
+                    account_id, name, peer_name=name,
+                    conversation_id=str(item.get("conversation_id") or ""),
+                    fingerprint=fingerprint, replied=False, unread=unread,
+                )
+                break
             elif outcome == REPLY_STATE_UNKNOWN:
                 # 消息可能已经发出去了：写回指纹，避免下一轮把它当新消息重发；
                 # 统计单列，别混进「已回复」或「失败」。
@@ -361,12 +383,14 @@ class AutoReplyRunner:
         account_id = account.id
 
         opened = self.transport.open_conversation(account_id, name, stop_event, self.pause)
+        # 会话键优先 conversation_id：昵称会重名，同名客户会互相串状态。
+        conversation_key = str(opened.get("conversation_id") or name)
         if not opened.get("ok"):
             error = str(opened.get("error") or "会话打不开")
             progress("「{}」{} → 跳过（{}）".format(account_name, name, error))
             self.database.record_auto_reply(
                 account_id, account_name, name, snippet, "", REPLY_STATE_FAILED, error,
-                conversation_key=name,
+                conversation_key=conversation_key,
             )
             return REPLY_STATE_FAILED, ""
 
@@ -394,7 +418,7 @@ class AutoReplyRunner:
             self.database.record_auto_reply(
                 account_id, account_name, name, last_peer or snippet, reply_text,
                 REPLY_STATE_UNKNOWN, outcome.error,
-                conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+                conversation_key=conversation_key, conversation_id=str(opened.get("conversation_id") or ""),
             )
             if outcome.session_status:
                 self._mark_account_attention(account_id, outcome.error, outcome.session_status)
@@ -404,12 +428,13 @@ class AutoReplyRunner:
             self.database.record_auto_reply(
                 account_id, account_name, name, last_peer or snippet, reply_text,
                 REPLY_STATE_FAILED, outcome.error,
-                conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+                conversation_key=conversation_key, conversation_id=str(opened.get("conversation_id") or ""),
             )
             if outcome.session_status:
                 self._mark_account_attention(account_id, outcome.error, outcome.session_status)
             if outcome.halt:
-                raise MessageCancelled("自动回复需要人工处理后暂停：{}".format(outcome.error))
+                # 只停当前账号：其它账号继续监控（以前 raise 会把整轮监控停掉）。
+                return REPLY_STATE_HALTED, reply_text
             return REPLY_STATE_FAILED, reply_text
 
         progress("「{}」已回复 {}：{}".format(account_name, name, reply_text[:40]))
@@ -441,7 +466,7 @@ class AutoReplyRunner:
         self.database.record_auto_reply(
             account_id, account_name, name, last_peer or snippet, reply_text,
             REPLY_STATE_SENT, card_error,
-            conversation_key=name, conversation_id=str(opened.get("conversation_id") or ""),
+            conversation_key=conversation_key, conversation_id=str(opened.get("conversation_id") or ""),
             card_text=card_text,
         )
         if ticket_stop_reason:
