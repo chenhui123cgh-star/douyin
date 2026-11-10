@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .kauth_client import AuthSession, KauthClient
+from . import theme as _theme
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
@@ -153,7 +154,7 @@ class _CheckBox(QCheckBox):
         hover = self.underMouse()
         if self.isChecked():
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#2563EB"))
+            p.setBrush(QColor(_theme.color("accent")))
             p.drawRoundedRect(r, 5, 5)
             pen = QPen(QColor("#FFFFFF"), 1.8)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -165,10 +166,11 @@ class _CheckBox(QCheckBox):
             path.lineTo(QPointF(r.x() + 13.0, r.center().y() - 3.4))
             p.drawPath(path)
         else:
-            p.setPen(QPen(QColor("#2563EB") if hover else QColor("#C8D1DC"), 1.5))
-            p.setBrush(QColor("#FFFFFF"))
+            border = _theme.color("accent") if hover else _theme.color("card_border")
+            p.setPen(QPen(QColor(border), 1.5))
+            p.setBrush(QColor(_theme.color("card")))
             p.drawRoundedRect(r, 5, 5)
-        p.setPen(QColor("#475569"))
+        p.setPen(QColor(_theme.color("subtext")))
         p.setFont(self.font())
         p.drawText(QRectF(sz + 8, 0, self.width() - sz - 8, self.height()),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -197,6 +199,7 @@ class _TabSlider(QWidget):
         lay.setSpacing(0)
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
+        palette = _theme.palette()
         for i, text in enumerate(items):
             b = QToolButton(self)
             b.setText(text)
@@ -204,9 +207,10 @@ class _TabSlider(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 "QToolButton{background:transparent;border:none;border-radius:9px;"
-                "color:#667587;font-size:13px;font-weight:600;min-height:32px;padding:0 6px;}"
-                "QToolButton:hover{color:#2563EB;}"
-                "QToolButton:checked{color:#2563EB;}"
+                "color:%s;font-size:13px;font-weight:600;min-height:32px;padding:0 6px;}"
+                "QToolButton:hover{color:%s;}"
+                "QToolButton:checked{color:%s;}"
+                % (palette["muted"], palette["accent"], palette["accent"])
             )
             b.clicked.connect(lambda _=False, idx=i: self._click(idx))
             self._group.addButton(b, i)
@@ -276,14 +280,14 @@ class _TabSlider(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#F2F4F7"))
+        p.setBrush(QColor(_theme.color("accent_soft")))
         p.drawRoundedRect(QRectF(r), 12, 12)
         if self._slider_w > 0:
             iy = 4.0
             sr = QRectF(self._slider_x, iy,
                         self._slider_w, r.height() - iy * 2)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#E3EEFC"))
+            p.setBrush(QColor(_theme.color("card")))
             p.drawRoundedRect(sr, 8, 8)
         p.end()
 
@@ -419,53 +423,66 @@ class ActivationWindow(QDialog):
     # ---------------------------------------------------------------- 样式
 
     def _build_qss(self) -> dict:
-        """构建控件样式。"""
+        """构建控件样式（跟随当前主题，B 雾面白昼日/夜通用）。"""
+        p = _theme.palette()
+        dark = _theme.is_dark()
+        disabled_bg = p["divider"]
+        pressed_bg = "#2563eb" if dark else "#1d4ed8"
         return {
             "input": (
-                "QLineEdit{background:#FFFFFF;border:1px solid #CCD5DF;"
-                "border-radius:7px;padding:0 12px;font-size:13px;"
-                "color:#0F172A;selection-background-color:#DBEAFE;}"
-                "QLineEdit:hover{border-color:#AAB7C5;}"
-                "QLineEdit:focus{border:1px solid #2563EB;}"
+                "QLineEdit{background:%s;border:1px solid %s;"
+                "border-radius:9px;padding:0 12px;font-size:13px;"
+                "color:%s;selection-background-color:%s;}"
+                "QLineEdit:hover{border-color:%s;}"
+                "QLineEdit:focus{border:1px solid %s;}"
+                % (p["card"], p["card_border"], p["text"], p["accent_soft"],
+                   p["accent"], p["accent"])
             ),
             "submit": (
-                "QPushButton{background:#2563EB;color:#FFFFFF;border:none;"
-                "border-radius:7px;font-size:14px;font-weight:600;}"
-                "QPushButton:hover{background:#1D4ED8;}"
-                "QPushButton:pressed{background:#1E40AF;}"
-                "QPushButton:disabled{background:#B8C7D6;color:#F8FAFC;}"
+                "QPushButton{background:%s;color:#FFFFFF;border:none;"
+                "border-radius:9px;font-size:14px;font-weight:600;}"
+                "QPushButton:hover{background:%s;}"
+                "QPushButton:pressed{background:%s;}"
+                "QPushButton:disabled{background:%s;color:%s;}"
+                % (p["accent"], p["accent"], pressed_bg, disabled_bg, p["muted"])
             ),
             "link": (
-                "QPushButton{border:none;color:#2563EB;font-size:12px;"
+                "QPushButton{border:none;color:%s;font-size:12px;"
                 "background:transparent;min-height:20px;padding:0 2px;font-weight:600;}"
-                "QPushButton:hover{color:#1D4ED8;}"
+                "QPushButton:hover{color:%s;}"
+                % (p["accent"], p["subtext"])
             ),
             "back": (
-                "QPushButton{border:none;color:#64748B;font-size:12.5px;"
+                "QPushButton{border:none;color:%s;font-size:12.5px;"
                 "background:transparent;min-height:20px;padding:0 2px;font-weight:600;}"
-                "QPushButton:hover{color:#2563EB;}"
+                "QPushButton:hover{color:%s;}"
+                % (p["muted"], p["accent"])
             ),
             "winbtn": (
-                "QPushButton{background:transparent;border:none;border-radius:6px;"
-                "color:#64748B;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
+                "QPushButton{background:transparent;border:none;border-radius:7px;"
+                "color:%s;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
                 "min-height:30px;max-height:30px;}"
-                "QPushButton:hover{background:#F0F3F6;color:#243447;}"
+                "QPushButton:hover{background:%s;color:%s;}"
+                % (p["muted"], p["hover"], p["text"])
             ),
             "winbtn_close": (
-                "QPushButton{background:transparent;border:none;border-radius:6px;"
-                "color:#64748B;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
+                "QPushButton{background:transparent;border:none;border-radius:7px;"
+                "color:%s;font-size:16px;font-weight:500;min-width:34px;max-width:34px;"
                 "min-height:30px;max-height:30px;}"
-                "QPushButton:hover{background:#F5E9E8;color:#A6423A;}"
+                "QPushButton:hover{background:%s;color:%s;}"
+                % (p["muted"], p["danger"], p["danger"])
             ),
             "mcard": (
-                "QFrame#mCard{background:#FFFFFF;border:1px solid #DCE3EA;border-radius:7px;}"
-                "QFrame#mCard:hover{background:#F5F9FD;border:1px solid #B8D0E5;}"
+                "QFrame#mCard{background:%s;border:1px solid %s;border-radius:10px;}"
+                "QFrame#mCard:hover{background:%s;border:1px solid %s;}"
+                % (p["card"], p["card_border"], p["hover"], p["accent"])
             ),
         }
 
     # ---------------------------------------------------------------- 界面构建
 
     def _build(self):
+        p = _theme.palette()
         root = QVBoxLayout(self)
         root.setContentsMargins(_SHADOW, _SHADOW, _SHADOW, _SHADOW)
         root.setSpacing(0)
@@ -473,14 +490,16 @@ class ActivationWindow(QDialog):
         shell = QFrame(self)
         shell.setObjectName("activationShell")
         shell.setStyleSheet(
-            "QFrame#activationShell{background:#FFFFFF;border:1px solid #E0E4E9;"
-            "border-radius:12px;}"
+            "QFrame#activationShell{background:%s;border:1px solid %s;"
+            "border-radius:14px;}" % (p["card"], p["card_border"])
         )
 
         shadow = QGraphicsDropShadowEffect(shell)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 3)
-        shadow.setColor(QColor(30, 50, 70, 32))
+        shadow.setColor(
+            QColor(0, 0, 0, 90) if _theme.is_dark() else QColor(30, 50, 70, 32)
+        )
         shell.setGraphicsEffect(shadow)
 
         content = QVBoxLayout(shell)
@@ -504,7 +523,10 @@ class ActivationWindow(QDialog):
         h.addWidget(logo)
 
         name = QLabel("抖鲸私信助手", parent)
-        name.setStyleSheet("color:#243447;font-size:16px;font-weight:700;background:transparent;")
+        name.setStyleSheet(
+            "color:%s;font-size:16px;font-weight:700;background:transparent;"
+            % _theme.color("text")
+        )
         h.addWidget(name)
         h.addStretch(1)
 
@@ -558,7 +580,9 @@ class ActivationWindow(QDialog):
         self._hint = QLabel("", col)
         self._hint.setFixedHeight(18)
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._hint.setStyleSheet("font-size:12px;color:#7C8793;background:transparent;")
+        self._hint.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;" % _theme.color("muted")
+        )
         cv.addWidget(self._hint)
 
         v.addWidget(col, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -567,22 +591,28 @@ class ActivationWindow(QDialog):
 
     # ---- 公告横幅（完整宽度） ----
     def _build_notice(self, parent: QWidget) -> QFrame:
+        p = _theme.palette()
         nb = QFrame(parent)
         nb.setObjectName("noticeBar")
         nb.setFixedHeight(32)
         nb.setStyleSheet(
-            "QFrame#noticeBar{background:#F1F6FE;border:1px solid #D8E6F8;"
-            "border-left:3px solid #60A5FA;border-radius:7px;}"
+            "QFrame#noticeBar{background:%s;border:1px solid %s;"
+            "border-left:3px solid %s;border-radius:8px;}"
             "QFrame#noticeBar QLabel{background:transparent;}"
+            % (p["accent_soft"], p["card_border"], p["accent"])
         )
         h = QHBoxLayout(nb)
         h.setContentsMargins(14, 0, 14, 0)
         h.setSpacing(9)
         bell = QLabel(nb)
-        bell.setPixmap(_pix_from_svg(_SVG_TEMPLATE.format(color="#2563EB", body=_SVG_BODIES["bell"]), 15))
+        bell.setPixmap(_pix_from_svg(
+            _SVG_TEMPLATE.format(color=p["accent"], body=_SVG_BODIES["bell"]), 15))
         bell.setFixedSize(15, 15)
         self._nt = _MarqueeLabel(nb)
-        self._nt.setStyleSheet("color:#35516D;font-size:12px;font-weight:500;background:transparent;")
+        self._nt.setStyleSheet(
+            "color:%s;font-size:12px;font-weight:500;background:transparent;"
+            % p["subtext"]
+        )
         h.addWidget(bell)
         h.addWidget(self._nt, 1)
         return nb
@@ -609,7 +639,7 @@ class ActivationWindow(QDialog):
         e.setFixedHeight(42)
         e.setStyleSheet(self._qss["input"])
         if icon:
-            e.addAction(_svg_icon(_SVG_BODIES[icon], "#8997A4", 17),
+            e.addAction(_svg_icon(_SVG_BODIES[icon], _theme.color("muted"), 17),
                         QLineEdit.ActionPosition.LeadingPosition)
         if password:
             e.setEchoMode(QLineEdit.EchoMode.Password)
@@ -779,18 +809,23 @@ class ActivationWindow(QDialog):
 
         tile = QFrame(card)
         tile.setFixedSize(40, 40)
-        tile.setStyleSheet("QFrame{background:#EAF2FE;border-radius:7px;}")
+        tile.setStyleSheet(
+            "QFrame{background:%s;border-radius:9px;}" % _theme.color("accent_soft")
+        )
         tl = QHBoxLayout(tile)
         tl.setContentsMargins(0, 0, 0, 0)
         ic = QLabel(tile)
         ic.setPixmap(_pix_from_svg(
-            _SVG_TEMPLATE.format(color="#2563EB", body=_SVG_BODIES[icon]), 20))
+            _SVG_TEMPLATE.format(color=_theme.color("accent"), body=_SVG_BODIES[icon]), 20))
         ic.setFixedSize(20, 20)
         tl.addWidget(ic, 0, Qt.AlignmentFlag.AlignCenter)
         h.addWidget(tile)
 
         lb = QLabel(text, card)
-        lb.setStyleSheet("color:#334155;font-size:13px;font-weight:600;background:transparent;")
+        lb.setStyleSheet(
+            "color:%s;font-size:13px;font-weight:600;background:transparent;"
+            % _theme.color("text")
+        )
         h.addWidget(lb)
         h.addStretch(1)
 
@@ -832,13 +867,17 @@ class ActivationWindow(QDialog):
                 TAB_MANAGE: PAGE_MANAGE}[tab]
         self._stack.setCurrentIndex(page)
         self._tabs.set_checked(tab)
-        self._hint.setStyleSheet("font-size:12px;color:#94A3B8;background:transparent;")
+        self._hint.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;" % _theme.color("muted")
+        )
         self._hint.setText("")
 
     def _open_sub(self, page: int):
         self._tabs.set_checked(TAB_MANAGE, animate=False)
         self._stack.setCurrentIndex(page)
-        self._hint.setStyleSheet("font-size:12px;color:#94A3B8;background:transparent;")
+        self._hint.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;" % _theme.color("muted")
+        )
         self._hint.setText("")
 
     def _collect(self, page: int) -> dict:
@@ -913,7 +952,9 @@ class ActivationWindow(QDialog):
         self._busy = True
         self._pending_page = page
         self._btns[page].setEnabled(False)
-        self._hint.setStyleSheet("font-size:12px;color:#64748B;background:transparent;")
+        self._hint.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;" % _theme.color("subtext")
+        )
         self._hint.setText("正在验证…")
         self._worker = _Worker(fn, *args, parent=self)
         self._worker.done.connect(self._on_done)
@@ -930,15 +971,24 @@ class ActivationWindow(QDialog):
             ok = {PAGE_RENEW: "续费成功", PAGE_UNBIND: "设备已解绑", PAGE_CHANGE_PW: "密码已修改",
                   PAGE_RECHARGE_KA: "换码成功", PAGE_UNBIND_CARD: "解绑激活码成功"}
             if page in ok:
-                self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
+                self._hint.setStyleSheet(
+                    "font-size:12px;color:%s;background:transparent;"
+                    % _theme.color("success")
+                )
                 self._hint.setText(ok[page])
                 return
             if page == PAGE_REGISTER:
-                self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
+                self._hint.setStyleSheet(
+                    "font-size:12px;color:%s;background:transparent;"
+                    % _theme.color("success")
+                )
                 self._hint.setText("注册成功，请登录")
                 self._switch_tab(PAGE_LOGIN)
                 return
-            self._hint.setStyleSheet("font-size:12px;color:#15803D;background:transparent;")
+            self._hint.setStyleSheet(
+                "font-size:12px;color:%s;background:transparent;"
+                % _theme.color("success")
+            )
             self._hint.setText("验证成功…")
             if page == PAGE_LOGIN:
                 self._save_login(self.f_user.text().strip(), self.f_pass.text())
@@ -948,7 +998,9 @@ class ActivationWindow(QDialog):
             self._err(s.message or "验证失败")
 
     def _err(self, m: str):
-        self._hint.setStyleSheet("font-size:12px;color:#DC2626;background:transparent;")
+        self._hint.setStyleSheet(
+            "font-size:12px;color:%s;background:transparent;" % _theme.color("danger")
+        )
         self._hint.setText(m)
         return None
 

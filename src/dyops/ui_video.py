@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from . import ai_keywords
+from . import theme as _theme
 from .models import (
     AccountRecord,
     SessionStatus,
@@ -37,7 +38,9 @@ def _add_card_shadow(card: QFrame) -> None:
     shadow = QGraphicsDropShadowEffect(card)
     shadow.setBlurRadius(24)
     shadow.setOffset(0, 6)
-    shadow.setColor(QColor(15, 23, 42, 40))
+    shadow.setColor(
+        QColor(0, 0, 0, 70) if _theme.is_dark() else QColor(15, 23, 42, 40)
+    )
     card.setGraphicsEffect(shadow)
 
 
@@ -142,6 +145,10 @@ class VideoCollectionPage(QWidget):
         heading = QLabel("视频采集")
         heading.setObjectName("pageTitle")
         heading_row.addWidget(heading)
+        subtitle = QLabel("按关键词搜索并落库")
+        subtitle.setObjectName("pageSubtitle")
+        heading_row.addWidget(subtitle)
+        heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         self.account_policy_label = QLabel("自动调度：暂无有效账号")
         self.account_policy_label.setObjectName("accountPolicyHint")
         heading_row.addStretch(1)
@@ -417,7 +424,26 @@ class VideoCollectionPage(QWidget):
         # 先结果后记录：打开视频采集页默认落在「视频结果」
         self.tabs.addTab(result_tab, "视频结果")
         self.tabs.addTab(task_tab, "采集记录")
-        root.addWidget(self.tabs, 1)
+        # B 的表格页整体是一张雾面卡片：把 Tab 与表格一起收进卡片内边距里，
+        # 避免表格直接贴在页面底色上形成一块无边框的白色/深色空面。
+        tabs_card = QFrame()
+        tabs_card.setObjectName("panel")
+        tabs_card_layout = QVBoxLayout(tabs_card)
+        tabs_card_layout.setContentsMargins(10, 8, 10, 10)
+        tabs_card_layout.setSpacing(6)
+        tabs_head = QHBoxLayout()
+        tabs_head.setContentsMargins(0, 0, 0, 0)
+        tabs_head.setSpacing(8)
+        tabs_title = QLabel("采集结果")
+        tabs_title.setObjectName("panelTitle")
+        tabs_head.addWidget(tabs_title)
+        tabs_note = QLabel("视频结果 / 采集记录")
+        tabs_note.setObjectName("cardNote")
+        tabs_head.addWidget(tabs_note)
+        tabs_head.addStretch(1)
+        tabs_card_layout.addLayout(tabs_head)
+        tabs_card_layout.addWidget(self.tabs)
+        root.addWidget(tabs_card, 1)
         self.log_panel = CollectionLogPanel(self)
         self._sync_action_state()
 

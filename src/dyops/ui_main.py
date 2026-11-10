@@ -8,9 +8,19 @@ from datetime import datetime
 from datetime import timezone
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QCloseEvent,
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget, QVBoxLayout, QWidget
 
 from .browser import (
     BrowserTaskCancelled,
@@ -87,6 +97,106 @@ class _PersistingRunner:
                 self._persist(self._transport)
             except Exception:
                 pass
+
+
+class WorkspaceSurface(QWidget):
+    """B · 雾面白昼的工作区底层：垂直雾面渐变 + 三处冷蓝环境光。
+
+    HTML 预览里的 ambient 是 ``radial-gradient``；Qt 没有 ``backdrop-filter``，
+    但 QPainter 可以画出同样的「底层光晕」，再让上层的半透明侧栏/卡片透出来，
+    这就是桌面端能做到的最接近雾面玻璃的近似。
+    """
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 虚函数名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect()
+        width = max(rect.width(), 1)
+        height = max(rect.height(), 1)
+        dark = theme.is_dark()
+
+        base = QLinearGradient(0.0, 0.0, 0.0, float(height))
+        if dark:
+            base.setColorAt(0.0, QColor("#0C1828"))
+            base.setColorAt(0.58, QColor("#0A1421"))
+            base.setColorAt(1.0, QColor("#08111C"))
+        else:
+            base.setColorAt(0.0, QColor("#F5F9FF"))
+            base.setColorAt(0.58, QColor("#EDF3FB"))
+            base.setColorAt(1.0, QColor("#EAF1FA"))
+        painter.fillRect(rect, QBrush(base))
+
+        # (中心 x 比例, 中心 y 比例, 半径比例, 颜色)；位置和 HTML 的 ambient 对齐
+        glows = (
+            (0.06, -0.12, 0.55, QColor(37, 99, 235, 56) if dark else QColor(147, 197, 253, 140)),
+            (0.96, 0.04, 0.50, QColor(56, 189, 248, 33) if dark else QColor(191, 219, 254, 153)),
+            (0.46, 1.12, 0.66, QColor(37, 99, 235, 26) if dark else QColor(96, 165, 250, 41)),
+        )
+        for cx, cy, radius, color in glows:
+            radial = QRadialGradient(
+                QPointF(width * cx, height * cy), width * radius
+            )
+            radial.setColorAt(0.0, color)
+            end_color = QColor(color)
+            end_color.setAlpha(0)
+            radial.setColorAt(1.0, end_color)
+            painter.fillRect(rect, QBrush(radial))
+
+        painter.end()
+
+
+class _CardSheen(QWidget):
+    """B 卡片顶部高光层：只画 sheen，不接管鼠标，压在卡片内容下面。"""
+
+    RADIUS = 14.0
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setAutoFillBackground(False)
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+        self.show()
+        self.lower()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt 虚函数名
+        parent = self.parentWidget()
+        if obj is parent and event.type() == QEvent.Type.Resize:
+            self.setGeometry(parent.rect())
+        return super().eventFilter(obj, event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 虚函数名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
+        sheen = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+        if theme.is_dark():
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 15))
+            sheen.setColorAt(0.46, QColor(255, 255, 255, 3))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 3))
+        else:
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 166))
+            sheen.setColorAt(0.46, QColor(255, 255, 255, 26))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 26))
+        painter.setClipPath(path)
+        painter.fillPath(path, QBrush(sheen))
+        painter.end()
+
+
+# QSS 负责底色的内容卡：给它们补 B 的投影与顶部高光
+_CARD_DEPTH_NAMES = frozenset(
+    {
+        "panel",
+        "commentControlsCard",
+        "embeddedPanel",
+        "collectionControls",
+        "collectionLogPanel",
+    }
+)
 
 
 class MainWindow(QMainWindow):
@@ -236,7 +346,8 @@ class MainWindow(QMainWindow):
         else:
             self.resize(1360, 840)
 
-        central = QWidget()
+        central = WorkspaceSurface()
+        central.setObjectName("workspace")
         central.setObjectName("workspace")
         root_v = QVBoxLayout(central)
         root_v.setContentsMargins(0, 0, 0, 0)
@@ -377,6 +488,13 @@ class MainWindow(QMainWindow):
             sidebar_layout.addWidget(button)
             self.nav_buttons.append(button)
             self.stack.addWidget(page)
+
+        # 页面根容器透明，让底层 WorkspaceSurface 的雾面渐变透出来；
+        # 卡片/表格/输入框各自有自己的底色，不受影响。
+        for index in range(self.stack.count()):
+            page = self.stack.widget(index)
+            if page is not None:
+                page.setProperty("pageRoot", True)
 
         # 页面都建好后再把「日志保留条数」套到各页面日志面板
         self._apply_log_retention(
@@ -528,9 +646,69 @@ class MainWindow(QMainWindow):
         self._apply_sidebar_styles()
         self.notice_bar.refresh_theme()
         self.overview_page.refresh_theme()
+        self.accounts_page.refresh_theme()
+        self.private_message_content_page.refresh_theme()
         # 下拉列表是独立弹窗，全局 QSS 覆盖不到，要单独按主题上色
         theme.style_comboboxes(self)
+        self._apply_card_depth()
+        self._apply_table_surfaces()
+        self._apply_tab_surfaces()
         self._repolish_all()
+        central = self.centralWidget()
+        if central is not None:
+            central.update()
+
+    def _apply_card_depth(self) -> None:
+        """给 QSS 卡片补 B 的投影与 sheen（后台自绘卡片在自己的 paintEvent 里画）。"""
+        dark = theme.is_dark()
+        for widget in self.findChildren(QFrame):
+            if widget.objectName() not in _CARD_DEPTH_NAMES:
+                continue
+            effect = widget.graphicsEffect()
+            if not isinstance(effect, QGraphicsDropShadowEffect):
+                effect = QGraphicsDropShadowEffect(widget)
+                widget.setGraphicsEffect(effect)
+            effect.setBlurRadius(30 if dark else 26)
+            effect.setOffset(0, 10 if dark else 8)
+            effect.setColor(
+                QColor(0, 0, 0, 78) if dark else QColor(23, 63, 128, 34)
+            )
+            if not any(
+                isinstance(child, _CardSheen) for child in widget.children()
+            ):
+                _CardSheen(widget)
+
+    def _apply_table_surfaces(self) -> None:
+        """表格 viewport 走 B 的 table-wrap 面板色。
+
+        QTableWidget 的 viewport 是独立 QWidget，全局 QSS 的 background
+        在夜间会落到 palette 黑底，导致表格区域成为一块纯黑矩形。
+        """
+        color = (
+            "#1b3049"
+            if theme.is_dark()
+            else "#f6faff"
+        )
+        for table in self.findChildren(QTableWidget):
+            viewport = table.viewport()
+            viewport.setObjectName("tableSurface")
+            viewport.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            viewport.setStyleSheet("QWidget#tableSurface { background: %s; }" % color)
+
+    def _apply_tab_surfaces(self) -> None:
+        """让每个 QTabWidget 页签内容透出 B 的雾面卡片底色。"""
+        color = "#1b3049" if theme.is_dark() else "#f6faff"
+        for tabs in self.findChildren(QTabWidget):
+            for index in range(tabs.count()):
+                page = tabs.widget(index)
+                if page is None:
+                    continue
+                page.setObjectName("tabSurface")
+                page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                page.setStyleSheet(
+                    "QWidget#tabSurface { background: %s; border-radius: 14px; }"
+                    % color
+                )
 
     def _repolish_all(self) -> None:
         """强制所有控件按新样式重新计算并重绘。
@@ -592,9 +770,10 @@ class MainWindow(QMainWindow):
         )
         # 套餐标签：只有登录后有内容才显示整行，未登录空文字时隐藏该行
         if self.plan_label.text():
-            plan_bg = "rgba(59,130,246,0.18)" if not dark else "rgba(59,130,246,0.25)"
+            plan_bg = p.get("accent_soft", "rgba(37,99,235,0.10)")
+            plan_color = p.get("accent", "#2563eb")
             self.plan_label.setStyleSheet(
-                f"background:{plan_bg};color:#60a5fa;font-size:10px;"
+                f"background:{plan_bg};color:{plan_color};font-size:10px;"
                 "padding:2px 8px;border-radius:8px;font-weight:600;"
             )
             self._uc_label2.setVisible(True)

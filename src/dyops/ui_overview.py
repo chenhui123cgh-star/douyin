@@ -5,8 +5,9 @@ from typing import List, Optional, Sequence, Tuple
 
 from .private_targets import local_day_utc_range
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontMetrics,
@@ -14,9 +15,12 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -34,6 +38,33 @@ MAX_RECENT_TASKS = 6
 # 实时刷新：页面可见时每 5 秒重算一次，不可见不查库
 REFRESH_INTERVAL_MS = 5_000
 TREND_DAYS = 7
+
+# 总览 KPI 的线性图标（viewBox 24，与 B 预览稿的图标语言一致）
+_KPI_ICON_PATHS = {
+    "accounts": '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    "videos": '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="m10 9 5 3-5 3Z"/>',
+    "keywords": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/>',
+    "sent": '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="M8 9h8M8 12h5"/>',
+    "templates": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+    "nurture": '<path d="M20.8 5.6a5.5 5.5 0 0 0-7.8 0L12 6.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 22l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>',
+}
+
+
+def _kpi_icon(name: str, color: str, size: int = 15) -> QPixmap:
+    """按主题色渲染 KPI 线性图标，避免依赖外部图片资源。"""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+        'fill="none" stroke="{}" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round">{}</svg>'
+    ).format(color, _KPI_ICON_PATHS.get(name, _KPI_ICON_PATHS["accounts"]))
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter)
+    painter.end()
+    return pixmap
 
 
 def _short_time(value: Optional[str]) -> str:
@@ -64,25 +95,70 @@ def _scaled_font(base: QFont, delta: int, bold: bool = False) -> QFont:
 
 
 class _Card(QFrame):
-    """统一卡片容器：背景和边框自己画，不依赖样式表。"""
+    """B · 雾面白昼卡片容器：半透明底 + 顶部高光 + 主题阴影，自绘。
+
+    KPI 卡与内容卡在 B 里是同一套面板：浅色 70% 白、夜间 64% 深蓝，
+    内容卡额外叠一层从 65% 到 10% 的白色 sheen。``QSS`` 的 ``#statCard``
+    对这里不起作用，所以背景/边框/阴影必须在这里画。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._bg = theme.color("card")
         self._border = theme.color("card_border")
+        self._is_kpi = False
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self.setGraphicsEffect(self._shadow)
+        self._sync_shadow()
+
+    def _sync_shadow(self) -> None:
+        """按当前主题设置卡片阴影（B 的 0 12px 34px 近似）。"""
+        dark = theme.is_dark()
+        self._shadow.setBlurRadius(30 if dark else 26)
+        self._shadow.setOffset(0, 10 if dark else 8)
+        self._shadow.setColor(
+            QColor(0, 0, 0, 78) if dark else QColor(23, 63, 128, 34)
+        )
 
     def set_colors(self, bg: str, border: str) -> None:
         self._bg = bg
         self._border = border
+        self._sync_shadow()
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = theme.is_dark()
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(QColor(self._border), 1))
-        painter.setBrush(QColor(self._bg))
-        painter.drawRoundedRect(rect, 14.0, 14.0)
+        radius = 14.0
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        # 半透明底：浅色 70% 白 / 夜间 64% 深蓝，透出底层环境光
+        base = QColor(self._bg)
+        base.setAlpha(163 if dark else 178)
+        painter.setClipPath(path)
+        painter.fillPath(path, QBrush(base))
+
+        # 内容卡的 B sheen：顶部 65%（夜间 6%）白，46% 处降到 10%（夜间 1%）
+        if not self._is_kpi:
+            sheen = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+            if dark:
+                sheen.setColorAt(0.0, QColor(255, 255, 255, 15))
+                sheen.setColorAt(0.46, QColor(255, 255, 255, 3))
+                sheen.setColorAt(1.0, QColor(255, 255, 255, 3))
+            else:
+                sheen.setColorAt(0.0, QColor(255, 255, 255, 166))
+                sheen.setColorAt(0.46, QColor(255, 255, 255, 26))
+                sheen.setColorAt(1.0, QColor(255, 255, 255, 26))
+            painter.fillPath(path, QBrush(sheen))
+
+        painter.setClipping(False)
+        border = QColor(96, 158, 255, 41) if dark else QColor(37, 99, 235, 33)
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, radius, radius)
         painter.end()
 
 
@@ -326,8 +402,8 @@ class OverviewPage(QWidget):
         self._risk_values: dict = {}
 
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(24, 12, 24, 14)
-        self.body.setSpacing(12)
+        self.body.setContentsMargins(18, 12, 18, 12)
+        self.body.setSpacing(11)
 
         self._build_header()
         self._build_kpis()
@@ -344,7 +420,17 @@ class OverviewPage(QWidget):
     # ---------------------------------------------------------------- 布局
     def _build_header(self) -> None:
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
+        title = QLabel("概览")
+        title.setObjectName("pageTitle")
+        title.setFixedWidth(58)
+        title.setFixedHeight(30)
+        row.addWidget(title)
+        subtitle = QLabel("工作台 · 数据每 5 秒刷新")
+        subtitle.setObjectName("pageSubtitle")
+        row.addWidget(subtitle)
+        row.addStretch(1)
         self._subtitle = QLabel("")
         self._subtitle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         row.addWidget(self._subtitle)
@@ -352,46 +438,57 @@ class OverviewPage(QWidget):
         row.addWidget(self._dot)
         self._updated = QLabel("")
         row.addWidget(self._updated)
-        row.addStretch(1)
         header = QWidget()
         header.setStyleSheet("background:transparent;")
         header.setFixedHeight(34)
         header.setLayout(row)
         self.body.addWidget(header)
 
-    def _kpi_card(self, key: str, caption: str) -> QFrame:
+    def _kpi_card(self, key: str, caption: str, icon_name: str) -> QFrame:
         card = _Card()
+        card._is_kpi = True
         card.setFixedHeight(112)
         inner = QVBoxLayout(card)
-        inner.setContentsMargins(20, 14, 20, 14)
+        inner.setContentsMargins(13, 12, 13, 11)
         inner.setSpacing(2)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(0)
         caption_label = QLabel(caption)
+        icon_label = QLabel("")
+        icon_label.setFixedSize(28, 28)
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(caption_label)
+        top.addStretch(1)
+        top.addWidget(icon_label)
+        inner.addLayout(top)
         value_label = QLabel("—")
-        inner.addWidget(caption_label)
         inner.addWidget(value_label)
         inner.addStretch(1)
         accent = QLabel("")
-        accent.setFixedHeight(4)
+        accent.setFixedHeight(3)
         inner.addWidget(accent)
         card._caption = caption_label  # type: ignore[attr-defined]
         card._value = value_label  # type: ignore[attr-defined]
         card._accent = accent  # type: ignore[attr-defined]
+        card._icon = icon_label  # type: ignore[attr-defined]
+        card._icon_name = icon_name  # type: ignore[attr-defined]
         self._kpi_values[key] = value_label
         return card
 
     def _build_kpis(self) -> None:
         grid = QGridLayout()
-        grid.setSpacing(12)
+        grid.setSpacing(9)
         cards = [
-            ("accounts", "有效账号", "success"),
-            ("videos", "今日视频", "accent"),
-            ("keywords", "已搜关键词", "accent"),
-            ("sent", "今日私信", "accent"),
-            ("templates", "私信模板", "success"),
-            ("nurture", "今日养号", "warning"),
+            ("accounts", "有效账号", "success", "accounts"),
+            ("videos", "今日视频", "accent", "videos"),
+            ("keywords", "已搜关键词", "accent", "keywords"),
+            ("sent", "今日私信", "accent", "sent"),
+            ("templates", "私信模板", "success", "templates"),
+            ("nurture", "今日养号", "warning", "nurture"),
         ]
-        for column, (key, caption, tone) in enumerate(cards):
-            card = self._kpi_card(key, caption)
+        for column, (key, caption, tone, icon_name) in enumerate(cards):
+            card = self._kpi_card(key, caption, icon_name)
             card._tone = tone  # type: ignore[attr-defined]
             grid.addWidget(card, 0, column)
             grid.setColumnStretch(column, 1)
@@ -509,13 +606,21 @@ class OverviewPage(QWidget):
 
         for card_widget in self._kpi_cards:
             card_widget._caption.setStyleSheet(
-                "background:transparent;color:%s;font-size:13px;" % muted
+                "background:transparent;color:%s;font-size:11px;" % muted
             )
             card_widget._value.setStyleSheet(
-                "background:transparent;color:%s;font-size:34px;font-weight:700;" % text
+                "background:transparent;color:%s;font-size:28px;font-weight:700;" % text
+            )
+            card_widget._icon.setStyleSheet(
+                "background:%s;border-radius:8px;"
+                % theme.color("accent_soft")
+            )
+            card_widget._icon.setPixmap(
+                _kpi_icon(card_widget._icon_name, theme.color("accent"))
             )
             card_widget._accent.setStyleSheet(
-                "background:%s;border-radius:2px;"
+                "background:%s;border-bottom-left-radius:12px;"
+                "border-bottom-right-radius:12px;"
                 % theme.color(getattr(card_widget, "_tone", "accent"))
             )
 

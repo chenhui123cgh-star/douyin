@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialo
 from .database import (
     Database,
 )
+from . import theme as _theme
 from .ui_common import (
     CollectionLogPanel,
     ConfirmDialog,
@@ -114,7 +115,16 @@ class CommentCollectionPage(QWidget):
         root.setSpacing(8)
         heading = QLabel("评论采集")
         heading.setObjectName("pageTitle")
-        root.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(heading)
+        subtitle = QLabel("按视频排队抓取评论")
+        subtitle.setObjectName("pageSubtitle")
+        heading_row.addWidget(subtitle)
+        heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
+        heading_row.addStretch(1)
+        root.addLayout(heading_row)
         self.result_table = QTableWidget(0, 15)
         self.result_table.setHorizontalHeaderLabels(
             ["序号", "发布时间", "评论内容", "评论用户", "抖音号", "IP属地", "简介", "手机号",
@@ -155,12 +165,20 @@ class CommentCollectionPage(QWidget):
         top_card_layout.setContentsMargins(14, 12, 14, 12)
         top_card_layout.setSpacing(8)
 
+        controls_head = QHBoxLayout()
+        controls_head.setContentsMargins(0, 0, 0, 0)
+        controls_head.setSpacing(8)
+        controls_title = QLabel("采集参数")
+        controls_title.setObjectName("panelTitle")
+        controls_head.addWidget(controls_title)
+        controls_note = QLabel("评论上限、二级评论与采集方式")
+        controls_note.setObjectName("cardNote")
+        controls_head.addWidget(controls_note)
+        controls_head.addStretch(1)
+        top_card_layout.addLayout(controls_head)
+
         controls_layout = QHBoxLayout()
         controls_layout.setSpacing(10)
-        controls_title = QLabel("采集参数")
-        controls_title.setObjectName("compactSectionTitle")
-        controls_layout.addWidget(controls_title)
-        controls_layout.addSpacing(4)
         limit_row = QHBoxLayout()
         limit_row.setSpacing(7)
         limit_row.addWidget(QLabel("评论上限"))
@@ -313,7 +331,9 @@ class CommentCollectionPage(QWidget):
         filter_shadow = QGraphicsDropShadowEffect(self.filter_panel)
         filter_shadow.setBlurRadius(40)
         filter_shadow.setOffset(0, 10)
-        filter_shadow.setColor(QColor(15, 23, 42, 80))
+        filter_shadow.setColor(
+            QColor(0, 0, 0, 90) if _theme.is_dark() else QColor(15, 23, 42, 80)
+        )
         self.filter_panel.setGraphicsEffect(filter_shadow)
         # Keep the filter frame explicitly shown for existing integrations;
         # the dialog itself remains closed until the user presses the button.
@@ -333,7 +353,24 @@ class CommentCollectionPage(QWidget):
             line.textChanged.connect(self._save_filter_settings)
         self._restore_filter_settings()
 
-        root.addWidget(self.result_table, 1)
+        result_panel = QFrame()
+        result_panel.setObjectName("panel")
+        result_layout = QVBoxLayout(result_panel)
+        result_layout.setContentsMargins(14, 12, 14, 14)
+        result_layout.setSpacing(8)
+        result_head = QHBoxLayout()
+        result_head.setContentsMargins(0, 0, 0, 0)
+        result_head.setSpacing(8)
+        result_title = QLabel("评论结果")
+        result_title.setObjectName("panelTitle")
+        result_head.addWidget(result_title)
+        result_note = QLabel("低频列默认隐藏，右键可显示全部列")
+        result_note.setObjectName("cardNote")
+        result_head.addWidget(result_note)
+        result_head.addStretch(1)
+        result_layout.addLayout(result_head)
+        result_layout.addWidget(self.result_table, 1)
+        root.addWidget(result_panel, 1)
 
         self.log_panel = CollectionLogPanel(self, draggable=False)
         self.log_panel.show()

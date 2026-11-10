@@ -22,48 +22,50 @@ DARK = "dark"
 # muted=次要文字, accent=强调色。
 _PALETTE: Dict[str, Dict[str, str]] = {
     LIGHT: {
-        "bg": "#f1f5f9",
+        # B · 雾面白昼：冷白雾面底 + 白卡 + 低饱和蓝边
+        "bg": "#edf3fb",
         "card": "#ffffff",
-        "card_border": "#e2e8f0",
-        "text": "#0f172a",
-        "muted": "#64748b",
-        "subtext": "#475569",
+        "card_border": "#d8e5f5",
+        "text": "#0c1e38",
+        "muted": "#647b99",
+        "subtext": "#334b67",
         "accent": "#2563eb",
-        "accent_soft": "#eff6ff",
-        "hover": "#f8fafc",
-        "divider": "#eef2f6",
-        "danger": "#dc2626",
-        "success": "#16a34a",
-        "warning": "#d97706",
-        # 侧边栏专用色（浅色下侧边栏也是浅色）
-        "sidebar_bg": "#f8fafc",
-        "sidebar_card_bg": "#ffffff",
-        "sidebar_card_border": "#e8ecf1",
-        "sidebar_text": "#0f172a",
-        "sidebar_muted": "#94a3b8",
-        "sidebar_hover": "#f1f5f9",
+        "accent_soft": "#eaf2ff",
+        "hover": "#f5f9ff",
+        "divider": "#e6eef9",
+        "danger": "#c0392b",
+        "success": "#0f8a5f",
+        "warning": "#a9600a",
+        # 侧边栏专用色：B 的半透明雾面面板，透出底层环境光
+        "sidebar_bg": "rgba(255,255,255,0.70)",
+        "sidebar_card_bg": "rgba(255,255,255,0.58)",
+        "sidebar_card_border": "rgba(37,99,235,0.14)",
+        "sidebar_text": "#0c1e38",
+        "sidebar_muted": "#647b99",
+        "sidebar_hover": "rgba(37,99,235,0.07)",
     },
     DARK: {
-        "bg": "#0b1220",
-        "card": "#1a2337",
-        "card_border": "#26344d",
-        "text": "#e2e8f0",
-        "muted": "#8b9bb4",
-        "subtext": "#94a3b8",
+        # B · 雾面白昼（夜间）：深海军蓝雾面 + 半透明蓝边
+        "bg": "#0a1421",
+        "card": "#14243a",
+        "card_border": "#29425f",
+        "text": "#e8f1fd",
+        "muted": "#8298b4",
+        "subtext": "#b7c9de",
         "accent": "#3b82f6",
         "accent_soft": "#16294a",
-        "hover": "#111a2c",
-        "divider": "#1e293b",
+        "hover": "#0e1d31",
+        "divider": "#1d3149",
         "danger": "#f87171",
         "success": "#4ade80",
         "warning": "#fbbf24",
-        # 侧边栏专用色（深色下侧边栏深色）
-        "sidebar_bg": "#0d1526",
-        "sidebar_card_bg": "rgba(255,255,255,0.06)",
-        "sidebar_card_border": "rgba(255,255,255,0.08)",
-        "sidebar_text": "#e2e8f0",
-        "sidebar_muted": "#94a3b8",
-        "sidebar_hover": "#1e293b",
+        # 侧边栏专用色：深色雾面面板 + 蓝边
+        "sidebar_bg": "rgba(20,36,57,0.64)",
+        "sidebar_card_bg": "rgba(255,255,255,0.055)",
+        "sidebar_card_border": "rgba(96,158,255,0.14)",
+        "sidebar_text": "#e8f1fd",
+        "sidebar_muted": "#8298b4",
+        "sidebar_hover": "rgba(96,158,255,0.075)",
     },
 }
 
@@ -118,11 +120,11 @@ def style_comboboxes(root) -> None:
         sel_bg = color("accent")
         sel_text = "#ffffff"
     else:
-        bg = "#ffffff"
-        text = "#0f172a"
-        hover_bg = "#eff6ff"
-        hover_text = "#1e3a8a"
-        sel_bg = "#2563eb"
+        bg = color("card")
+        text = color("text")
+        hover_bg = color("accent_soft")
+        hover_text = color("accent")
+        sel_bg = color("accent")
         sel_text = "#ffffff"
 
     view_qss = (

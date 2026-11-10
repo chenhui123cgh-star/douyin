@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from .sensitive_words import PRESETS, ZERO_WIDTH, SensitiveSettings, process_text, strip_zero_width
 from .message_text import process_template_text
+from . import theme as _theme
 
 
 def set_plain_text_preserving_bom(editor: QPlainTextEdit, text: str) -> None:
@@ -42,6 +43,18 @@ class SensitiveWordPanel(QFrame):
     # QString conversion would consume an initial U+FEFF as a BOM.
     use_requested = Signal(object)
     INPUT_LIMIT = 2000
+
+    def _preset_style(self) -> str:
+        accent = _theme.color("accent")
+        return (
+            "QPushButton:checked { background: %s; color: #ffffff; "
+            "border-color: %s; }" % (accent, accent)
+        )
+
+    def refresh_theme(self) -> None:
+        """主题切换后刷新强度预设按钮的选中色。"""
+        for button in self.preset_buttons.values():
+            button.setStyleSheet(self._preset_style())
 
     def __init__(self, message_editor: QPlainTextEdit, parent=None) -> None:
         super().__init__(parent)
@@ -89,7 +102,7 @@ class SensitiveWordPanel(QFrame):
         for key, label in (("low", "低风险"), ("mid", "中风险"), ("high", "高风险"), ("ultra", "超强")):
             button = self._button(label, lambda _checked=False, preset=key: self.apply_preset(preset))
             button.setCheckable(True)
-            button.setStyleSheet("QPushButton:checked { background: #2563eb; color: white; border-color: #2563eb; }")
+            button.setStyleSheet(self._preset_style())
             preset_row.addWidget(button)
             self.preset_buttons[key] = button
         preset_row.addStretch()

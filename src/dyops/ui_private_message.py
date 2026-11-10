@@ -14,6 +14,7 @@ from .private_targets import (
     private_target_matches,
     private_target_strong_keys,
 )
+from . import theme as _theme
 from .models import (
     SessionStatus,
 )
@@ -55,7 +56,16 @@ class PrivateMessageContentPage(QWidget):
         title.setObjectName("pageTitle")
         title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         title.setFixedHeight(28)
-        container_layout.addWidget(title)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+        title_row.addWidget(title)
+        subtitle = QLabel("模板编辑与敏感词处理")
+        subtitle.setObjectName("pageSubtitle")
+        title_row.addWidget(subtitle)
+        title_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
+        title_row.addStretch(1)
+        container_layout.addLayout(title_row)
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -266,6 +276,10 @@ class PrivateMessageContentPage(QWidget):
         show_floating_toast(self, "已载入编辑区；点“保存模板”后才会被私信任务使用", "info")
         self.editor.setFocus()
         self.content_scroll.ensureWidgetVisible(self.editor)
+
+    def refresh_theme(self) -> None:
+        """主题切换时刷新自绘/内联样式（敏感词预设按钮）。"""
+        self.sensitive_panel.refresh_theme()
 
     def refresh_templates(self) -> None:
         if not self._database:
@@ -638,7 +652,16 @@ class PrivateMessagePage(QWidget):
         heading.setObjectName("pageTitle")
         heading.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         heading.setFixedHeight(28)
-        root.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(heading)
+        subtitle = QLabel("模板、目标与发送队列")
+        subtitle.setObjectName("pageSubtitle")
+        heading_row.addWidget(subtitle)
+        heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
+        heading_row.addStretch(1)
+        root.addLayout(heading_row)
 
         # 参数卡已撤掉：模板名进目标预览标题行，启动/暂停/配置按钮进搜索行，
         # 参数摘要只在“配置参数”弹窗里看。
@@ -938,7 +961,9 @@ class PrivateMessagePage(QWidget):
         dialog_shadow = QGraphicsDropShadowEffect(dialog_card)
         dialog_shadow.setBlurRadius(40)
         dialog_shadow.setOffset(0, 10)
-        dialog_shadow.setColor(QColor(15, 23, 42, 80))
+        dialog_shadow.setColor(
+            QColor(0, 0, 0, 90) if _theme.is_dark() else QColor(15, 23, 42, 80)
+        )
         dialog_card.setGraphicsEffect(dialog_shadow)
 
         # 模板名挂在目标预览标题行；三个按钮等搜索行建好后塞进搜索行，

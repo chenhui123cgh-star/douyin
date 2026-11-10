@@ -71,7 +71,16 @@ class SettingsPage(QWidget):
 
         heading = QLabel("系统设置")
         heading.setObjectName("pageTitle")
-        root.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(heading)
+        subtitle = QLabel("代理、AI 关键词与运行策略")
+        subtitle.setObjectName("pageSubtitle")
+        heading_row.addWidget(subtitle)
+        heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
+        heading_row.addStretch(1)
+        root.addLayout(heading_row)
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)

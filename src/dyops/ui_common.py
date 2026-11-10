@@ -16,9 +16,24 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import theme as _theme
 from .models import (
     SessionStatus,
 )
+
+
+_STATUS_TONE = {
+    SessionStatus.UNKNOWN.value: "muted",
+    SessionStatus.VALID.value: "success",
+    SessionStatus.EXPIRED.value: "danger",
+    SessionStatus.NEEDS_HUMAN.value: "warning",
+    SessionStatus.ERROR.value: "danger",
+}
+
+
+def status_color(status: str) -> QColor:
+    """按当前主题取会话状态色，供表格/自绘控件在切主题后复用。"""
+    return QColor(_theme.color(_STATUS_TONE.get(status, "muted")))
 
 
 STATUS_LABELS: Dict[str, str] = {
@@ -30,11 +45,11 @@ STATUS_LABELS: Dict[str, str] = {
 }
 
 STATUS_COLORS: Dict[str, QColor] = {
-    SessionStatus.UNKNOWN.value: QColor("#64748b"),
-    SessionStatus.VALID.value: QColor("#16a34a"),
-    SessionStatus.EXPIRED.value: QColor("#dc2626"),
-    SessionStatus.NEEDS_HUMAN.value: QColor("#d97706"),
-    SessionStatus.ERROR.value: QColor("#dc2626"),
+    SessionStatus.UNKNOWN.value: status_color(SessionStatus.UNKNOWN.value),
+    SessionStatus.VALID.value: status_color(SessionStatus.VALID.value),
+    SessionStatus.EXPIRED.value: status_color(SessionStatus.EXPIRED.value),
+    SessionStatus.NEEDS_HUMAN.value: status_color(SessionStatus.NEEDS_HUMAN.value),
+    SessionStatus.ERROR.value: status_color(SessionStatus.ERROR.value),
 }
 
 NAVIGATION_ICONS = {
@@ -75,13 +90,38 @@ def navigation_icon(svg_body: str) -> QIcon:
     return icon
 
 
+def _dialog_glyph(danger: bool) -> QPixmap:
+    """确认弹窗顶部的线性图标：危险用红色感叹号，普通用主题蓝信息号。"""
+    color = _theme.color("danger" if danger else "accent")
+    body = (
+        '<circle cx="12" cy="12" r="9"/>'
+        '<path d="M12 7.4v5.6"/><path d="M12 16.8h.01"/>'
+        if danger
+        else '<circle cx="12" cy="12" r="9"/>'
+             '<path d="M12 16.6V11"/><path d="M12 7.4h.01"/>'
+    )
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" '
+        'viewBox="0 0 24 24" fill="none" stroke="{}" stroke-width="1.8" '
+        'stroke-linecap="round" stroke-linejoin="round">{}</svg>'
+    ).format(color, body)
+    pixmap = QPixmap(26, 26)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, pixmap.rect())
+    painter.end()
+    return pixmap
+
+
 def show_floating_toast(
     parent: QWidget,
     message: str,
     toast_type: str = "info",
     duration: int = 2600,
 ) -> None:
-    """Unified toast: colored dark card, centered horizontally near top."""
+    """Unified toast: colored card with a themed border, centered horizontally near top."""
     from PySide6.QtWidgets import QGraphicsDropShadowEffect
     from PySide6.QtCore import QPropertyAnimation, QPoint
 
@@ -94,40 +134,60 @@ def show_floating_toast(
             pass
         parent._active_toast = None
 
-    icons = {
-        "error": "❌",
-        "success": "✅",
-        "warning": "⚠️",
-        "info": "ℹ️",
-    }
-    bg = {
-        "error": "rgba(185, 28, 28, 245)",
-        "success": "rgba(21, 128, 61, 245)",
-        "warning": "rgba(180, 115, 15, 245)",
-        "info": "rgba(30, 41, 59, 245)",
-    }
-    border = {
-        "error": "rgba(254, 202, 202, 80)",
-        "success": "rgba(187, 247, 208, 80)",
-        "warning": "rgba(254, 240, 138, 80)",
-        "info": "rgba(148, 163, 184, 80)",
-    }
-    icon = icons.get(toast_type, icons["info"])
+    if _theme.is_dark():
+        bg = {
+            "error": "rgba(58, 29, 34, 245)",
+            "success": "rgba(18, 48, 38, 245)",
+            "warning": "rgba(52, 38, 16, 245)",
+            "info": "rgba(20, 36, 58, 245)",
+        }
+        border = {
+            "error": "rgba(248, 113, 113, 80)",
+            "success": "rgba(74, 222, 128, 80)",
+            "warning": "rgba(251, 191, 36, 80)",
+            "info": "rgba(96, 158, 255, 60)",
+        }
+        text = {
+            "error": "#f87171",
+            "success": "#4ade80",
+            "warning": "#fbbf24",
+            "info": "#e8f1fd",
+        }
+    else:
+        bg = {
+            "error": "rgba(192, 57, 43, 245)",
+            "success": "rgba(15, 138, 95, 245)",
+            "warning": "rgba(169, 96, 10, 245)",
+            "info": "rgba(30, 41, 59, 245)",
+        }
+        border = {
+            "error": "rgba(255, 255, 255, 45)",
+            "success": "rgba(255, 255, 255, 45)",
+            "warning": "rgba(255, 255, 255, 45)",
+            "info": "rgba(255, 255, 255, 40)",
+        }
+        text = {
+            "error": "#ffffff",
+            "success": "#ffffff",
+            "warning": "#ffffff",
+            "info": "#ffffff",
+        }
     bg_color = bg.get(toast_type, bg["info"])
     border_color = border.get(toast_type, border["info"])
+    text_color = text.get(toast_type, text["info"])
 
-    toast = QLabel("{}  {}".format(icon, str(message)), parent)
+    toast = QLabel(str(message), parent)
     toast.setObjectName("collectionToast")
     toast.setStyleSheet(
         "QLabel#collectionToast {{"
         " background: {bg};"
-        " color: #ffffff;"
+        " color: {fg};"
         " border: 1px solid {border};"
         " border-radius: 10px;"
         " padding: 10px 18px;"
         " font-size: 13px;"
         " font-weight: 500;"
-        "}}".format(bg=bg_color, border=border_color)
+        "}}".format(bg=bg_color, fg=text_color, border=border_color)
     )
     toast.adjustSize()
     # 水平居中，垂直方向靠上 1/5 处（比贴顶更居中）
@@ -1085,10 +1145,12 @@ class ConfirmDialog(QDialog):
         layout.setContentsMargins(24, 18, 24, 18)
         layout.setSpacing(8)
 
-        icon = QLabel("⚠️" if danger else "ℹ️")
+        icon = QLabel()
+        icon.setPixmap(_dialog_glyph(danger))
+        icon.setFixedSize(26, 26)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon.setStyleSheet("font-size: 26px; background: transparent;")
-        layout.addWidget(icon)
+        icon.setStyleSheet("background: transparent;")
+        layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title_label = QLabel(title)
         title_label.setObjectName("confirmTitle")
@@ -1127,7 +1189,7 @@ class ConfirmDialog(QDialog):
         shadow = QGraphicsDropShadowEffect(card)
         shadow.setBlurRadius(36)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(15, 23, 42, 70))
+        shadow.setColor(QColor(0, 0, 0, 90) if _theme.is_dark() else QColor(15, 23, 42, 70))
         card.setGraphicsEffect(shadow)
 
         self.adjustSize()

@@ -11,12 +11,13 @@ from .models import (
     AccountRecord,
     SessionStatus,
 )
+from . import theme
 from . import window_layout
 from .ui_common import (
-    STATUS_COLORS,
     STATUS_LABELS,
     show_confirm_dialog,
     show_floating_toast,
+    status_color,
 )
 
 
@@ -54,7 +55,16 @@ class AccountsPage(QWidget):
 
         heading = QLabel("账号管理")
         heading.setObjectName("pageTitle")
-        root.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(heading)
+        subtitle = QLabel("登录、代理与会话状态")
+        subtitle.setObjectName("pageSubtitle")
+        heading_row.addWidget(subtitle)
+        heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
+        heading_row.addStretch(1)
+        root.addLayout(heading_row)
 
         toolbar = QFrame()
         toolbar.setObjectName("collectionControls")
@@ -108,7 +118,19 @@ class AccountsPage(QWidget):
         panel = QFrame()
         panel.setObjectName("panel")
         panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(1, 1, 1, 1)
+        panel_layout.setContentsMargins(14, 12, 14, 14)
+        panel_layout.setSpacing(8)
+        panel_head = QHBoxLayout()
+        panel_head.setContentsMargins(0, 0, 0, 0)
+        panel_head.setSpacing(8)
+        panel_title = QLabel("账号列表")
+        panel_title.setObjectName("panelTitle")
+        panel_head.addWidget(panel_title)
+        panel_note = QLabel("登录态、代理与启用状态")
+        panel_note.setObjectName("cardNote")
+        panel_head.addWidget(panel_note)
+        panel_head.addStretch(1)
+        panel_layout.addLayout(panel_head)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "备注", "启用"]
@@ -152,6 +174,23 @@ class AccountsPage(QWidget):
             self._loading = False
         self._sync_action_state()
 
+    def refresh_theme(self) -> None:
+        """主题切换时只重算表格里的语义色，不重载账号数据。"""
+        muted = QColor(theme.color("muted"))
+        for row, account in enumerate(self._accounts):
+            if row >= self.table.rowCount():
+                break
+            status_item = self.table.item(row, 4)
+            if status_item is not None:
+                status_item.setForeground(status_color(account.session_status))
+            if not account.enabled:
+                name_item = self.table.item(row, 0)
+                enabled_item = self.table.item(row, 8)
+                if name_item is not None:
+                    name_item.setForeground(muted)
+                if enabled_item is not None:
+                    enabled_item.setForeground(muted)
+
     def _fill_rows(self, accounts: List[AccountRecord], selected_id: Optional[str]) -> None:
         self.table.setRowCount(len(accounts))
         row_to_select = -1
@@ -168,7 +207,7 @@ class AccountsPage(QWidget):
                 sec_uid_item.setToolTip(account.sec_uid)
             account_type_item = QTableWidgetItem(self._account_type_label(account.account_type))
             status_item = QTableWidgetItem(STATUS_LABELS.get(account.session_status, account.session_status))
-            status_item.setForeground(STATUS_COLORS.get(account.session_status, QColor("#64748b")))
+            status_item.setForeground(status_color(account.session_status))
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             # 失效 / 待人工的账号，把状态列变成一个可点击的「重新验证」入口：
             # 只有这两种状态才真正需要打开可见窗口处理验证，有效/未校验的账号
@@ -235,7 +274,7 @@ class AccountsPage(QWidget):
             enabled_item.setData(Qt.ItemDataRole.UserRole, account.id)
             enabled_item.setToolTip("勾选=参与私信轮询；取消勾选=暂停该账号")
             if not account.enabled:
-                muted = QColor("#94a3b8")
+                muted = QColor(theme.color("muted"))
                 name_item.setForeground(muted)
                 enabled_item.setForeground(muted)
             self.table.setItem(row, 8, enabled_item)

@@ -26,34 +26,72 @@ _LIGHT_SIDEBAR = "#0f172a"
 # 语义：浅色里的「深文字」在深色下变「浅文字」；「浅底/浅边」变「深底/深边」。
 _DARK_MAP: Dict[str, str] = {
     # —— 背景（浅 -> 深） ——
-    "#f1f5f9": "#0b1220",  # 主背景
-    "#f8fafc": "#111a2c",  # 次背景/表头/状态栏
-    "#fbfdff": "#141d2f",  # 消息编辑器背景
-    "#f6f8fb": "#141d2f",  # 确认弹窗卡片
-    "#ffffff": "#1a2337",  # 卡片/输入框/表格背景
+    "#edf3fb": "#0a1421",  # 主背景（B 雾面白昼）
+    "#f1f5f9": "#0a1421",  # 兼容旧浅灰底
+    "#f8fafc": "#0e1d31",  # 次背景/表头/状态栏
+    "#f6faff": "#0e1d31",  # B 次背景
+    "#fbfdff": "#101f33",  # 消息编辑器背景
+    "#f6f8fb": "#13243a",  # 确认弹窗卡片
+    "#f7fbff": "#13243a",  # B 浅卡片
+    "#ffffff": "#14243a",  # 卡片/输入框/表格背景
     # —— 文字（深 -> 浅） ——
-    "#0f172a": "#e2e8f0",  # 主文字
-    "#1e293b": "#cbd5e1",  # 次级标题文字
-    "#334155": "#cbd5e1",  # 按钮文字
-    "#475569": "#94a3b8",  # 字段标签/次要文字
-    "#64748b": "#94a3b8",  # muted 文字（深色下提亮，保证可读性）
-    "#1d4ed8": "#60a5fa",  # 深蓝文字（secondary 按钮/链接，深色下提亮为浅蓝）
-    "#1e3a8a": "#60a5fa",  # 更深蓝文字（标签/悬停项，深色下提亮）
-    "#94a3b8": "#64748b",  # 更弱的 muted
-    "#5b6b80": "#94a3b8",  # 确认弹窗消息文字
+    "#0c1e38": "#e8f1fd",  # B 主文字
+    "#0f172a": "#e8f1fd",  # 主文字（兼容旧值）
+    "#1b3350": "#d3e2f2",  # 次级标题文字
+    "#1e293b": "#d3e2f2",  # 旧次级标题
+    "#334b67": "#b7c9de",  # B 次级文字
+    "#324b66": "#b9d1ea",  # B 日志正文
+    "#334155": "#c7d7e8",  # 按钮文字
+    "#475569": "#b7c9de",  # 字段标签/次要文字
+    "#647b99": "#8298b4",  # B muted 文字
+    "#64748b": "#8298b4",  # muted 文字（兼容旧值）
+    "#1d4ed8": "#60a5fa",  # 深蓝文字（secondary 按钮/链接）
+    "#1e3a8a": "#60a5fa",  # 更深蓝文字（标签/悬停项）
+    "#94a3b8": "#6c809a",  # 更弱的 muted
+    "#5b6b80": "#afc2d8",  # 确认弹窗消息文字
     # —— 边框与分隔（浅 -> 深） ——
-    "#e2e8f0": "#26344d",  # 卡片/面板边框
-    "#eef2f6": "#1e293b",  # 表格网格线
-    "#eaecEF": "#26344d",  # 概览卡边框（大小写混用）
-    "#cbd5e1": "#33415c",  # 按钮边框
-    "#dbe2ec": "#26344d",  # 确认弹窗边框
-    "#d8dfe9": "#33415c",  # 取消按钮边框
+    "#d8e5f5": "#29425f",  # B 卡片/面板边框
+    "#e2e8f0": "#29425f",  # 旧卡片边框
+    "#e6eef9": "#1d3149",  # B 表格网格线
+    "#eef2f6": "#1d3149",  # 旧表格网格线
+    "#eaecEF": "#29425f",  # 概览卡边框（大小写混用）
+    "#c9d9ec": "#33506f",  # B 输入/按钮边框
+    "#cbd5e1": "#33506f",  # 旧按钮边框
+    "#dbe2ec": "#29425f",  # 确认弹窗边框
+    "#d8dfe9": "#33506f",  # 取消按钮边框
     # —— 输入框选中/悬浮（浅蓝 -> 深蓝） ——
-    "#dbeafe": "#1e3a8a",  # 选中背景
-    "#eff6ff": "#16294a",  # 悬浮/浅蓝底
-    "#bfdbfe": "#25436b",  # 浅蓝边框
-    "#93c5fd": "#3b82f6",  # hover 蓝边框
-    "#f1f7ff": "#16294a",  # accountChip hover
+    "#dceaff": "#1e3a5f",  # B 选中背景
+    "#dbeafe": "#1e3a5f",  # 旧选中背景
+    "#eaf2ff": "#1b3350",  # B 悬浮/浅蓝底
+    "#eff6ff": "#1b3350",  # 旧悬浮/浅蓝底
+    "#c7dbff": "#2b4c74",  # B 浅蓝边框
+    "#bfdbfe": "#2b4c74",  # 旧浅蓝边框
+    "#8fb8ff": "#3b82f6",  # B hover 蓝边框
+    "#93c5fd": "#3b82f6",  # 旧 hover 蓝边框
+    "#f5f9ff": "#152742",  # B accountChip hover
+    "#f1f7ff": "#152742",  # 旧 accountChip hover
+    # —— 语义色（浅 -> 深） ——
+    "#c0392b": "#f87171",  # danger 文字
+    "#dc2626": "#f87171",  # 旧 danger
+    "#0f8a5f": "#4ade80",  # success 文字
+    "#16a34a": "#4ade80",  # 旧 success
+    "#a9600a": "#fbbf24",  # warning 文字
+    "#d97706": "#fbbf24",  # 旧 warning
+    # —— 危险态浅底（浅 -> 深） ——
+    "#fef2f2": "#3a1d22",
+    "#fecaca": "#7f2a32",
+    "#fee2e2": "#4a2228",
+    "#fafcff": "#101f33",  # 表格斑马纹
+    "#f4f8fe": "#0b1220",  # 日志面板浅底
+    # —— 品牌蓝与红色按钮渐变（深色下同步提亮） ——
+    "#2563eb": "#3b82f6",
+    "#1e40af": "#2563eb",
+    "#93a4bd": "#6c809a",
+    "#e57373": "#f87171",
+    "#ef4444": "#ef4444",
+    "#b91c1c": "#991b1b",
+    "#d94a3a": "#f87171",
+    "#a93226": "#d94a3a",
 }
 
 # 深色主题需要「反转」但浅色里是「透明/渐变」的部分单独处理：
@@ -93,27 +131,41 @@ def build_stylesheet(theme: str = "light") -> str:
 
 APP_STYLESHEET = r"""
 QWidget {
-    background: #f1f5f9;
-    color: #0f172a;
+    background: #edf3fb;
+    color: #0c1e38;
     font-family: "Microsoft YaHei UI";
     font-size: 13px;
 }
 
+/* 文字与勾选控件不画底色，避免在白色卡片上出现「页面底色的小方块」。 */
+QLabel, QCheckBox, QRadioButton {
+    background: transparent;
+}
+
+/* 页面根容器透明，露出 WorkspaceSurface 画的环境光；卡片/表格仍有自己的底色。 */
+QWidget#workspace, QStackedWidget {
+    background: transparent;
+}
+
+QWidget[pageRoot="true"] {
+    background: transparent;
+}
+
 QMainWindow, #workspace, #pageSurface {
-    background: #f1f5f9;
+    background: #edf3fb;
 }
 
 /* ============ Sidebar ============ */
 
 #sidebar {
-    background: #ffffff;
+    background: rgba(255, 255, 255, 0.70);
     border: 0;
-    border-right: 1px solid #e2e8f0;
+    border-right: 1px solid rgba(37, 99, 235, 0.13);
 }
 
 #brandArea {
     background: transparent;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid rgba(37, 99, 235, 0.10);
 }
 
 #brandLogo {
@@ -123,20 +175,20 @@ QMainWindow, #workspace, #pageSurface {
 
 #brandLabel {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 15px;
     font-weight: 700;
 }
 
 #brandSubtitle {
     background: transparent;
-    color: #64748b;
+    color: #647b99;
     font-size: 11px;
 }
 
 #navSection {
     background: transparent;
-    color: #64748b;
+    color: #647b99;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 1px;
@@ -144,13 +196,13 @@ QMainWindow, #workspace, #pageSurface {
 }
 
 #titleBar {
-    background: #ffffff;
-    border-bottom: 1px solid #e2e8f0;
+    background: rgba(255, 255, 255, 0.62);
+    border-bottom: 1px solid rgba(37, 99, 235, 0.10);
 }
 
 #titleBarTitle {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 13px;
     font-weight: 600;
 }
@@ -164,8 +216,8 @@ QPushButton#titleBarButton {
 }
 
 QPushButton#titleBarButton:hover {
-    background: #f1f5f9;
-    color: #0f172a;
+    background: #f5f9ff;
+    color: #0c1e38;
 }
 
 QPushButton#titleBarButton[role="close"]:hover {
@@ -175,7 +227,7 @@ QPushButton#titleBarButton[role="close"]:hover {
 
 QPushButton#navButton {
     background: transparent;
-    color: #475569;
+    color: #334b67;
     border: 0;
     border-radius: 8px;
     min-height: 40px;
@@ -185,8 +237,8 @@ QPushButton#navButton {
 }
 
 QPushButton#navButton:hover {
-    background: #f1f5f9;
-    color: #0f172a;
+    background: rgba(37, 99, 235, 0.07);
+    color: #0c1e38;
 }
 
 QPushButton#navButton:checked {
@@ -205,8 +257,8 @@ QPushButton#navButton:checked {
 }
 
 #bottomBar {
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
+    background: rgba(255, 255, 255, 0.50);
+    border-top: 1px solid rgba(37, 99, 235, 0.13);
 }
 
 #sidebarDot {
@@ -266,30 +318,30 @@ QPushButton#navButton:checked {
 
 QPushButton#chipButton {
     background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 5px;
+    border: 1px solid #c9d9ec;
+    border-radius: 7px;
     color: #1d4ed8;
     font-size: 11px;
-    padding: 0px 4px;
+    padding: 0px 6px;
 }
 
 QPushButton#chipButton:hover {
-    border-color: #3b82f6;
-    background: #eff6ff;
+    border-color: #8fb8ff;
+    background: #eaf2ff;
 }
 
 QPushButton#chipButton:pressed {
-    background: #dbeafe;
+    background: #dceaff;
 }
 
 #accountTag {
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
+    background: #eaf2ff;
+    border: 1px solid #c7dbff;
     border-radius: 13px;
 }
 
 #accountTagLabel {
-    color: #1e3a8a;
+    color: #1d4ed8;
     font-size: 12px;
     background: transparent;
     border: none;
@@ -309,50 +361,51 @@ QPushButton#tagClose:hover {
 }
 
 #accountChip {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
+    background: #f6faff;
+    border: 1px solid #d8e5f5;
+    border-radius: 9px;
 }
 
 #accountChip:hover {
-    border-color: #93c5fd;
-    background: #f1f7ff;
+    border-color: #8fb8ff;
+    background: #f5f9ff;
 }
 
 #pageTitle {
     background: transparent;
-    color: #0f172a;
-    font-size: 20px;
+    color: #0c1e38;
+    font-size: 23px;
     font-weight: 700;
 }
 
 #pageSubtitle, #mutedLabel {
     background: transparent;
-    color: #64748b;
+    color: #647b99;
+    font-size: 11.5px;
 }
 
 #mutedLabel[validationWarning="true"] {
-    color: #dc2626;
+    color: #c0392b;
 }
 
 /* ============ Cards / panels ============ */
 
 #panel {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
 }
 
 QFrame#commentControlsCard {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
 }
 
 QFrame#embeddedPanel {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 12px;
 }
 
 #embeddedPanel QLabel, #embeddedPanel QCheckBox {
@@ -360,9 +413,9 @@ QFrame#embeddedPanel {
 }
 
 QFrame#collectionControls {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
 }
 
 #collectionControls QLabel {
@@ -370,7 +423,7 @@ QFrame#collectionControls {
 }
 
 #fieldLabel {
-    color: #475569;
+    color: #334b67;
     font-weight: 600;
 }
 
@@ -382,9 +435,16 @@ QFrame#collectionControls {
 
 #panelTitle {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 14px;
     font-weight: 700;
+}
+
+#cardNote {
+    background: transparent;
+    color: #647b99;
+    font-size: 10.5px;
+    font-weight: 500;
 }
 
 /* ============ Task parameter summary grid ============ */
@@ -395,42 +455,42 @@ QFrame#collectionControls {
 
 #summaryKey {
     background: transparent;
-    color: #94a3b8;
+    color: #647b99;
     font-size: 12px;
 }
 
 #summaryValue, #summaryAction {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 12px;
     font-weight: 600;
 }
 
 /* 弹窗里的分区线 */
 #dialogDivider {
-    background: #e2e8f0;
+    background: #d8e5f5;
     border: 0;
     margin: 6px 0;
 }
 
 #compactSectionTitle {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 12px;
     font-weight: 600;
 }
 
 #queueTitle {
     background: transparent;
-    color: #475569;
-    font-size: 11px;
+    color: #0c1e38;
+    font-size: 13px;
     font-weight: 700;
 }
 
 #statusBand {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    background: #f6faff;
+    border: 1px solid #d8e5f5;
+    border-radius: 12px;
 }
 
 #statusBand QLabel {
@@ -439,13 +499,13 @@ QFrame#collectionControls {
 
 #resultCountLabel {
     background: transparent;
-    color: #64748b;
+    color: #647b99;
     font-size: 11px;
     padding: 0 6px 0 0;
 }
 
 #dialogTitle {
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 16px;
     font-weight: 700;
 }
@@ -453,9 +513,11 @@ QFrame#collectionControls {
 /* ============ Overview stat cards ============ */
 
 #statCard {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.84),
+        stop:1 rgba(255, 255, 255, 0.64));
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
 }
 
 #statCard QLabel {
@@ -463,26 +525,26 @@ QFrame#collectionControls {
 }
 
 #statValue {
-    color: #0f172a;
-    font-size: 22px;
+    color: #0c1e38;
+    font-size: 24px;
     font-weight: 700;
 }
 
-#statValue[statTone="success"] { color: #16a34a; }
-#statValue[statTone="warning"] { color: #d97706; }
-#statValue[statTone="danger"] { color: #dc2626; }
+#statValue[statTone="success"] { color: #0f8a5f; }
+#statValue[statTone="warning"] { color: #a9600a; }
+#statValue[statTone="danger"] { color: #c0392b; }
 
 #statLabel {
-    color: #64748b;
+    color: #647b99;
     font-size: 12px;
     font-weight: 500;
 }
 
 #quickEntry {
-    background: #ffffff;
-    color: #334155;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.72);
+    color: #334b67;
+    border: 1px solid rgba(37, 99, 235, 0.16);
+    border-radius: 12px;
     min-height: 52px;
     padding: 0 16px;
     text-align: left;
@@ -491,39 +553,39 @@ QFrame#collectionControls {
 }
 
 #quickEntry:hover {
-    background: #eff6ff;
-    border-color: #93c5fd;
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(37, 99, 235, 0.30);
 }
 
 #quickEntry:pressed {
-    background: #dbeafe;
+    background: rgba(37, 99, 235, 0.09);
 }
 
 /* ============ Buttons ============ */
 
 QPushButton {
-    background: #ffffff;
-    color: #334155;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.72);
+    color: #0c1e38;
+    border: 1px solid rgba(37, 99, 235, 0.16);
+    border-radius: 9px;
     min-height: 34px;
     padding: 0 14px;
-    font-weight: 500;
+    font-weight: 600;
 }
 
 QPushButton:hover {
-    background: #f8fafc;
-    border-color: #94a3b8;
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(37, 99, 235, 0.30);
 }
 
 QPushButton:pressed {
-    background: #f1f5f9;
+    background: rgba(37, 99, 235, 0.09);
 }
 
 QPushButton:disabled {
-    background: #f8fafc;
+    background: rgba(255, 255, 255, 0.42);
     color: #94a3b8;
-    border-color: #e2e8f0;
+    border-color: rgba(37, 99, 235, 0.08);
 }
 
 QPushButton#primaryButton {
@@ -545,37 +607,37 @@ QPushButton#primaryButton:pressed {
 /* 主按钮的 ID 选择器优先级高于通用 :disabled，不单独写一条的话，
    按钮已经不能点了却还是亮蓝色，用户会以为点了没反应。 */
 QPushButton#primaryButton:disabled {
-    background: #f8fafc;
+    background: #f6faff;
     color: #94a3b8;
-    border-color: #e2e8f0;
+    border-color: #d8e5f5;
 }
 
 QPushButton#secondaryButton {
-    background: #eff6ff;
+    background: #eaf2ff;
     color: #1d4ed8;
-    border: 1px solid #bfdbfe;
+    border: 1px solid #c7dbff;
 }
 
 QPushButton#secondaryButton:hover {
-    background: #dbeafe;
-    border-color: #93c5fd;
+    background: #dceaff;
+    border-color: #8fb8ff;
 }
 
 QPushButton#secondaryButton:disabled {
-    background: #f8fafc;
+    background: #f6faff;
     color: #94a3b8;
-    border-color: #e2e8f0;
+    border-color: #d8e5f5;
 }
 
 /* ============ Inputs ============ */
 
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
-    background: #ffffff;
-    color: #0f172a;
-    border: 1px solid #cbd5e1;
+    background: rgba(255, 255, 255, 0.78);
+    color: #0c1e38;
+    border: 1px solid rgba(55, 95, 150, 0.18);
     border-radius: 8px;
     padding: 6px 10px;
-    selection-background-color: #dbeafe;
+    selection-background-color: #dceaff;
 }
 
 QLineEdit, QComboBox, QSpinBox {
@@ -588,10 +650,10 @@ QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
 
 QPlainTextEdit#messageEditor {
     background: #fbfdff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
+    border: 1px solid #c9d9ec;
+    border-radius: 9px;
     padding: 10px 12px;
-    selection-background-color: #bfdbfe;
+    selection-background-color: #c7dbff;
     font-size: 14px;
 }
 
@@ -638,7 +700,7 @@ QComboBox::down-arrow {
 
 QComboBox QAbstractItemView, QComboBox QListView {
     background: #ffffff;
-    color: #0f172a;
+    color: #0c1e38;
     border: none;
     outline: 0;
     padding: 4px;
@@ -666,13 +728,44 @@ QComboBox QAbstractItemView::item {
 }
 
 QComboBox QAbstractItemView::item:hover {
-    background: #eff6ff;
-    color: #1e3a8a;
+    background: #eaf2ff;
+    color: #1d4ed8;
 }
 
 QComboBox QAbstractItemView::item:selected {
     background: #2563eb;
     color: #ffffff;
+}
+
+/* 右键菜单：默认由系统绘制，深色模式下会白得刺眼，统一换成 B 的浮层配色。 */
+QMenu {
+    background: #ffffff;
+    color: #0c1e38;
+    border: 1px solid #d8e5f5;
+    border-radius: 10px;
+    padding: 6px;
+}
+
+QMenu::item {
+    min-height: 26px;
+    padding: 5px 28px 5px 14px;
+    border-radius: 6px;
+    background: transparent;
+}
+
+QMenu::item:selected {
+    background: #eaf2ff;
+    color: #1d4ed8;
+}
+
+QMenu::item:disabled {
+    color: #94a3b8;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #e6eef9;
+    margin: 4px 8px;
 }
 
 /* ============ Checkbox ============ */
@@ -703,17 +796,17 @@ QCheckBox::indicator:checked {
 /* ============ Tabs ============ */
 
 QTabWidget::pane {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
     top: -1px;
 }
 
 QTabBar::tab {
     background: transparent;
-    color: #64748b;
-    border: 0;
-    border-radius: 8px;
+    color: #647b99;
+    border: 1px solid transparent;
+    border-radius: 9px;
     min-width: 92px;
     min-height: 34px;
     padding: 0 14px;
@@ -721,38 +814,58 @@ QTabBar::tab {
 }
 
 QTabBar::tab:selected {
-    color: #2563eb;
-    background: #eff6ff;
+    color: #0c1e38;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(37, 99, 235, 0.16);
     font-weight: 600;
 }
 
 QTabBar::tab:hover:!selected {
-    color: #0f172a;
-    background: #f1f5f9;
+    color: #0c1e38;
+    background: rgba(37, 99, 235, 0.05);
 }
 
 /* ============ Tables ============ */
 
 QTableWidget {
+    background: #f6faff;
+    alternate-background-color: rgba(37, 99, 235, 0.022);
+    border: 1px solid rgba(37, 99, 235, 0.07);
+    border-radius: 10px;
+    gridline-color: rgba(37, 99, 235, 0.07);
+    selection-background-color: rgba(37, 99, 235, 0.10);
+    selection-color: #0c1e38;
+}
+
+QTableWidget QWidget {
+    background: transparent;
+}
+
+QTableWidget::indicator {
+    width: 12px;
+    height: 12px;
     background: #ffffff;
-    alternate-background-color: #f8fafc;
-    border: 0;
-    gridline-color: #eef2f6;
-    selection-background-color: #dbeafe;
-    selection-color: #0f172a;
+    border: 1px solid #94a3b8;
+    border-radius: 3px;
+}
+
+QTableWidget::indicator:checked {
+    background: #2563eb;
+    border-color: #2563eb;
+    image: url("__ASSET_DIR__/check_white.svg");
 }
 
 QHeaderView::section {
-    background: #f8fafc;
-    color: #475569;
+    background: rgba(240, 246, 255, 0.86);
+    color: #334b67;
     border: 0;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid rgba(37, 99, 235, 0.10);
     padding: 6px 10px;
     font-weight: 600;
 }
 
 QTableWidget::item {
-    border-bottom: 1px solid #eef2f6;
+    border-bottom: 1px solid rgba(37, 99, 235, 0.07);
     padding: 6px 8px;
 }
 
@@ -781,9 +894,9 @@ QTableWidget#savedTemplateTable::item {
 /* ============ Collection log ============ */
 
 QFrame#collectionLogPanel {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.70);
+    border: 1px solid rgba(37, 99, 235, 0.13);
+    border-radius: 14px;
 }
 
 #collectionLogHeader {
@@ -797,17 +910,17 @@ QFrame#collectionLogPanel {
 
 #collectionLogTitle, #collectionLogCount {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-weight: 600;
 }
 
 #collectionLogCount {
-    color: #64748b;
+    color: #647b99;
 }
 
 #collectionLogPanel QCheckBox {
     background: transparent;
-    color: #475569;
+    color: #334b67;
     spacing: 4px;
     font-size: 11px;
 }
@@ -829,37 +942,37 @@ QFrame#collectionLogPanel {
 QPushButton#collectionLogButton {
     min-height: 22px;
     padding: 0 8px;
-    color: #334155;
-    background: #f1f5f9;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
+    color: #334b67;
+    background: #f6faff;
+    border: 1px solid #c9d9ec;
+    border-radius: 7px;
     font-size: 11px;
 }
 
 QPushButton#collectionLogButton:hover {
-    background: #e2e8f0;
-    border-color: #94a3b8;
+    background: #eaf2ff;
+    border-color: #8fb8ff;
 }
 
 QTextBrowser#collectionLogOutput {
-    background: #f1f5f9;
-    color: #334155;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.42);
+    color: #324b66;
+    border: 1px solid rgba(37, 99, 235, 0.10);
+    border-radius: 9px;
     padding: 6px 8px;
-    selection-background-color: #dbeafe;
+    selection-background-color: #dceaff;
     font-family: Consolas;
     font-size: 12px;
 }
 
 #collectionLogPanel QLabel#collectionLogTitle {
-    font-size: 12px;
+    font-size: 13px;
 }
 
 /* ============ Dialogs ============ */
 
 QDialog {
-    background: #f8fafc;
+    background: #edf3fb;
 }
 
 QDialog QLabel {
@@ -868,8 +981,8 @@ QDialog QLabel {
 
 QFrame#dialogCard {
     background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 14px;
+    border: 1px solid #d8e5f5;
+    border-radius: 16px;
 }
 
 #dialogCard QLabel {
@@ -880,39 +993,39 @@ QPushButton#dialogCloseButton {
     background: transparent;
     color: #94a3b8;
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
     font-size: 14px;
 }
 
 QPushButton#dialogCloseButton:hover {
-    background: #f1f5f9;
-    color: #334155;
+    background: #f5f9ff;
+    color: #334b67;
 }
 
 QPushButton#dangerButton {
     min-height: 26px;
     padding: 0 10px;
-    color: #dc2626;
+    color: #c0392b;
     background: #fef2f2;
     border: 1px solid #fecaca;
-    border-radius: 6px;
+    border-radius: 7px;
     font-size: 12px;
 }
 
 QPushButton#dangerButton:hover {
     background: #fee2e2;
-    border-color: #f87171;
+    border-color: #e57373;
 }
 
 QMessageBox {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 14px;
+    background: #ffffff;
+    border: 1px solid #d8e5f5;
+    border-radius: 16px;
 }
 
 QMessageBox QLabel {
     background: transparent;
-    color: #0f172a;
+    color: #0c1e38;
     font-size: 13px;
     min-width: 280px;
 }
@@ -922,15 +1035,15 @@ QMessageBox QPushButton {
     min-height: 34px;
     padding: 0 18px;
     background: #ffffff;
-    color: #334155;
-    border: 1px solid #e2e8f0;
+    color: #334b67;
+    border: 1px solid #d8e5f5;
     border-radius: 9px;
     font-size: 13px;
 }
 
 QMessageBox QPushButton:hover {
-    background: #f1f5f9;
-    border-color: #cbd5e1;
+    background: #f5f9ff;
+    border-color: #c9d9ec;
 }
 
 QMessageBox QPushButton:default {
@@ -947,14 +1060,14 @@ QMessageBox QPushButton:default:hover {
 /* ============ Confirm dialog (custom frameless) ============ */
 
 QFrame#confirmCard {
-    background: #f6f8fb;
-    border: 1px solid #dbe2ec;
+    background: #ffffff;
+    border: 1px solid #d8e5f5;
     border-radius: 16px;
 }
 
 QLabel#confirmTitle {
     background: transparent;
-    color: #1e293b;
+    color: #0c1e38;
     font-size: 15px;
     font-weight: 600;
 }
@@ -989,7 +1102,7 @@ QPushButton#confirmDangerButton {
     min-height: 34px;
     padding: 0 18px;
     background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                stop: 0 #ef4444, stop: 1 #dc2626);
+                                stop: 0 #d94a3a, stop: 1 #c0392b);
     color: #ffffff;
     border: none;
     border-radius: 9px;
@@ -999,7 +1112,7 @@ QPushButton#confirmDangerButton {
 
 QPushButton#confirmDangerButton:hover {
     background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                stop: 0 #dc2626, stop: 1 #b91c1c);
+                                stop: 0 #c0392b, stop: 1 #a93226);
 }
 
 QPushButton#confirmCancelButton {
@@ -1007,23 +1120,23 @@ QPushButton#confirmCancelButton {
     min-height: 34px;
     padding: 0 18px;
     background: #ffffff;
-    color: #475569;
-    border: 1px solid #d8dfe9;
+    color: #334b67;
+    border: 1px solid #c9d9ec;
     border-radius: 9px;
     font-size: 13px;
 }
 
 QPushButton#confirmCancelButton:hover {
-    background: #eef2f7;
-    border-color: #c3ccd9;
+    background: #f5f9ff;
+    border-color: #8fb8ff;
 }
 
 /* ============ Floating toast ============ */
 
 QLabel#collectionToast {
-    background: rgba(255, 255, 255, 190);
-    color: #3b82f6;
-    border: 1px solid #bfdbfe;
+    background: rgba(255, 255, 255, 214);
+    color: #2563eb;
+    border: 1px solid rgba(37, 99, 235, 0.20);
     border-radius: 12px;
     padding: 9px 16px;
     font-size: 13px;
@@ -1035,26 +1148,26 @@ QLabel#collectionToast {
 QScrollBar:vertical {
     width: 9px;
     margin: 0;
-    background: #f1f5f9;
+    background: #edf3fb;
     border: 0;
 }
 
 QScrollBar:horizontal {
     height: 9px;
     margin: 0;
-    background: #f1f5f9;
+    background: #edf3fb;
     border: 0;
 }
 
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
-    background: #cbd5e1;
+    background: #c9d9ec;
     border-radius: 4px;
     min-height: 24px;
     min-width: 24px;
 }
 
 QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {
-    background: #94a3b8;
+    background: #8fb8ff;
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
@@ -1074,8 +1187,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 
 QStatusBar {
     background: #ffffff;
-    color: #475569;
-    border-top: 1px solid #e2e8f0;
+    color: #334b67;
+    border-top: 1px solid #d8e5f5;
 }
 
 QToolTip {
@@ -1094,23 +1207,9 @@ APP_STYLESHEET = APP_STYLESHEET.replace("__ASSET_DIR__", _ASSET_DIR)
 def _patch_dark(qss: str) -> str:
     """深色主题下，把「浅色真源里会被全局映射误伤或需微调」的元素定点修正。
 
-    浅色真源里侧边栏已是浅色（#ffffff 底 + 深字），全局映射后变成 #1a2337 底，
-    这里把侧边栏/标题栏调成更深的蓝黑，保持深色模式下的层次感。
+    侧边栏/标题栏/半透明面板在浅色真源里已是 B 的 rgba 雾面值，全局映射不会处理
+    rgba，因此统一放到函数末尾的「夜间雾面覆盖」块里显式替换。
     """
-    # 侧边栏：深色下用更深的蓝黑（比内容区背景 #0b1220 略亮，有区分度）
-    qss = qss.replace(
-        "#sidebar {\n    background: #1a2337;",
-        "#sidebar {\n    background: #0d1526;",
-    )
-    qss = qss.replace(
-        "#sidebar {\n    background: #26344d;",
-        "#sidebar {\n    background: #0d1526;",
-    )
-    # 标题栏：深色下最深
-    qss = qss.replace(
-        "#titleBar {\n    background: #1a2337;",
-        "#titleBar {\n    background: #060b16;",
-    )
     # 日志输出面板：浅色下是浅底深字，深色下修成纯黑蓝底 + 浅字（更有"终端"质感）
     qss = qss.replace(
         "QTextBrowser#collectionLogOutput {\n"
@@ -1120,17 +1219,21 @@ def _patch_dark(qss: str) -> str:
     )
     # tooltip：浅色下深底浅字，映射后深底被换，修回
     qss = qss.replace(
-        "QToolTip {\n    background: #e2e8f0;\n    color: #0b1220;",
-        "QToolTip {\n    background: #0f172a;\n    color: #e2e8f0;",
+        "QToolTip {\n    background: #e8f1fd;\n    color: #0a1421;",
+        "QToolTip {\n    background: #0c1e38;\n    color: #e8f1fd;",
     )
     qss = qss.replace(
-        "QToolTip {\n    background: #26344d;",
-        "QToolTip {\n    background: #0f172a;",
+        "QToolTip {\n    background: #29425f;",
+        "QToolTip {\n    background: #0c1e38;",
     )
     # toast（浮动提示）：浅色下半透明白底，深色下用深卡片底
     qss = qss.replace(
-        "QLabel#collectionToast {\n    background: rgba(255, 255, 255, 190);",
-        "QLabel#collectionToast {\n    background: rgba(26, 35, 55, 235);",
+        "QLabel#collectionToast {\n    background: rgba(255, 255, 255, 214);",
+        "QLabel#collectionToast {\n    background: rgba(20, 36, 58, 235);",
+    )
+    qss = qss.replace(
+        "border: 1px solid rgba(37, 99, 235, 0.20);",
+        "border: 1px solid rgba(96, 158, 255, 0.35);",
     )
     # 下拉箭头：深色主题下换浅色箭头（避免深色箭头在深色下拉框上不可见）
     qss = qss.replace(
@@ -1141,10 +1244,139 @@ def _patch_dark(qss: str) -> str:
         "image: url({}/arrow_up_gray.svg);".format(_ASSET_DIR),
         "image: url({}/arrow_up_light.svg);".format(_ASSET_DIR),
     )
-    # 白字兜底：浅色里「蓝底/选中态白字」用的 #ffffff 被全局映射误换成 #1a2337（深色），
-    # 导致深色下蓝按钮上的白字变成深字、看不清。浅色源里没有 color:#1a2337 的文字，
-    # 所以深色 QSS 里所有 color:#1a2337 都是 #ffffff 白字的误伤，统一修回白色。
-    qss = qss.replace("color: #1a2337;", "color: #ffffff;")
+    # 白字兜底：浅色里「蓝底/选中态白字」用的 #ffffff 被全局映射误换成 #14243a（深色），
+    # 导致深色下蓝按钮上的白字变成深字、看不清。浅色源里没有 color:#14243a 的文字，
+    # 所以深色 QSS 里所有 color:#14243a 都是 #ffffff 白字的误伤，统一修回白色。
+    qss = qss.replace("color: #14243a;", "color: #ffffff;")
+    # B 夜间：半透明雾面面板。浅色里的 rgba(...) 不会被十六进制 _DARK_MAP 命中，
+    # 这里显式覆盖，避免夜间仍透出浅色白雾。
+    qss += r"""
+/* ============ B · 夜间雾面覆盖 ============ */
+#sidebar {
+    background: rgba(20, 36, 57, 0.64);
+    border-right: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+#brandArea {
+    border-bottom: 1px solid rgba(96, 158, 255, 0.10);
+}
+
+#titleBar {
+    background: rgba(10, 20, 34, 0.66);
+    border-bottom: 1px solid rgba(96, 158, 255, 0.12);
+}
+
+#bottomBar {
+    background: rgba(8, 17, 29, 0.55);
+    border-top: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+QPushButton#navButton:hover {
+    background: rgba(96, 158, 255, 0.075);
+    color: #e8f1fd;
+}
+
+#panel, QFrame#commentControlsCard, QFrame#embeddedPanel, QFrame#collectionControls {
+    background: rgba(20, 36, 57, 0.70);
+    border: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+#statCard {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(28, 48, 74, 0.76),
+        stop:1 rgba(17, 32, 52, 0.60));
+    border: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+QTableWidget {
+    background: #1b3049;
+    alternate-background-color: rgba(255, 255, 255, 0.018);
+    border: 1px solid rgba(96, 158, 255, 0.09);
+    border-radius: 10px;
+    gridline-color: rgba(96, 158, 255, 0.09);
+    selection-background-color: rgba(59, 130, 246, 0.14);
+    selection-color: #e8f1fd;
+}
+
+QHeaderView::section {
+    background: rgba(28, 46, 70, 0.82);
+    color: #b7c9de;
+    border-bottom: 1px solid rgba(96, 158, 255, 0.10);
+}
+
+QTableWidget::item {
+    border-bottom: 1px solid rgba(96, 158, 255, 0.09);
+}
+
+QFrame#collectionLogPanel {
+    background: rgba(20, 36, 57, 0.70);
+    border: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+QTextBrowser#collectionLogOutput {
+    background: rgba(5, 12, 22, 0.48);
+    color: #b9d1ea;
+    border: 1px solid rgba(96, 158, 255, 0.12);
+}
+
+QPushButton#quickEntry {
+    background: rgba(255, 255, 255, 0.055);
+    color: #e8f1fd;
+    border: 1px solid rgba(130, 170, 225, 0.20);
+}
+
+QPushButton#quickEntry:hover {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(130, 170, 225, 0.32);
+}
+
+QPushButton#quickEntry:pressed {
+    background: rgba(59, 130, 246, 0.14);
+}
+
+QTabWidget::pane {
+    background: rgba(20, 36, 57, 0.64);
+    border: 1px solid rgba(96, 158, 255, 0.16);
+}
+
+QTabBar::tab:selected {
+    color: #e8f1fd;
+    background: rgba(24, 42, 66, 0.88);
+    border: 1px solid rgba(96, 158, 255, 0.20);
+}
+
+QTabBar::tab:hover:!selected {
+    color: #e8f1fd;
+    background: rgba(96, 158, 255, 0.075);
+}
+
+QPushButton {
+    background: rgba(255, 255, 255, 0.055);
+    color: #e8f1fd;
+    border-color: rgba(96, 158, 255, 0.16);
+}
+
+QPushButton:hover {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(96, 158, 255, 0.30);
+}
+
+QPushButton:pressed {
+    background: rgba(59, 130, 246, 0.14);
+}
+
+QPushButton:disabled {
+    background: rgba(255, 255, 255, 0.03);
+    color: #6f849e;
+    border-color: rgba(96, 158, 255, 0.08);
+}
+
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
+    background: rgba(9, 20, 34, 0.66);
+    color: #e8f1fd;
+    border-color: rgba(130, 170, 225, 0.20);
+}
+"""
     return qss
 
 
