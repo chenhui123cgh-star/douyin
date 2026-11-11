@@ -384,6 +384,23 @@ QPushButton#tagClose:hover {
     font-size: 11.5px;
 }
 
+#cardTitle {
+    background: transparent;
+    color: #0c1e38;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+#toolbarHint {
+    background: transparent;
+    color: #647b99;
+    font-size: 10.5px;
+}
+
+#metricDivider {
+    background: #d8e5f5;
+}
+
 #mutedLabel[validationWarning="true"] {
     color: #c0392b;
 }
@@ -436,7 +453,7 @@ QFrame#collectionControls {
 #panelTitle {
     background: transparent;
     color: #0c1e38;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
 }
 
@@ -568,8 +585,8 @@ QPushButton {
     color: #0c1e38;
     border: 1px solid rgba(37, 99, 235, 0.16);
     border-radius: 9px;
-    min-height: 34px;
-    padding: 0 14px;
+    min-height: 32px;
+    padding: 0 12px;
     font-weight: 600;
 }
 

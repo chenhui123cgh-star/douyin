@@ -36,6 +36,106 @@ def status_color(status: str) -> QColor:
     return QColor(_theme.color(_STATUS_TONE.get(status, "muted")))
 
 
+class CardGlyph(QWidget):
+    """Card-head line icon, 15×15, mirroring the B proposal's icon language."""
+
+    def __init__(self, kind: str = "list", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._kind = str(kind or "list")
+        self.setFixedSize(15, 15)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(_theme.color("accent")), 1.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        kind = self._kind
+        if kind == "grid":
+            for x in (2.0, 8.0):
+                for y in (2.0, 8.0):
+                    painter.drawRoundedRect(QRectF(x, y, 5.0, 5.0), 1.2, 1.2)
+        elif kind == "chart":
+            path = QPainterPath()
+            path.moveTo(2.0, 10.5)
+            path.lineTo(5.5, 6.5)
+            path.lineTo(8.5, 8.5)
+            path.lineTo(13.0, 3.5)
+            painter.drawPath(path)
+            painter.drawLine(2.0, 2.0, 2.0, 12.5)
+        elif kind == "user":
+            painter.drawEllipse(QRectF(5.2, 2.0, 4.6, 4.6))
+            path = QPainterPath()
+            path.moveTo(2.6, 13.0)
+            path.cubicTo(2.8, 9.2, 12.2, 9.2, 12.4, 13.0)
+            painter.drawPath(path)
+        elif kind == "box":
+            painter.drawRoundedRect(QRectF(2.0, 3.0, 11.0, 9.0), 1.5, 1.5)
+            painter.drawLine(2.0, 6.0, 13.0, 6.0)
+        elif kind == "play":
+            path = QPainterPath()
+            path.moveTo(4.5, 2.5)
+            path.lineTo(12.0, 7.5)
+            path.lineTo(4.5, 12.5)
+            path.closeSubpath()
+            painter.drawPath(path)
+        else:
+            for y in (3.5, 7.5, 11.5):
+                painter.drawLine(3.0, y, 12.5, y)
+            painter.drawEllipse(QRectF(1.0, 2.9, 1.2, 1.2))
+            painter.drawEllipse(QRectF(1.0, 6.9, 1.2, 1.2))
+            painter.drawEllipse(QRectF(1.0, 10.9, 1.2, 1.2))
+
+
+def card_head(title: str, note: str = "", kind: str = "list") -> QHBoxLayout:
+    """Build the B card head: accent glyph + 13px title + 10.5px muted note."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(7)
+    row.addWidget(CardGlyph(kind))
+    label = QLabel(title)
+    label.setObjectName("panelTitle")
+    row.addWidget(label)
+    if note:
+        note_label = QLabel(note)
+        note_label.setObjectName("cardNote")
+        row.addWidget(note_label)
+    return row
+
+
+class LivePill(QFrame):
+    """B 页头右侧的 live 胶囊：accent-soft 底 + 圆点 + 10.5px accent 文字。"""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("livePill")
+        self.setFixedHeight(24)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 0, 9, 0)
+        layout.setSpacing(5)
+        self._dot = QLabel("")
+        self._dot.setObjectName("livePillDot")
+        self._dot.setFixedSize(5, 5)
+        layout.addWidget(self._dot)
+        self._label = QLabel(text)
+        self._label.setObjectName("livePillText")
+        layout.addWidget(self._label)
+        self.refresh_theme()
+
+    def set_text(self, text: str) -> None:
+        self._label.setText(str(text))
+
+    def refresh_theme(self) -> None:
+        accent = _theme.color("accent")
+        self.setStyleSheet(
+            "QFrame#livePill{background:%s;border:none;border-radius:11px;}"
+            "QLabel#livePillDot{background:%s;border-radius:2px;}"
+            "QLabel#livePillText{background:transparent;color:%s;"
+            "font-size:10.5px;font-weight:600;}"
+            % (_theme.color("accent_soft"), accent, accent)
+        )
+
+
 STATUS_LABELS: Dict[str, str] = {
     SessionStatus.UNKNOWN.value: "未校验",
     SessionStatus.VALID.value: "有效",

@@ -33,6 +33,7 @@ from .auto_reply_store import (
 from .models import AccountRecord, SessionStatus
 from .ui_common import (
     AccountPickerDialog,
+    CardGlyph,
     CollectionLogPanel,
     FlowLayout,
     show_confirm_dialog,
@@ -208,8 +209,8 @@ class AutoReplyPage(QWidget):
     refresh_requested = Signal()
 
     # 底部运行日志卡（长卡片）的固定高度；窗口低于 700px 时用紧凑值。
-    LOG_CARD_HEIGHT = 188
-    LOG_CARD_HEIGHT_COMPACT = 156
+    LOG_CARD_HEIGHT = 150
+    LOG_CARD_HEIGHT_COMPACT = 150
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -227,14 +228,40 @@ class AutoReplyPage(QWidget):
         self._refresh_timer.timeout.connect(self._auto_refresh)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 18)
+        root.setContentsMargins(18, 12, 18, 14)
         root.setSpacing(10)
+
+        page_head = QHBoxLayout()
+        page_head.setContentsMargins(0, 0, 0, 0)
+        page_head.setSpacing(10)
+        page_title = QLabel("自动回复")
+        page_title.setObjectName("pageTitle")
+        page_head.addWidget(page_title)
+        page_subtitle = QLabel("轮询会话，按关键词与话术逐条随机回复")
+        page_subtitle.setObjectName("pageSubtitle")
+        page_head.addWidget(page_subtitle)
+        page_head.setAlignment(page_subtitle, Qt.AlignmentFlag.AlignBottom)
+        page_head.addStretch(1)
+        root.addLayout(page_head)
 
         controls = QFrame()
         controls.setObjectName("collectionControls")
         form = QVBoxLayout(controls)
         form.setContentsMargins(16, 12, 16, 12)
         form.setSpacing(9)
+
+        card_head = QHBoxLayout()
+        card_head.setContentsMargins(0, 0, 0, 0)
+        card_head.setSpacing(7)
+        card_head.addWidget(CardGlyph("list"))
+        card_title = QLabel("自动回复控制")
+        card_title.setObjectName("panelTitle")
+        card_head.addWidget(card_title)
+        card_note = QLabel("账号、话术与运行状态")
+        card_note.setObjectName("cardNote")
+        card_head.addWidget(card_note)
+        card_head.addStretch(1)
+        form.addLayout(card_head)
 
         heading = QHBoxLayout()
         heading.setSpacing(12)
@@ -316,7 +343,7 @@ class AutoReplyPage(QWidget):
         self.operation_status.setVisible(False)
         action_row.addWidget(self.operation_status)
         form.addLayout(action_row)
-        root.addWidget(controls)
+        root.addWidget(controls, 1)
 
         # 「回复记录」直接铺满。
         # 原「回复对象」页签已按需求移除：勾选控制回复范围的入口去掉后，
@@ -336,7 +363,7 @@ class AutoReplyPage(QWidget):
         self.clear_records_button.setFixedHeight(26)
         self.clear_records_button.clicked.connect(self._clear_records)
         records_head.addWidget(self.clear_records_button)
-        root.addLayout(records_head)
+        form.addLayout(records_head)
 
         self.record_table = QTableWidget(0, len(RECORD_COLUMNS))
         self.record_table.setObjectName("denseResultTable")
@@ -349,7 +376,7 @@ class AutoReplyPage(QWidget):
         for column in (4, 5):
             record_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         _install_context_menu(self.record_table, self._record_table_menu)
-        root.addWidget(self.record_table, 1)
+        form.addWidget(self.record_table, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致），
         # 不浮动、不遮挡表格，也不会因为切页丢失上下文。

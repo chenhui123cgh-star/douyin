@@ -19,6 +19,7 @@ from .models import (
     SessionStatus,
 )
 from .ui_common import (
+    CardGlyph,
     CollectionLogPanel,
     ConfirmDialog,
     _TickCheckBox,
@@ -50,7 +51,7 @@ class PrivateMessageContentPage(QWidget):
         container = QWidget()
         container.setMinimumWidth(860)
         container_layout = QVBoxLayout(container)
-        container_layout.setContentsMargins(22, 16, 22, 18)
+        container_layout.setContentsMargins(18, 12, 18, 14)
         container_layout.setSpacing(10)
         title = QLabel("私信内容")
         title.setObjectName("pageTitle")
@@ -73,6 +74,19 @@ class PrivateMessageContentPage(QWidget):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
+
+        panel_head = QHBoxLayout()
+        panel_head.setContentsMargins(0, 0, 0, 0)
+        panel_head.setSpacing(7)
+        panel_head.addWidget(CardGlyph("list"))
+        panel_title = QLabel("模板编辑")
+        panel_title.setObjectName("panelTitle")
+        panel_head.addWidget(panel_title)
+        panel_note = QLabel("发送时按行顺序轮换")
+        panel_note.setObjectName("cardNote")
+        panel_head.addWidget(panel_note)
+        panel_head.addStretch(1)
+        layout.addLayout(panel_head)
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
@@ -162,9 +176,15 @@ class PrivateMessageContentPage(QWidget):
         saved_layout.setContentsMargins(14, 12, 14, 12)
         saved_layout.setSpacing(7)
         saved_title_row = QHBoxLayout()
+        saved_title_row.setContentsMargins(0, 0, 0, 0)
+        saved_title_row.setSpacing(7)
+        saved_title_row.addWidget(CardGlyph("grid"))
         saved_title = QLabel("已保存模板")
         saved_title.setObjectName("panelTitle")
         saved_title_row.addWidget(saved_title)
+        saved_note = QLabel("行高按内容自适应")
+        saved_note.setObjectName("cardNote")
+        saved_title_row.addWidget(saved_note)
         saved_title_row.addStretch(1)
         self.saved_template_count = QLabel("0 个")
         self.saved_template_count.setObjectName("mutedLabel")
@@ -194,7 +214,7 @@ class PrivateMessageContentPage(QWidget):
         self.saved_template_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         saved_layout.addWidget(self.saved_template_table)
         self.saved_template_table.horizontalHeader().sectionResized.connect(self._resize_preview_rows)
-        cards_row.addWidget(saved_panel, 7)
+        cards_row.addWidget(saved_panel, 2)
         # 页面内容比窗口高，硬塞在一起就会顶出屏幕。改成两个标签页：
         # 「模板编辑」里两张卡片吃掉整页高度，「敏感词处理」单独一页放，
         # 两边都能看全，不用上下滚动，也不用把面板藏起来。
@@ -630,8 +650,8 @@ class PrivateMessagePage(QWidget):
     # 底部两张卡片的基准高度。比原来的 140 明显高一档，日志能多看好几行；
     # 页面高度不够时（小屏 / 窗口被压扁）自动退回紧凑高度，保证不顶出屏幕、
     # 也不把上面的目标表格挤没。页面底部留白收到 8，卡片一直顶到接近窗口下沿。
-    BOTTOM_CARD_HEIGHT = 188
-    BOTTOM_CARD_HEIGHT_COMPACT = 164
+    BOTTOM_CARD_HEIGHT = 150
+    BOTTOM_CARD_HEIGHT_COMPACT = 150
     BOTTOM_CARD_COMPACT_BELOW = 700
 
     def __init__(self, parent=None) -> None:
@@ -645,7 +665,7 @@ class PrivateMessagePage(QWidget):
 
         root = QVBoxLayout(self)
         # 下边距 18 → 8：卡片底边贴着窗口下沿，底部不再留一条空带。
-        root.setContentsMargins(22, 16, 22, 8)
+        root.setContentsMargins(18, 12, 18, 12)
         root.setSpacing(10)
 
         heading = QLabel("私信任务")
@@ -978,11 +998,17 @@ class PrivateMessagePage(QWidget):
         target_panel = QFrame()
         target_panel.setObjectName("panel")
         target_layout = QVBoxLayout(target_panel)
-        target_layout.setContentsMargins(12, 10, 12, 12)
+        target_layout.setContentsMargins(14, 12, 14, 14)
         target_title_row = QHBoxLayout()
+        target_title_row.setSpacing(7)
+        target_title_row.addWidget(CardGlyph("user"))
         target_title = QLabel("目标预览")
         target_title.setObjectName("panelTitle")
         target_title_row.addWidget(target_title)
+        target_title_row.addSpacing(8)
+        target_note = QLabel("评论用户、发送账号与发送状态")
+        target_note.setObjectName("cardNote")
+        target_title_row.addWidget(target_note)
         target_title_row.addSpacing(10)
         target_title_row.addWidget(self.template_summary)
         target_title_row.addStretch(1)

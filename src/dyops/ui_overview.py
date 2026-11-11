@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .models import SessionStatus
+from .ui_common import CardGlyph
 
 
 # 最近任务显示几条（页面不允许滚动）
@@ -187,25 +188,19 @@ class _TaskTable(QWidget):
         muted = self._colors.get("muted", theme.color("muted"))
         subtext = self._colors.get("subtext", theme.color("subtext"))
         text = self._colors.get("text", theme.color("text"))
-
         header_font = _scaled_font(self.font(), -1)
         body_font = _scaled_font(self.font(), 1)
         bold_font = _scaled_font(self.font(), 1, bold=True)
 
-        # 表头
-        header_h = 24.0
-        painter.setFont(header_font)
-        painter.setPen(QColor(muted))
+        # B 的 task-list 没有表头，任务行从卡片顶部按 34px 行高排列
+        header_h = 0.0
         count_right = width - 104.0
         time_right = width - 4.0
-        painter.drawText(QRectF(0, 0, 120, header_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "关键词")
-        painter.drawText(QRectF(count_right - 60, 0, 60, header_h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "条数")
-        painter.drawText(QRectF(time_right - 104, 0, 104, header_h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "时间")
 
         if not self._rows:
             painter.setPen(QColor(muted))
             painter.drawText(
-                QRectF(0, header_h, width, height - header_h),
+                QRectF(0, 0, width, height),
                 Qt.AlignmentFlag.AlignCenter,
                 "还没有采集任务",
             )
@@ -213,12 +208,16 @@ class _TaskTable(QWidget):
             return
 
         rows = self._rows
-        row_h = max(28.0, (height - header_h) / len(rows))
+        row_h = 34.0
         metrics = QFontMetrics(body_font)
         for index, (keywords, status, total, created) in enumerate(rows):
-            top = header_h + index * row_h
+            top = 2.0 + index * row_h
             center_y = top + row_h / 2.0
             dot_color = self._colors.get(status, muted)
+
+            if index < len(rows) - 1:
+                painter.setPen(QPen(QColor(theme.color("divider")), 1))
+                painter.drawLine(0, int(top + row_h), int(width), int(top + row_h))
 
             # 状态圆点
             painter.setPen(Qt.PenStyle.NoPen)
@@ -418,6 +417,24 @@ class OverviewPage(QWidget):
         self.refresh()
 
     # ---------------------------------------------------------------- 布局
+    def _card_head(self, title: str, note: str = "", kind: str = "list", note_right: bool = False) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(7)
+        row.addWidget(CardGlyph(kind))
+        title_label = QLabel(title)
+        title_label.setObjectName("cardTitle")
+        row.addWidget(title_label)
+        if note and note_right:
+            row.addStretch(1)
+        if note:
+            note_label = QLabel(note)
+            note_label.setObjectName("cardNote")
+            row.addWidget(note_label)
+        if not note_right:
+            row.addStretch(1)
+        return row
+
     def _build_header(self) -> None:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -434,10 +451,17 @@ class OverviewPage(QWidget):
         self._subtitle = QLabel("")
         self._subtitle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         row.addWidget(self._subtitle)
+        self._live_pill = QFrame()
+        self._live_pill.setObjectName("livePill")
+        self._live_pill.setFixedHeight(24)
+        live_layout = QHBoxLayout(self._live_pill)
+        live_layout.setContentsMargins(9, 0, 9, 0)
+        live_layout.setSpacing(5)
         self._dot = QLabel("●")
-        row.addWidget(self._dot)
+        live_layout.addWidget(self._dot)
         self._updated = QLabel("")
-        row.addWidget(self._updated)
+        live_layout.addWidget(self._updated)
+        row.addWidget(self._live_pill)
         header = QWidget()
         header.setStyleSheet("background:transparent;")
         header.setFixedHeight(34)
@@ -504,17 +528,29 @@ class OverviewPage(QWidget):
 
         tasks_card = _Card()
         tasks_layout = QVBoxLayout(tasks_card)
-        tasks_layout.setContentsMargins(18, 12, 18, 12)
+        tasks_layout.setContentsMargins(16, 12, 16, 12)
+        tasks_layout.setSpacing(6)
+        tasks_layout.addLayout(self._card_head("最近采集任务", "最近 5 次", "list"))
         self._task_table = _TaskTable()
         tasks_layout.addWidget(self._task_table)
         row.addWidget(tasks_card, 5)
 
         trend_card = _Card()
         trend_layout = QVBoxLayout(trend_card)
-        trend_layout.setContentsMargins(18, 12, 18, 10)
+        trend_layout.setContentsMargins(16, 12, 16, 10)
         trend_layout.setSpacing(4)
+        trend_head = QHBoxLayout()
+        trend_head.setContentsMargins(0, 0, 0, 0)
+        trend_head.setSpacing(7)
+        trend_head.addWidget(CardGlyph("chart"))
         self._trend_caption = QLabel("近 7 天")
-        trend_layout.addWidget(self._trend_caption)
+        self._trend_caption.setObjectName("cardTitle")
+        trend_head.addWidget(self._trend_caption)
+        trend_head.addStretch(1)
+        self._trend_note = QLabel("视频 / 关键词 / 私信")
+        self._trend_note.setObjectName("cardNote")
+        trend_head.addWidget(self._trend_note)
+        trend_layout.addLayout(trend_head)
         self._trend = _TrendChart()
         trend_layout.addWidget(self._trend, 1)
         row.addWidget(trend_card, 4)
@@ -533,47 +569,63 @@ class OverviewPage(QWidget):
         row.setSpacing(12)
 
         queue_card = _Card()
-        queue_layout = QHBoxLayout(queue_card)
-        queue_layout.setContentsMargins(18, 10, 18, 10)
-        queue_layout.setSpacing(26)
-        for key, caption in (
+        queue_layout = QVBoxLayout(queue_card)
+        queue_layout.setContentsMargins(16, 11, 16, 11)
+        queue_layout.setSpacing(7)
+        queue_layout.addLayout(self._card_head("待处理队列", "实时计数", "box", note_right=True))
+        queue_metrics = QHBoxLayout()
+        queue_metrics.setSpacing(10)
+        for index, (key, caption) in enumerate((
             ("comment_queue", "评论队列待采"),
             ("targets", "私信待发送"),
             ("failed", "私信失败"),
             ("template_lines", "模板消息"),
-        ):
+        )):
+            if index:
+                divider = QFrame()
+                divider.setObjectName("metricDivider")
+                divider.setFixedSize(1, 34)
+                queue_metrics.addWidget(divider)
             box = QVBoxLayout()
             box.setSpacing(0)
             value = QLabel("—")
             label = QLabel(caption)
             box.addWidget(value)
             box.addWidget(label)
-            queue_layout.addLayout(box)
+            queue_metrics.addLayout(box, 1)
             self._queue_values[key] = value
             self._queue_values[key + "_label"] = label
-        queue_layout.addStretch(1)
+        queue_layout.addLayout(queue_metrics)
         row.addWidget(queue_card, 3)
 
         risk_card = _Card()
-        risk_layout = QHBoxLayout(risk_card)
-        risk_layout.setContentsMargins(18, 10, 18, 10)
-        risk_layout.setSpacing(26)
-        for key, caption in (
+        risk_layout = QVBoxLayout(risk_card)
+        risk_layout.setContentsMargins(16, 11, 16, 11)
+        risk_layout.setSpacing(7)
+        risk_layout.addLayout(self._card_head("今日风险", "账号健康", "user", note_right=True))
+        risk_metrics = QHBoxLayout()
+        risk_metrics.setSpacing(10)
+        for index, (key, caption) in enumerate((
             ("incidents", "今日验证"),
             ("open", "未解决"),
             ("auto_solve", "自动验证"),
             ("pending_human", "私信待人工"),
-        ):
+        )):
+            if index:
+                divider = QFrame()
+                divider.setObjectName("metricDivider")
+                divider.setFixedSize(1, 34)
+                risk_metrics.addWidget(divider)
             box = QVBoxLayout()
             box.setSpacing(0)
             value = QLabel("—")
             label = QLabel(caption)
             box.addWidget(value)
             box.addWidget(label)
-            risk_layout.addLayout(box)
+            risk_metrics.addLayout(box, 1)
             self._risk_values[key] = value
             self._risk_values[key + "_label"] = label
-        risk_layout.addStretch(1)
+        risk_layout.addLayout(risk_metrics)
         row.addWidget(risk_card, 2)
 
         footer = QWidget()
@@ -596,13 +648,22 @@ class OverviewPage(QWidget):
             widget.set_colors(card, border)
 
         self._subtitle.setStyleSheet(
-            "background:transparent;color:%s;font-size:15px;font-weight:600;" % text
+            "background:transparent;color:%s;font-size:11.5px;" % muted
+        )
+        accent = theme.color("accent")
+        self._live_pill.setStyleSheet(
+            "QFrame#livePill{background:%s;border-radius:11px;}"
+            % theme.color("accent_soft")
         )
         self._dot.setStyleSheet(
-            "background:transparent;color:%s;font-size:10px;" % theme.color("success")
+            "background:transparent;color:%s;font-size:10px;" % accent
         )
-        self._updated.setStyleSheet("background:transparent;color:%s;font-size:12px;" % muted)
-        self._trend_caption.setStyleSheet("background:transparent;color:%s;font-size:12px;" % muted)
+        self._updated.setStyleSheet(
+            "background:transparent;color:%s;font-size:10.5px;font-weight:600;" % accent
+        )
+        self._trend_caption.setStyleSheet(
+            "background:transparent;color:%s;font-size:13px;font-weight:700;" % text
+        )
 
         for card_widget in self._kpi_cards:
             card_widget._caption.setStyleSheet(

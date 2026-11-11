@@ -33,6 +33,7 @@ from .nurture_store import (
 )
 from .ui_common import (
     AccountPickerDialog,
+    CardGlyph,
     CollectionLogPanel,
     FlowLayout,
     show_confirm_dialog,
@@ -290,8 +291,8 @@ class NurturePage(QWidget):
     refresh_requested = Signal()
 
     # 底部运行日志卡（长卡片）的固定高度；窗口低于 700px 时用紧凑值。
-    LOG_CARD_HEIGHT = 188
-    LOG_CARD_HEIGHT_COMPACT = 156
+    LOG_CARD_HEIGHT = 150
+    LOG_CARD_HEIGHT_COMPACT = 150
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -304,14 +305,40 @@ class NurturePage(QWidget):
         self._running = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 18)
+        root.setContentsMargins(18, 12, 18, 14)
         root.setSpacing(10)
+
+        page_head = QHBoxLayout()
+        page_head.setContentsMargins(0, 0, 0, 0)
+        page_head.setSpacing(10)
+        page_title = QLabel("自动养号")
+        page_title.setObjectName("pageTitle")
+        page_head.addWidget(page_title)
+        page_subtitle = QLabel("模拟正常浏览行为，按模式与频率控制节奏")
+        page_subtitle.setObjectName("pageSubtitle")
+        page_head.addWidget(page_subtitle)
+        page_head.setAlignment(page_subtitle, Qt.AlignmentFlag.AlignBottom)
+        page_head.addStretch(1)
+        root.addLayout(page_head)
 
         controls = QFrame()
         controls.setObjectName("collectionControls")
         form = QVBoxLayout(controls)
         form.setContentsMargins(16, 12, 16, 12)
         form.setSpacing(9)
+
+        card_head = QHBoxLayout()
+        card_head.setContentsMargins(0, 0, 0, 0)
+        card_head.setSpacing(7)
+        card_head.addWidget(CardGlyph("user"))
+        card_title = QLabel("养号控制")
+        card_title.setObjectName("panelTitle")
+        card_head.addWidget(card_title)
+        card_note = QLabel("账号、模式与运行状态")
+        card_note.setObjectName("cardNote")
+        card_head.addWidget(card_note)
+        card_head.addStretch(1)
+        form.addLayout(card_head)
 
         heading = QHBoxLayout()
         heading.setSpacing(12)
@@ -352,7 +379,6 @@ class NurturePage(QWidget):
         heading.addWidget(self.start_button)
         heading.addWidget(self.stop_button)
         form.addLayout(heading)
-
         # 账号区：默认按钮 + 已选账号标签；未选的收进「选择账号」弹窗
         account_row = QHBoxLayout()
         account_row.setSpacing(8)
@@ -381,7 +407,7 @@ class NurturePage(QWidget):
         self.operation_status.setVisible(False)
         action_row.addWidget(self.operation_status)
         form.addLayout(action_row)
-        root.addWidget(controls)
+        root.addWidget(controls, 1)
 
         # 只剩「养号记录」一张表，没必要再套一层页签（一个标签孤零零挂着很怪）。
         self.run_table = QTableWidget(0, len(RUN_COLUMNS))
@@ -393,7 +419,7 @@ class NurturePage(QWidget):
         _configure_table(self.run_table, (56, 156, 110, 88, 76, 52, 52, 52, 52, 60, 160))
         self.run_table.horizontalHeader().setSectionResizeMode(10, QHeaderView.ResizeMode.Stretch)
         _install_context_menu(self.run_table, self._run_table_menu)
-        root.addWidget(self.run_table, 1)
+        form.addWidget(self.run_table, 1)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。
         self.log_panel = CollectionLogPanel(self, draggable=False)

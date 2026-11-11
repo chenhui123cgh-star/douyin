@@ -16,6 +16,7 @@ from .models import (
     VideoTaskRecord,
 )
 from .ui_common import (
+    CardGlyph,
     CollectionLogPanel,
     show_floating_toast,
 )
@@ -165,9 +166,18 @@ class VideoCollectionPage(QWidget):
         target_layout.setContentsMargins(16, 14, 16, 14)
         target_layout.setSpacing(6)
 
+        target_head = QHBoxLayout()
+        target_head.setContentsMargins(0, 0, 0, 0)
+        target_head.setSpacing(7)
+        target_head.addWidget(CardGlyph("list"))
         target_title = QLabel("采集关键词")
         target_title.setObjectName("panelTitle")
-        target_layout.addWidget(target_title)
+        target_head.addWidget(target_title)
+        target_note = QLabel("每行一个，也可用逗号分隔")
+        target_note.setObjectName("cardNote")
+        target_head.addWidget(target_note)
+        target_head.addStretch(1)
+        target_layout.addLayout(target_head)
 
         self.keyword_input = QPlainTextEdit()
         self.keyword_input.setPlaceholderText("每行一个关键词，也可用逗号分隔")
@@ -200,9 +210,18 @@ class VideoCollectionPage(QWidget):
         rules_layout.setContentsMargins(16, 14, 16, 14)
         rules_layout.setSpacing(6)
 
+        rules_head = QHBoxLayout()
+        rules_head.setContentsMargins(0, 0, 0, 0)
+        rules_head.setSpacing(7)
+        rules_head.addWidget(CardGlyph("chart"))
         rules_title = QLabel("采集规则")
         rules_title.setObjectName("panelTitle")
-        rules_layout.addWidget(rules_title)
+        rules_head.addWidget(rules_title)
+        rules_note = QLabel("排序、发布时间与翻页间隔")
+        rules_note.setObjectName("cardNote")
+        rules_head.addWidget(rules_note)
+        rules_head.addStretch(1)
+        rules_layout.addLayout(rules_head)
 
         industry_row = QHBoxLayout()
         industry_row.setSpacing(8)
@@ -304,8 +323,8 @@ class VideoCollectionPage(QWidget):
         _add_card_shadow(target_card)
         _add_card_shadow(rules_card)
 
-        cards.addWidget(target_card, 1)
-        cards.addWidget(rules_card, 1)
+        cards.addWidget(target_card, 10)
+        cards.addWidget(rules_card, 11)
         form.addLayout(cards)
 
         self.operation_status = QLabel("")
@@ -433,7 +452,8 @@ class VideoCollectionPage(QWidget):
         tabs_card_layout.setSpacing(6)
         tabs_head = QHBoxLayout()
         tabs_head.setContentsMargins(0, 0, 0, 0)
-        tabs_head.setSpacing(8)
+        tabs_head.setSpacing(7)
+        tabs_head.addWidget(CardGlyph("grid"))
         tabs_title = QLabel("采集结果")
         tabs_title.setObjectName("panelTitle")
         tabs_head.addWidget(tabs_title)

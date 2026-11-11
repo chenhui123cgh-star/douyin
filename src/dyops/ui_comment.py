@@ -15,6 +15,7 @@ from .database import (
 )
 from . import theme as _theme
 from .ui_common import (
+    CardGlyph,
     CollectionLogPanel,
     ConfirmDialog,
     _TickCheckBox,
@@ -167,7 +168,8 @@ class CommentCollectionPage(QWidget):
 
         controls_head = QHBoxLayout()
         controls_head.setContentsMargins(0, 0, 0, 0)
-        controls_head.setSpacing(8)
+        controls_head.setSpacing(7)
+        controls_head.addWidget(CardGlyph("grid"))
         controls_title = QLabel("采集参数")
         controls_title.setObjectName("panelTitle")
         controls_head.addWidget(controls_title)
@@ -360,7 +362,8 @@ class CommentCollectionPage(QWidget):
         result_layout.setSpacing(8)
         result_head = QHBoxLayout()
         result_head.setContentsMargins(0, 0, 0, 0)
-        result_head.setSpacing(8)
+        result_head.setSpacing(7)
+        result_head.addWidget(CardGlyph("list"))
         result_title = QLabel("评论结果")
         result_title.setObjectName("panelTitle")
         result_head.addWidget(result_title)
@@ -401,9 +404,9 @@ class CommentCollectionPage(QWidget):
         # Keep the identifier and URL compact so status and comment count
         # remain visible in the queue card at the normal window width.
         self.queue_table.setColumnWidth(1, 120)
-        self.queue_table.setColumnWidth(2, 140)
-        self.queue_table.setColumnWidth(3, 76)
-        self.queue_table.setColumnWidth(4, 64)
+        self.queue_table.setColumnWidth(2, 110)
+        self.queue_table.setColumnWidth(3, 60)
+        self.queue_table.setColumnWidth(4, 50)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         bottom.addWidget(queue_panel, 2)

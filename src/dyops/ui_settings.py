@@ -30,7 +30,7 @@ from . import proxy as proxy_module
 from .database import Database
 from . import hardware
 from . import ai_keywords
-from .ui_common import show_confirm_dialog, show_floating_toast
+from .ui_common import CardGlyph, card_head, show_confirm_dialog, show_floating_toast
 
 
 def _format_time_text(raw) -> str:
@@ -66,8 +66,8 @@ class SettingsPage(QWidget):
         self._proxy_rows: List[dict] = []
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(18, 12, 18, 14)
+        root.setSpacing(11)
 
         heading = QLabel("系统设置")
         heading.setObjectName("pageTitle")
@@ -86,11 +86,17 @@ class SettingsPage(QWidget):
         self.tabs.setDocumentMode(True)
         root.addWidget(self.tabs, 1)
 
-        # ---------- Tab1: 代理（全局默认 + IP 池，合成一页） ----------
+        # ---------- Tab1: 代理（左列全局配置，右列代理池） ----------
         tab1 = QWidget()
-        t1 = QVBoxLayout(tab1)
+        t1 = QHBoxLayout(tab1)
         t1.setContentsMargins(4, 16, 4, 4)
         t1.setSpacing(12)
+
+        left_col = QWidget()
+        left_lay = QVBoxLayout(left_col)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(12)
+        t1.addWidget(left_col, 20)
 
         # 全局默认代理放最上面：日常只需要选一个，不必再翻第二个页签。
         global_card = QFrame()
@@ -98,12 +104,11 @@ class SettingsPage(QWidget):
         global_lay = QVBoxLayout(global_card)
         global_lay.setContentsMargins(16, 14, 16, 14)
         global_lay.setSpacing(10)
-        gtitle = QLabel("全局默认代理")
-        gtitle.setObjectName("panelTitle")
-        global_lay.addWidget(gtitle)
+        global_lay.addLayout(card_head("全局默认代理", "", "grid"))
         gform = QFormLayout()
-        gform.setSpacing(10)
-        gform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        gform.setSpacing(5)
+        gform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        gform.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.global_proxy_combo = QComboBox()
         self.global_proxy_combo.addItem("不使用代理", "")
         self.global_proxy_combo.addItem("手动输入代理…", "__manual__")
@@ -115,20 +120,18 @@ class SettingsPage(QWidget):
         self.save_global_btn.setObjectName("primaryButton")
         save_row.addWidget(self.save_global_btn)
         global_lay.addLayout(save_row)
-        t1.addWidget(global_card)
+        left_lay.addWidget(global_card)
 
         fetch_card = QFrame()
         fetch_card.setObjectName("collectionControls")
         fetch_lay = QVBoxLayout(fetch_card)
         fetch_lay.setContentsMargins(16, 14, 16, 14)
         fetch_lay.setSpacing(10)
-        title = QLabel("代理提取")
-        title.setObjectName("panelTitle")
-        fetch_lay.addWidget(title)
-
+        fetch_lay.addLayout(card_head("代理提取", "", "list"))
         form = QFormLayout()
-        form.setSpacing(10)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setSpacing(7)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.proxy_api_url = QLineEdit()
         self.proxy_api_url.setPlaceholderText("粘贴代理服务商后台的提取链接，形如 https://...")
         self.proxy_type = QComboBox()
@@ -168,7 +171,8 @@ class SettingsPage(QWidget):
         btn_row.addWidget(self.delete_proxy_btn)
         btn_row.addWidget(self.clear_dead_btn)
         fetch_lay.addLayout(btn_row)
-        t1.addWidget(fetch_card)
+        left_lay.addWidget(fetch_card)
+        left_lay.addStretch(1)
 
         # 列只留用户真看得懂的：「归属地」原来恒为空（没接 IP 库），
         # 一直显示"—"反而像坏了，直接去掉。
@@ -184,9 +188,11 @@ class SettingsPage(QWidget):
         h = self.proxy_table.horizontalHeader()
         # 地址列吃掉剩余宽度，其余列按内容固定，避免「HTTP」两侧大片空白。
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((1, 90), (2, 110), (3, 100), (4, 180)):
+        for column, width in ((1, 60), (2, 70), (3, 70)):
             h.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
             self.proxy_table.setColumnWidth(column, width)
+        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.proxy_table.setColumnWidth(4, 120)
         # 空表格只留一句占位，不再堆解释文案（设置页应当一眼看完）。
         self.proxy_empty_hint = QLabel("还没有代理", self.proxy_table.viewport())
         self.proxy_empty_hint.setObjectName("mutedLabel")
@@ -195,7 +201,26 @@ class SettingsPage(QWidget):
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
         self.proxy_empty_hint.setVisible(False)
-        t1.addWidget(self.proxy_table, 1)
+
+        proxy_card = QFrame()
+        proxy_card.setObjectName("collectionControls")
+        proxy_lay = QVBoxLayout(proxy_card)
+        proxy_lay.setContentsMargins(16, 14, 16, 12)
+        proxy_lay.setSpacing(8)
+        proxy_head = QHBoxLayout()
+        proxy_head.setContentsMargins(0, 0, 0, 0)
+        proxy_head.setSpacing(7)
+        proxy_head.addWidget(CardGlyph("user"))
+        proxy_title = QLabel("代理池")
+        proxy_title.setObjectName("panelTitle")
+        proxy_head.addWidget(proxy_title)
+        proxy_note = QLabel("地址、类型、状态与延迟")
+        proxy_note.setObjectName("cardNote")
+        proxy_head.addWidget(proxy_note)
+        proxy_head.addStretch(1)
+        proxy_lay.addLayout(proxy_head)
+        proxy_lay.addWidget(self.proxy_table, 1)
+        t1.addWidget(proxy_card, 23)
 
         self.tabs.addTab(tab1, "代理")
 
@@ -213,6 +238,16 @@ class SettingsPage(QWidget):
         t3 = QVBoxLayout(verify_body)
         t3.setContentsMargins(4, 16, 4, 4)
         t3.setSpacing(12)
+        run_cols = QHBoxLayout()
+        run_cols.setSpacing(12)
+        run_left = QVBoxLayout()
+        run_left.setSpacing(12)
+        self._run_right = QVBoxLayout()
+        self._run_right.setSpacing(12)
+        run_cols.addLayout(run_left, 3)
+        run_cols.addLayout(self._run_right, 2)
+        t3.addLayout(run_cols)
+        t3.addStretch(1)
         self._verify_scroll.setWidget(verify_body)
         t3_outer.addWidget(self._verify_scroll)
 
@@ -221,12 +256,11 @@ class SettingsPage(QWidget):
         auto_lay = QVBoxLayout(auto_card)
         auto_lay.setContentsMargins(16, 14, 16, 14)
         auto_lay.setSpacing(10)
-        atitle = QLabel("自动验证")
-        atitle.setObjectName("panelTitle")
-        auto_lay.addWidget(atitle)
+        auto_lay.addLayout(card_head("自动验证", "", "user"))
         aform = QFormLayout()
-        aform.setSpacing(10)
-        aform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        aform.setSpacing(7)
+        aform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        aform.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.auto_solve_check = QCheckBox("开启自动滑块验证")
         self.auto_solve_check.setToolTip(
             "检测到抖音滑块验证码时，先在本机自动尝试识别缺口并拖动；失败后转为人工验证。"
@@ -246,19 +280,18 @@ class SettingsPage(QWidget):
         self.save_auto_btn.setObjectName("primaryButton")
         auto_save_row.addWidget(self.save_auto_btn)
         auto_lay.addLayout(auto_save_row)
-        t3.addWidget(auto_card)
+        run_left.addWidget(auto_card)
 
         mute_card = QFrame()
         mute_card.setObjectName("collectionControls")
         mute_lay = QVBoxLayout(mute_card)
         mute_lay.setContentsMargins(16, 14, 16, 14)
         mute_lay.setSpacing(10)
-        mtitle = QLabel("浏览器声音")
-        mtitle.setObjectName("panelTitle")
-        mute_lay.addWidget(mtitle)
+        mute_lay.addLayout(card_head("浏览器声音", "", "box"))
         mform = QFormLayout()
-        mform.setSpacing(10)
-        mform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        mform.setSpacing(7)
+        mform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        mform.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.mute_audio_check = QCheckBox("运行抖音时静音浏览器（默认开启）")
         self.mute_audio_check.setToolTip(
             "养号/私信等功能自动打开的浏览器窗口会被静音，刷视频不会突然出声。"
@@ -276,7 +309,7 @@ class SettingsPage(QWidget):
         self.save_mute_btn.setObjectName("primaryButton")
         mute_save_row.addWidget(self.save_mute_btn)
         mute_lay.addLayout(mute_save_row)
-        t3.addWidget(mute_card)
+        run_left.addWidget(mute_card)
 
         # 多账号并行（原「运行性能」页签）：和自动验证同属运行配置，合到一页
 
@@ -285,9 +318,7 @@ class SettingsPage(QWidget):
         p_lay = QVBoxLayout(parallel_card)
         p_lay.setContentsMargins(16, 14, 16, 14)
         p_lay.setSpacing(10)
-        ptitle = QLabel("多账号并行")
-        ptitle.setObjectName("panelTitle")
-        p_lay.addWidget(ptitle)
+        p_lay.addLayout(card_head("多账号并行", "", "grid"))
 
         self.parallel_check = QCheckBox(
             "开启多账号并行（关闭后：一个账号跑完才跑下一个）"
@@ -295,8 +326,9 @@ class SettingsPage(QWidget):
         p_lay.addWidget(self.parallel_check)
 
         pform = QFormLayout()
-        pform.setSpacing(10)
-        pform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        pform.setSpacing(7)
+        pform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        pform.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
         # 用下拉而不是数字框：数字框只有一个数字、看不出可选范围，
         # 看上去像「没有选项」。下拉把「自动 + 1~N 路」全列出来，点开就知道能选几个。
@@ -339,7 +371,14 @@ class SettingsPage(QWidget):
         self.save_parallel_btn.setObjectName("primaryButton")
         p_row.addWidget(self.save_parallel_btn)
         p_lay.addLayout(p_row)
-        t3.addWidget(parallel_card)
+        run_left.addWidget(parallel_card)
+
+        self._run_ai_holder = QWidget()
+        run_ai_lay = QVBoxLayout(self._run_ai_holder)
+        run_ai_lay.setContentsMargins(0, 0, 0, 0)
+        run_ai_lay.setSpacing(0)
+        self._run_right.addWidget(self._run_ai_holder)
+        self._run_right.addStretch(1)
 
         # AI 关键词推荐（DeepSeek）：地址/模型/提示词存数据库，API Key 用 DPAPI 加密落盘
         ai_card = QFrame()
@@ -347,13 +386,12 @@ class SettingsPage(QWidget):
         ai_lay = QVBoxLayout(ai_card)
         ai_lay.setContentsMargins(16, 14, 16, 14)
         ai_lay.setSpacing(10)
-        ai_title = QLabel("AI 关键词推荐（DeepSeek）")
-        ai_title.setObjectName("panelTitle")
-        ai_lay.addWidget(ai_title)
+        ai_lay.addLayout(card_head("AI 关键词推荐（DeepSeek）", "", "chart"))
 
         ai_form = QFormLayout()
-        ai_form.setSpacing(10)
-        ai_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        ai_form.setSpacing(7)
+        ai_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        ai_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.ai_key_input = QLineEdit()
         self.ai_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.ai_key_input.setPlaceholderText("sk-…（留空表示不修改已保存的 Key）")
@@ -406,17 +444,40 @@ class SettingsPage(QWidget):
         self.ai_status.setObjectName("mutedLabel")
         self.ai_status.setWordWrap(True)
         ai_lay.addWidget(self.ai_status)
-        t3.addStretch(1)
         self.tabs.addTab(tab3, "运行")
 
         # AI 配置独立成一个页签，避免和运行参数混在一起
+        self._ai_card = ai_card
         tab_ai = QWidget()
-        ai_tab_layout = QVBoxLayout(tab_ai)
+        ai_tab_layout = QHBoxLayout(tab_ai)
         ai_tab_layout.setContentsMargins(4, 16, 4, 4)
         ai_tab_layout.setSpacing(12)
-        ai_tab_layout.addWidget(ai_card)
-        ai_tab_layout.addStretch(1)
+        self._ai_tab_holder = QWidget()
+        ai_holder_lay = QVBoxLayout(self._ai_tab_holder)
+        ai_holder_lay.setContentsMargins(0, 0, 0, 0)
+        ai_holder_lay.setSpacing(0)
+        ai_tab_layout.addWidget(self._ai_tab_holder, 10)
+        ai_info_card = QFrame()
+        ai_info_card.setObjectName("collectionControls")
+        ai_info_lay = QVBoxLayout(ai_info_card)
+        ai_info_lay.setContentsMargins(16, 14, 16, 14)
+        ai_info_lay.setSpacing(9)
+        ai_info_lay.addLayout(card_head("配置说明", "", "box"))
+        for line in (
+            "AI 关键词推荐用于「视频采集」里的“推荐关键词”按钮。",
+            "API Key 只保存在本地数据库，不上传。",
+            "测试连接成功后会返回模型可用状态。",
+        ):
+            label = QLabel(line)
+            label.setObjectName("mutedLabel")
+            label.setWordWrap(True)
+            ai_info_lay.addWidget(label)
+        ai_info_lay.addStretch(1)
+        ai_tab_layout.addWidget(ai_info_card, 11)
         self.tabs.addTab(tab_ai, "AI 设置")
+
+        self.tabs.currentChanged.connect(self._sync_ai_card_tab)
+        self._sync_ai_card_tab(self.tabs.currentIndex())
 
         # 信号
         self.global_proxy_combo.currentIndexChanged.connect(self._on_global_combo_changed)
@@ -437,6 +498,16 @@ class SettingsPage(QWidget):
         self.parallel_check.toggled.connect(self._sync_parallel_state)
         # 未加载设置前先按「未勾选」处理，避免一开始就能改一个不生效的值
         self._sync_parallel_state()
+
+    def _sync_ai_card_tab(self, index: int) -> None:
+        """运行页右列和 AI 页共用同一张 AI 卡，切页时移动，避免复制控件。"""
+        holder = self._ai_tab_holder if index == 2 else self._run_ai_holder
+        old_parent = self._ai_card.parentWidget()
+        if old_parent is not None and old_parent is not holder:
+            old_layout = old_parent.layout()
+            if old_layout is not None:
+                old_layout.removeWidget(self._ai_card)
+        holder.layout().addWidget(self._ai_card)
 
     def _sync_parallel_state(self, *_args) -> None:
         """关闭多账号并行后，两个「同时运行」下拉没有意义，直接置灰。"""

@@ -15,6 +15,8 @@ from . import theme
 from . import window_layout
 from .ui_common import (
     STATUS_LABELS,
+    CardGlyph,
+    LivePill,
     show_confirm_dialog,
     show_floating_toast,
     status_color,
@@ -50,8 +52,8 @@ class AccountsPage(QWidget):
         self._loading = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(18, 12, 18, 14)
+        root.setSpacing(11)
 
         heading = QLabel("账号管理")
         heading.setObjectName("pageTitle")
@@ -64,13 +66,16 @@ class AccountsPage(QWidget):
         heading_row.addWidget(subtitle)
         heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         heading_row.addStretch(1)
+        self._count_pill = LivePill("0 个账号 · 0 个可用")
+        heading_row.addWidget(self._count_pill)
+        heading_row.setAlignment(self._count_pill, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(heading_row)
 
-        toolbar = QFrame()
-        toolbar.setObjectName("collectionControls")
-        toolbar_layout = QVBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(14, 12, 14, 12)
-        toolbar_layout.setSpacing(10)
+        toolbar = QWidget()
+        toolbar.setStyleSheet("background:transparent;")
+        toolbar_layout = QHBoxLayout(toolbar)
+        toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        toolbar_layout.setSpacing(8)
 
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
@@ -104,15 +109,10 @@ class AccountsPage(QWidget):
         ):
             action_row.addWidget(button)
         action_row.addStretch(1)
+        toolbar_hint = QLabel("右键：校验该账号 / 校验全部 / 批量删除 / 刷新")
+        toolbar_hint.setObjectName("toolbarHint")
+        action_row.addWidget(toolbar_hint)
         toolbar_layout.addLayout(action_row)
-
-        status_row = QHBoxLayout()
-        status_row.setSpacing(10)
-        self.operation_status = QLabel("空闲")
-        self.operation_status.setObjectName("mutedLabel")
-        self.operation_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        status_row.addWidget(self.operation_status)
-        toolbar_layout.addLayout(status_row)
         root.addWidget(toolbar)
 
         panel = QFrame()
@@ -122,7 +122,8 @@ class AccountsPage(QWidget):
         panel_layout.setSpacing(8)
         panel_head = QHBoxLayout()
         panel_head.setContentsMargins(0, 0, 0, 0)
-        panel_head.setSpacing(8)
+        panel_head.setSpacing(7)
+        panel_head.addWidget(CardGlyph("user"))
         panel_title = QLabel("账号列表")
         panel_title.setObjectName("panelTitle")
         panel_head.addWidget(panel_title)
@@ -130,6 +131,19 @@ class AccountsPage(QWidget):
         panel_note.setObjectName("cardNote")
         panel_head.addWidget(panel_note)
         panel_head.addStretch(1)
+        self._op_badge = QFrame()
+        self._op_badge.setObjectName("statusBadge")
+        self._op_badge.setFixedHeight(24)
+        op_layout = QHBoxLayout(self._op_badge)
+        op_layout.setContentsMargins(8, 0, 8, 0)
+        op_layout.setSpacing(4)
+        self._op_prefix = QLabel("当前操作：")
+        self._op_prefix.setObjectName("cardNote")
+        op_layout.addWidget(self._op_prefix)
+        self.operation_status = QLabel("空闲")
+        self.operation_status.setObjectName("mutedLabel")
+        op_layout.addWidget(self.operation_status)
+        panel_head.addWidget(self._op_badge)
         panel_layout.addLayout(panel_head)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
@@ -140,7 +154,7 @@ class AccountsPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.verticalHeader().setDefaultSectionSize(36)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
@@ -162,6 +176,45 @@ class AccountsPage(QWidget):
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         panel_layout.addWidget(self.table)
         root.addWidget(panel, 1)
+
+        pool_card = QFrame()
+        pool_card.setObjectName("panel")
+        pool_layout = QVBoxLayout(pool_card)
+        pool_layout.setContentsMargins(16, 11, 16, 11)
+        pool_layout.setSpacing(7)
+        pool_head = QHBoxLayout()
+        pool_head.setContentsMargins(0, 0, 0, 0)
+        pool_head.setSpacing(7)
+        pool_head.addWidget(CardGlyph("grid"))
+        pool_title = QLabel("账号池状态")
+        pool_title.setObjectName("panelTitle")
+        pool_head.addWidget(pool_title)
+        pool_note = QLabel("由账号表实时汇总")
+        pool_note.setObjectName("cardNote")
+        pool_head.addWidget(pool_note)
+        pool_head.addStretch(1)
+        pool_layout.addLayout(pool_head)
+        pool_metrics = QHBoxLayout()
+        pool_metrics.setSpacing(20)
+        self._pool_values: dict = {}
+        for key, caption in (
+            ("valid", "有效会话"),
+            ("manual", "待人工验证"),
+            ("expired", "登录已过期"),
+            ("proxy", "已配置独立代理"),
+        ):
+            box = QVBoxLayout()
+            box.setSpacing(0)
+            value = QLabel("0")
+            caption_label = QLabel(caption)
+            caption_label.setObjectName("mutedLabel")
+            box.addWidget(value)
+            box.addWidget(caption_label)
+            pool_metrics.addLayout(box)
+            self._pool_values[key] = value
+        pool_metrics.addStretch(1)
+        pool_layout.addLayout(pool_metrics)
+        root.addWidget(pool_card)
         self._sync_action_state()
 
     def set_accounts(self, accounts: List[AccountRecord]) -> None:
@@ -172,11 +225,58 @@ class AccountsPage(QWidget):
             self._fill_rows(accounts, selected_id)
         finally:
             self._loading = False
+        self._update_pool()
         self._sync_action_state()
+
+    def _update_pool(self) -> None:
+        valid = sum(
+            1 for account in self._accounts
+            if account.session_status == SessionStatus.VALID.value
+        )
+        manual = sum(
+            1 for account in self._accounts
+            if account.session_status == SessionStatus.NEEDS_HUMAN.value
+        )
+        expired = sum(
+            1 for account in self._accounts
+            if account.session_status == SessionStatus.EXPIRED.value
+        )
+        proxy = sum(
+            1 for account in self._accounts
+            if account.proxy and account.proxy != "direct"
+        )
+        tones = (
+            ("valid", valid, "success"),
+            ("manual", manual, "warning"),
+            ("expired", expired, "danger"),
+            ("proxy", proxy, "text"),
+        )
+        for key, value, tone in tones:
+            label = self._pool_values.get(key)
+            if label is None:
+                continue
+            label.setText(str(value))
+            label.setStyleSheet(
+                "background:transparent;color:%s;font-size:22px;font-weight:700;"
+                % theme.color(tone)
+            )
 
     def refresh_theme(self) -> None:
         """主题切换时只重算表格里的语义色，不重载账号数据。"""
         muted = QColor(theme.color("muted"))
+        accent = theme.color("accent")
+        self._op_badge.setStyleSheet(
+            "QFrame#statusBadge{background:%s;border-radius:10px;}"
+            % theme.color("accent_soft")
+        )
+        self._op_prefix.setStyleSheet(
+            "background:transparent;color:%s;font-size:10px;" % muted
+        )
+        self.operation_status.setStyleSheet(
+            "background:transparent;color:%s;font-size:10px;font-weight:600;" % accent
+        )
+        self._count_pill.refresh_theme()
+        self._update_pool()
         for row, account in enumerate(self._accounts):
             if row >= self.table.rowCount():
                 break
@@ -192,6 +292,11 @@ class AccountsPage(QWidget):
                     enabled_item.setForeground(muted)
 
     def _fill_rows(self, accounts: List[AccountRecord], selected_id: Optional[str]) -> None:
+        valid_count = sum(
+            1 for account in accounts
+            if account.session_status == SessionStatus.VALID.value
+        )
+        self._count_pill.set_text(f"{len(accounts)} 个账号 · {valid_count} 个可用")
         self.table.setRowCount(len(accounts))
         row_to_select = -1
         for row, account in enumerate(accounts):
