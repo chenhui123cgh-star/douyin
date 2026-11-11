@@ -748,8 +748,7 @@ class MainWindow(QMainWindow):
                         )
 
     def _apply_tab_surfaces(self) -> None:
-        """让每个 QTabWidget 页签内容透出 B 的雾面卡片底色。"""
-        color = "#1b3049" if theme.is_dark() else "#f6faff"
+        """页签内容直接铺在页面/外层卡片上，不再叠一层卡片背景。"""
         for tabs in self.findChildren(QTabWidget):
             # Qt 默认在未选中页签下方画一条 base line，会把圆角下缘切平。
             tabs.tabBar().setDrawBase(False)
@@ -760,8 +759,7 @@ class MainWindow(QMainWindow):
                 page.setObjectName("tabSurface")
                 page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 page.setStyleSheet(
-                    "QWidget#tabSurface { background: %s; border-radius: 14px; }"
-                    % color
+                    "QWidget#tabSurface { background: transparent; border-radius: 0; }"
                 )
 
     def _repolish_all(self) -> None:

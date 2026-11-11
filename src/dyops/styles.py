@@ -456,6 +456,17 @@ QFrame#embeddedPanel {
     background: transparent;
 }
 
+/* 已选账号横条：只做滚动容器，不再套一层卡片 */
+QScrollArea#accountStrip {
+    background: transparent;
+    border: 0;
+}
+
+QScrollArea#accountStrip QWidget#qt_scrollarea_viewport,
+QWidget#accountHost {
+    background: transparent;
+}
+
 QFrame#collectionControls {
     background: rgba(255, 255, 255, 0.70);
     border: 1px solid rgba(37, 99, 235, 0.13);
@@ -846,12 +857,11 @@ QTabBar {
 }
 
 QTabWidget::pane {
-    background: rgba(255, 255, 255, 0.70);
-    border: 1px solid rgba(37, 99, 235, 0.13);
-    /* 页签下方不要横穿一条顶边，否则看起来像页签被切平 */
-    border-top: 0;
-    border-radius: 14px;
-    top: -1px;
+    /* 页签内容不再叠一层卡片：外层容器负责卡片，pane 只负责承载页面 */
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    top: 0;
 }
 
 QTabBar::tab {
@@ -1388,9 +1398,10 @@ QPushButton#quickEntry:pressed {
 }
 
 QTabWidget::pane {
-    background: rgba(20, 36, 57, 0.64);
-    border: 1px solid rgba(96, 158, 255, 0.16);
-    border-top: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    top: 0;
 }
 
 QTabBar::tab:selected {

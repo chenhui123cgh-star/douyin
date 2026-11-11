@@ -312,7 +312,7 @@ class AccountsPage(QWidget):
     def refresh_theme(self) -> None:
         """主题切换时只重算表格里的语义色，不重载账号数据。"""
         self._apply_button_icons()
-        muted = QColor(theme.color("muted"))
+        muted = theme.color("muted")
         accent = theme.color("accent")
         self._op_badge.setStyleSheet(
             "QFrame#statusBadge{background:%s;border-radius:10px;}"
