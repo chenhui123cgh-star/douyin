@@ -188,10 +188,12 @@ def main() -> int:
     app.setOrganizationName("LocalTools")
     app.setStyle("Fusion")
     load_chinese_ui_font(app)
-    # 按持久化的主题应用样式（夜间/白天）。没存过就用夜间。
+    # 启动窗口固定浅色皮肤，不跟随主界面保存的夜间主题。
+    # 登录完成后再恢复用户主题，主界面仍按原偏好显示。
     from . import theme as _theme
     from .styles import build_stylesheet as _build_stylesheet
-    app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
+    _theme.set_override(_theme.LIGHT)
+    app.setStyleSheet(_build_stylesheet(_theme.LIGHT))
 
     icon_path = Path(__file__).parent / "assets" / "whale.ico"
     if icon_path.exists():
@@ -235,6 +237,9 @@ def main() -> int:
         act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
         if act.exec() != 1:
             return 0
+        # 登录结束，恢复主界面用户保存的日夜主题。
+        _theme.clear_override()
+        app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
         # 启动窗口抓到的公告，主窗口侧边栏顶部接着滚同一条
         notice_text = getattr(act, "notice_text", "") or ""
         ok, msg = kauth.check_server_time()

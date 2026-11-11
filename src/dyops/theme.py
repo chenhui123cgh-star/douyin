@@ -16,6 +16,10 @@ _KEY = "theme"
 LIGHT = "light"
 DARK = "dark"
 
+# 启动窗口固定使用浅色皮肤，不读取主界面保存的夜间偏好。
+# 登录完成前临时覆盖，主界面创建前清除并恢复用户主题。
+_OVERRIDE = None
+
 
 # 浅色/深色下组件级动态色（这些颜色无法只靠 QSS 全局覆盖，需要代码里读）。
 # key 语义：bg=页面背景, card=卡片底, card_border=卡片边, text=主文字,
@@ -76,8 +80,22 @@ def _settings() -> QSettings:
 
 def current_theme() -> str:
     """读取当前主题。没存过就用夜间模式（软件默认皮肤）。"""
+    if _OVERRIDE is not None:
+        return _OVERRIDE
     value = str(_settings().value(_KEY, DARK) or "").strip().lower()
     return value if value in (LIGHT, DARK) else DARK
+
+
+def set_override(theme: str) -> None:
+    """临时覆盖当前主题，不写入设置；用于启动窗口固定浅色。"""
+    global _OVERRIDE
+    _OVERRIDE = theme if theme in (LIGHT, DARK) else None
+
+
+def clear_override() -> None:
+    """清除临时主题覆盖，恢复用户保存的主题。"""
+    global _OVERRIDE
+    _OVERRIDE = None
 
 
 def set_theme(theme: str) -> None:
