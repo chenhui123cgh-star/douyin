@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -30,7 +30,40 @@ from . import proxy as proxy_module
 from .database import Database
 from . import hardware
 from . import ai_keywords
-from .ui_common import CardGlyph, card_head, show_confirm_dialog, show_floating_toast
+from .ui_common import (
+    CardGlyph,
+    FlowLayout,
+    LivePill,
+    card_head,
+    line_icon,
+    show_confirm_dialog,
+    show_floating_toast,
+)
+from . import theme
+
+
+_SETTINGS_ICONS = {
+    "check": '<path d="m5 12 4 4 10-10"/>',
+    "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
+    "plus": '<path d="M12 5v14"/><path d="M5 12h14"/>',
+    "download": '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>',
+    "shield": (
+        '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6Z"/>'
+        '<path d="m9 12 2 2 4-4"/>'
+    ),
+    "trash": (
+        '<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'
+        '<path d="M6 7l1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>'
+    ),
+    "users": (
+        '<circle cx="9" cy="8" r="2.5"/><path d="M4 18c0-3 2-5 5-5"/>'
+        '<circle cx="17" cy="9" r="2"/><path d="M14 18c0-2 1.5-4 3-4"/>'
+    ),
+    "wifi": (
+        '<path d="M3 9a15 15 0 0 1 18 0"/><path d="M6.5 12.5a10 10 0 0 1 11 0"/>'
+        '<path d="M10 16a5 5 0 0 1 4 0"/><circle cx="12" cy="19" r="1"/>'
+    ),
+}
 
 
 def _format_time_text(raw) -> str:
@@ -80,6 +113,8 @@ class SettingsPage(QWidget):
         heading_row.addWidget(subtitle)
         heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         heading_row.addStretch(1)
+        self.settings_pill = LivePill("全局配置")
+        heading_row.addWidget(self.settings_pill)
         root.addLayout(heading_row)
 
         self.tabs = QTabWidget()
@@ -146,8 +181,7 @@ class SettingsPage(QWidget):
         form.addRow("网络超时（秒）", self.proxy_timeout)
         fetch_lay.addLayout(form)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        btn_row = FlowLayout(spacing=8)
         self.fetch_btn = QPushButton("提取 IP")
         self.fetch_btn.setObjectName("primaryButton")
         self.add_proxy_btn = QPushButton("手动添加")
@@ -165,7 +199,6 @@ class SettingsPage(QWidget):
         self.delete_proxy_btn.setObjectName("secondaryButton")
         btn_row.addWidget(self.fetch_btn)
         btn_row.addWidget(self.add_proxy_btn)
-        btn_row.addStretch(1)
         btn_row.addWidget(self.verify_all_btn)
         btn_row.addWidget(self.assign_proxy_btn)
         btn_row.addWidget(self.delete_proxy_btn)
@@ -181,6 +214,9 @@ class SettingsPage(QWidget):
             ["代理地址", "类型", "状态", "延迟", "最后验证"]
         )
         self.proxy_table.verticalHeader().setVisible(False)
+        self.proxy_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         self.proxy_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.proxy_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -214,12 +250,23 @@ class SettingsPage(QWidget):
         proxy_title = QLabel("代理池")
         proxy_title.setObjectName("panelTitle")
         proxy_head.addWidget(proxy_title)
-        proxy_note = QLabel("地址、类型、状态与延迟")
+        proxy_note = QLabel("0 个 · 0 个可用")
         proxy_note.setObjectName("cardNote")
+        self.proxy_note = proxy_note
         proxy_head.addWidget(proxy_note)
         proxy_head.addStretch(1)
+        self.proxy_refresh_button = QPushButton("刷新")
+        self.proxy_refresh_button.setObjectName("secondaryButton")
+        self.proxy_refresh_button.setFixedSize(74, 28)
+        self.proxy_refresh_button.setToolTip("重新读取代理池")
+        self.proxy_refresh_button.clicked.connect(self._load_proxies)
+        proxy_head.addWidget(self.proxy_refresh_button)
         proxy_lay.addLayout(proxy_head)
         proxy_lay.addWidget(self.proxy_table, 1)
+        proxy_hint = QLabel("右键可复制地址、单独验证或分配给选中账号。")
+        proxy_hint.setObjectName("cardNote")
+        proxy_hint.setWordWrap(True)
+        proxy_lay.addWidget(proxy_hint)
         t1.addWidget(proxy_card, 23)
 
         self.tabs.addTab(tab1, "代理")
@@ -275,10 +322,10 @@ class SettingsPage(QWidget):
         auto_lay.addLayout(aform)
         auto_lay.addWidget(atip)
         auto_save_row = QHBoxLayout()
-        auto_save_row.addStretch(1)
         self.save_auto_btn = QPushButton("保存自动验证设置")
         self.save_auto_btn.setObjectName("primaryButton")
         auto_save_row.addWidget(self.save_auto_btn)
+        auto_save_row.addStretch(1)
         auto_lay.addLayout(auto_save_row)
         run_left.addWidget(auto_card)
 
@@ -304,10 +351,10 @@ class SettingsPage(QWidget):
         mtip.setWordWrap(True)
         mute_lay.addWidget(mtip)
         mute_save_row = QHBoxLayout()
-        mute_save_row.addStretch(1)
         self.save_mute_btn = QPushButton("保存声音设置")
         self.save_mute_btn.setObjectName("primaryButton")
         mute_save_row.addWidget(self.save_mute_btn)
+        mute_save_row.addStretch(1)
         mute_lay.addLayout(mute_save_row)
         run_left.addWidget(mute_card)
 
@@ -366,10 +413,10 @@ class SettingsPage(QWidget):
         self.recommend_parallel_btn = QPushButton("按本机重算推荐值")
         self.recommend_parallel_btn.setObjectName("secondaryButton")
         p_row.addWidget(self.recommend_parallel_btn)
-        p_row.addStretch(1)
         self.save_parallel_btn = QPushButton("保存")
         self.save_parallel_btn.setObjectName("primaryButton")
         p_row.addWidget(self.save_parallel_btn)
+        p_row.addStretch(1)
         p_lay.addLayout(p_row)
         run_left.addWidget(parallel_card)
 
@@ -406,7 +453,6 @@ class SettingsPage(QWidget):
         self.ai_fetch_models_btn = QPushButton("获取模型")
         self.ai_fetch_models_btn.setObjectName("secondaryButton")
         self.ai_fetch_models_btn.setToolTip("按当前 Key 拉取可用模型，选中后再保存")
-        model_row.addWidget(self.ai_fetch_models_btn)
         ai_form.addRow("API Key", self.ai_key_input)
         ai_form.addRow("接口地址", self.ai_base_input)
         ai_form.addRow("模型", model_row)
@@ -432,18 +478,18 @@ class SettingsPage(QWidget):
 
         ai_row = QHBoxLayout()
         ai_row.setSpacing(8)
+        ai_row.addWidget(self.ai_fetch_models_btn)
         self.ai_test_btn = QPushButton("测试连接")
         self.ai_test_btn.setObjectName("secondaryButton")
         ai_row.addWidget(self.ai_test_btn)
-        ai_row.addStretch(1)
         self.ai_save_btn = QPushButton("保存 AI 设置")
         self.ai_save_btn.setObjectName("primaryButton")
         ai_row.addWidget(self.ai_save_btn)
-        ai_lay.addLayout(ai_row)
         self.ai_status = QLabel("")
         self.ai_status.setObjectName("mutedLabel")
         self.ai_status.setWordWrap(True)
-        ai_lay.addWidget(self.ai_status)
+        ai_row.addWidget(self.ai_status, 1)
+        ai_lay.addLayout(ai_row)
         self.tabs.addTab(tab3, "运行")
 
         # AI 配置独立成一个页签，避免和运行参数混在一起
@@ -498,6 +544,35 @@ class SettingsPage(QWidget):
         self.parallel_check.toggled.connect(self._sync_parallel_state)
         # 未加载设置前先按「未勾选」处理，避免一开始就能改一个不生效的值
         self._sync_parallel_state()
+        self._apply_action_icons()
+
+    def _apply_action_icons(self) -> None:
+        """设置页所有操作按钮按 B 补线性图标，主按钮白、次要/危险按钮取语义色。"""
+        accent = theme.color("accent")
+        danger = theme.color("danger")
+        muted = theme.color("muted")
+        for button, body, color in (
+            (self.save_global_btn, _SETTINGS_ICONS["check"], "#ffffff"),
+            (self.fetch_btn, _SETTINGS_ICONS["download"], "#ffffff"),
+            (self.add_proxy_btn, _SETTINGS_ICONS["plus"], accent),
+            (self.verify_all_btn, _SETTINGS_ICONS["shield"], accent),
+            (self.assign_proxy_btn, _SETTINGS_ICONS["users"], accent),
+            (self.delete_proxy_btn, _SETTINGS_ICONS["trash"], danger),
+            (self.proxy_refresh_button, _SETTINGS_ICONS["refresh"], accent),
+            (self.save_auto_btn, _SETTINGS_ICONS["check"], "#ffffff"),
+            (self.save_mute_btn, _SETTINGS_ICONS["check"], "#ffffff"),
+            (self.recommend_parallel_btn, _SETTINGS_ICONS["refresh"], accent),
+            (self.save_parallel_btn, _SETTINGS_ICONS["check"], "#ffffff"),
+            (self.ai_fetch_models_btn, _SETTINGS_ICONS["refresh"], accent),
+            (self.ai_test_btn, _SETTINGS_ICONS["wifi"], accent),
+            (self.ai_save_btn, _SETTINGS_ICONS["check"], "#ffffff"),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+        self.settings_pill.refresh_theme()
 
     def _sync_ai_card_tab(self, index: int) -> None:
         """运行页右列和 AI 页共用同一张 AI 卡，切页时移动，避免复制控件。"""
@@ -523,6 +598,12 @@ class SettingsPage(QWidget):
         self.load_settings()
         # 代理列表也要从库里读出来（表格 + 全局下拉 + 账号页下拉都靠它）
         self._load_proxies()
+        try:
+            self.settings_pill.set_text(
+                "全局配置 · {} 个账号".format(len(database.list_accounts()))
+            )
+        except Exception:
+            self.settings_pill.set_text("全局配置")
 
     def load_settings(self) -> None:
         if self._database is None:
@@ -741,6 +822,8 @@ class SettingsPage(QWidget):
     def _refresh_proxy_table(self) -> None:
         rows = getattr(self, "_proxy_rows", []) or []
         status_text = {"alive": "可用", "dead": "失效", "unknown": "未验证"}
+        alive = sum(1 for row in rows if str(row.get("status") or "") == "alive")
+        self.proxy_note.setText("{} 个 · {} 个可用".format(len(rows), alive))
         self.proxy_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             latency = int(row.get("latency_ms") or 0)
@@ -775,6 +858,15 @@ class SettingsPage(QWidget):
         super().resizeEvent(event)
         # 布局算完之前 viewport().rect() 还是旧尺寸，延到下一轮事件再摆位置
         QTimer.singleShot(0, self._sync_proxy_empty_hint)
+        QTimer.singleShot(0, self._sync_proxy_columns)
+
+    def _sync_proxy_columns(self) -> None:
+        """窄窗口下收起「延迟/最后验证」，避免代理表出现横向滚动条。"""
+        if not hasattr(self, "proxy_table"):
+            return
+        narrow = self.proxy_table.viewport().width() < 420
+        for column in (3, 4):
+            self.proxy_table.setColumnHidden(column, narrow)
 
     def _selected_proxy_addresses(self) -> List[str]:
         """取表格里选中的代理地址（按行去重，保持顺序）。"""

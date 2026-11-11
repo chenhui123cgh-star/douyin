@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -17,10 +17,30 @@ from .ui_common import (
     STATUS_LABELS,
     CardGlyph,
     LivePill,
+    PillBadge,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
     status_color,
+    style_menu,
 )
+
+
+_BUTTON_ICONS = {
+    "key": (
+        '<circle cx="7" cy="12" r="4"/>'
+        '<path d="M11 12h10"/><path d="M18 12v3"/><path d="M15 12v2"/>'
+    ),
+    "upload": (
+        '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/>'
+        '<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'
+    ),
+    "trash": (
+        '<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'
+        '<path d="M6 7l1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>'
+    ),
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+}
 
 
 class AccountsPage(QWidget):
@@ -72,7 +92,8 @@ class AccountsPage(QWidget):
         root.addLayout(heading_row)
 
         toolbar = QWidget()
-        toolbar.setStyleSheet("background:transparent;")
+        toolbar.setObjectName("accountsToolbar")
+        toolbar.setStyleSheet("QWidget#accountsToolbar { background: transparent; }")
         toolbar_layout = QHBoxLayout(toolbar)
         toolbar_layout.setContentsMargins(0, 0, 0, 0)
         toolbar_layout.setSpacing(8)
@@ -86,6 +107,7 @@ class AccountsPage(QWidget):
         self.cookie_button.setToolTip("粘贴浏览器里复制出来的 Cookie，免扫码登录")
         self.cookie_button.clicked.connect(self._request_cookie_import)
         self.delete_button = QPushButton("删除账号")
+        self.delete_button.setObjectName("dangerButton")
         self.delete_button.clicked.connect(self._request_delete)
         self.stop_button = QPushButton("停止当前操作")
         self.stop_button.clicked.connect(self.stop_requested)
@@ -93,6 +115,7 @@ class AccountsPage(QWidget):
 
         # 顶栏只留核心入口；校验/批量开关/刷新都进了右键菜单，验证入口进了状态列。
         # 宽度按文字实际需要来，不写死数字，避免窄窗口下按钮互相压盖被截断。
+        self._apply_button_icons()
         for button in (
             self.login_button,
             self.cookie_button,
@@ -175,6 +198,17 @@ class AccountsPage(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         panel_layout.addWidget(self.table)
+        pager = QHBoxLayout()
+        pager.setContentsMargins(0, 0, 0, 0)
+        pager.setSpacing(8)
+        self._pager_summary = QLabel("共 0 个账号")
+        self._pager_summary.setObjectName("cardNote")
+        pager.addWidget(self._pager_summary, 1)
+        self._pager_pending = PillBadge("待验证 0", "neutral")
+        self._pager_expired = PillBadge("已过期 0", "bad")
+        pager.addWidget(self._pager_pending)
+        pager.addWidget(self._pager_expired)
+        panel_layout.addLayout(pager)
         root.addWidget(panel, 1)
 
         pool_card = QFrame()
@@ -261,8 +295,23 @@ class AccountsPage(QWidget):
                 % theme.color(tone)
             )
 
+    def _apply_button_icons(self) -> None:
+        """工具栏按钮补 B 的线性图标，颜色跟随当前主题。"""
+        muted = theme.color("muted")
+        accent = theme.color("accent")
+        danger = theme.color("danger")
+        for button, body, color in (
+            (self.login_button, _BUTTON_ICONS["key"], "#ffffff"),
+            (self.cookie_button, _BUTTON_ICONS["upload"], accent),
+            (self.delete_button, _BUTTON_ICONS["trash"], danger),
+            (self.stop_button, _BUTTON_ICONS["stop"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
     def refresh_theme(self) -> None:
         """主题切换时只重算表格里的语义色，不重载账号数据。"""
+        self._apply_button_icons()
         muted = QColor(theme.color("muted"))
         accent = theme.color("accent")
         self._op_badge.setStyleSheet(
@@ -276,6 +325,8 @@ class AccountsPage(QWidget):
             "background:transparent;color:%s;font-size:10px;font-weight:600;" % accent
         )
         self._count_pill.refresh_theme()
+        self._pager_pending.refresh_theme()
+        self._pager_expired.refresh_theme()
         self._update_pool()
         for row, account in enumerate(self._accounts):
             if row >= self.table.rowCount():
@@ -296,7 +347,26 @@ class AccountsPage(QWidget):
             1 for account in accounts
             if account.session_status == SessionStatus.VALID.value
         )
+        enabled_count = sum(1 for account in accounts if account.enabled)
+        pending_count = sum(
+            1 for account in accounts
+            if account.session_status in (
+                SessionStatus.UNKNOWN.value,
+                SessionStatus.NEEDS_HUMAN.value,
+            )
+        )
+        expired_count = sum(
+            1 for account in accounts
+            if account.session_status == SessionStatus.EXPIRED.value
+        )
         self._count_pill.set_text(f"{len(accounts)} 个账号 · {valid_count} 个可用")
+        self._pager_summary.setText(
+            f"共 {len(accounts)} 个账号 · {enabled_count} 个启用 · {valid_count} 个有效会话"
+        )
+        self._pager_pending.set_text(f"待验证 {pending_count}")
+        self._pager_pending.setVisible(bool(pending_count))
+        self._pager_expired.set_text(f"已过期 {expired_count}")
+        self._pager_expired.setVisible(bool(expired_count))
         self.table.setRowCount(len(accounts))
         row_to_select = -1
         for row, account in enumerate(accounts):
@@ -571,6 +641,7 @@ class AccountsPage(QWidget):
 
     def _show_context_menu(self, pos) -> None:
         menu = QMenu(self)
+        style_menu(menu)
         selected = self.table.selectedItems()
         rows = sorted({idx.row() for idx in selected})
 

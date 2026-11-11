@@ -46,7 +46,7 @@ class VideoFilterTests(unittest.TestCase):
     def test_no_filter_shows_everything(self):
         self.assertEqual(self.page.result_table.rowCount(), 5)
         self.assertEqual(len(self.page.visible_result_ids()), 5)
-        self.assertIn("累计 5 条", self.page.result_count_label.text())
+        self.assertIn("共 5 条 · 当前显示 5 条", self.page.result_count_label.text())
 
     def test_threshold_1_drops_zero_comment_videos(self):
         self.page.min_comment_spin.setValue(1)
@@ -57,7 +57,7 @@ class VideoFilterTests(unittest.TestCase):
             ["1", "2", "3"],
         )
         self.assertEqual(len(self.page.visible_result_ids()), 3)
-        self.assertIn("筛选 3/5", self.page.result_count_label.text())
+        self.assertIn("共 5 条 · 当前显示 3 条", self.page.result_count_label.text())
 
     def test_threshold_filters_by_comment_count(self):
         self.page.min_comment_spin.setValue(50)

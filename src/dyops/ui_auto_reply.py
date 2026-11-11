@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QMenu,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import theme
 from .auto_reply_store import (
     AUTO_REPLY_LIMITS,
     REPLY_STATE_LABELS,
@@ -36,9 +37,27 @@ from .ui_common import (
     CardGlyph,
     CollectionLogPanel,
     FlowLayout,
+    LivePill,
+    PillBadge,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
+    style_menu,
 )
+
+
+_REPLY_ICONS = {
+    "play": '<path d="M7 5v14l11-7Z"/>',
+    "pause": (
+        '<rect x="7" y="5" width="3" height="14" rx="1"/>'
+        '<rect x="14" y="5" width="3" height="14" rx="1"/>'
+    ),
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "user": (
+        '<circle cx="12" cy="8" r="3.4"/>'
+        '<path d="M5 19c.5-4 3-6 7-6s6.5 2 7 6"/>'
+    ),
+}
 
 
 RECORD_COLUMNS = ("序号", "时间", "账号", "会话用户", "对方消息", "回复内容", "状态", "备注")
@@ -242,6 +261,8 @@ class AutoReplyPage(QWidget):
         page_head.addWidget(page_subtitle)
         page_head.setAlignment(page_subtitle, Qt.AlignmentFlag.AlignBottom)
         page_head.addStretch(1)
+        self.header_pill = LivePill("0 个账号已选 · 今日已回复 0")
+        page_head.addWidget(self.header_pill)
         root.addLayout(page_head)
 
         controls = QFrame()
@@ -261,14 +282,8 @@ class AutoReplyPage(QWidget):
         card_note.setObjectName("cardNote")
         card_head.addWidget(card_note)
         card_head.addStretch(1)
-        form.addLayout(card_head)
-
-        heading = QHBoxLayout()
-        heading.setSpacing(12)
-        self.status_label = QLabel("未运行")
-        self.status_label.setObjectName("statusBand")
-        heading.addWidget(self.status_label)
-        heading.addStretch(1)
+        self.status_badge = PillBadge("未运行", "neutral")
+        card_head.addWidget(self.status_badge)
         self.select_all_button = QPushButton("全选")
         self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
         self.clear_button = QPushButton("清空")
@@ -278,8 +293,12 @@ class AutoReplyPage(QWidget):
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
             button.setFixedSize(52, 30)
-            heading.addWidget(button)
-        heading.addSpacing(6)
+            card_head.addWidget(button)
+        form.addLayout(card_head)
+
+        heading = QHBoxLayout()
+        heading.setSpacing(12)
+        heading.addStretch(1)
         self.pause_button = QPushButton("暂停")
         self.pause_button.setObjectName("secondaryButton")
         self.pause_button.setEnabled(False)
@@ -310,29 +329,34 @@ class AutoReplyPage(QWidget):
         account_row.addWidget(self.account_area, 1)
         self.picker_button = QPushButton("选择账号")
         self.picker_button.setObjectName("secondaryButton")
-        self.picker_button.setFixedSize(104, 30)
+        self.picker_button.setFixedSize(116, 30)
         self.picker_button.setToolTip("勾选要监控的账号")
         self.picker_button.clicked.connect(self._open_account_picker)
         account_row.addWidget(self.picker_button, 0, Qt.AlignmentFlag.AlignVCenter)
         form.addLayout(account_row)
+        self._apply_action_icons()
         self._checked_ids: set = set()
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
+        template_box = QVBoxLayout()
+        template_box.setSpacing(4)
         template_label = QLabel("回复话术")
         template_label.setObjectName("fieldLabel")
-        template_label.setMinimumWidth(64)
-        template_row.addWidget(template_label)
+        template_box.addWidget(template_label)
         self.template_combo = QComboBox()
         self.template_combo.setMinimumWidth(220)
         self.template_combo.currentIndexChanged.connect(self._refresh_template_hint)
-        template_row.addWidget(self.template_combo)
+        template_box.addWidget(self.template_combo)
+        template_row.addLayout(template_box)
         self.template_hint = QLabel("话术取自「私信内容」的模板，一行一条，逐条随机发送。")
         self.template_hint.setObjectName("mutedLabel")
-        template_row.addWidget(self.template_hint, 1)
+        template_row.addWidget(
+            self.template_hint, 1, Qt.AlignmentFlag.AlignBottom
+        )
         self.today_label = QLabel("今日已回复 0 条")
         self.today_label.setObjectName("resultCountLabel")
-        template_row.addWidget(self.today_label)
+        template_row.addWidget(self.today_label, 0, Qt.AlignmentFlag.AlignBottom)
         form.addLayout(template_row)
 
 
@@ -357,12 +381,10 @@ class AutoReplyPage(QWidget):
         records_head.addStretch(1)
         self.record_count_label = QLabel("共 0 条")
         self.record_count_label.setObjectName("resultCountLabel")
-        records_head.addWidget(self.record_count_label)
         self.clear_records_button = QPushButton("清空记录")
         self.clear_records_button.setObjectName("secondaryButton")
         self.clear_records_button.setFixedHeight(26)
         self.clear_records_button.clicked.connect(self._clear_records)
-        records_head.addWidget(self.clear_records_button)
         form.addLayout(records_head)
 
         self.record_table = QTableWidget(0, len(RECORD_COLUMNS))
@@ -371,12 +393,19 @@ class AutoReplyPage(QWidget):
         # 「对方消息」「回复内容」两列吃剩余宽度：其余列固定窄宽，
         # 合计一定小于面板宽度，所以永远不出现横向滚动条。
         # 序号要放得下三位数、时间要放得下「2026-10-31 10:28:18」（实测需 153px）。
-        _configure_table(self.record_table, (56, 156, 100, 118, 200, 200, 64, 112))
+        _configure_table(self.record_table, (56, 156, 112, 124, 200, 200, 64, 112))
         record_header = self.record_table.horizontalHeader()
         for column in (4, 5):
             record_header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         _install_context_menu(self.record_table, self._record_table_menu)
         form.addWidget(self.record_table, 1)
+        records_pager = QHBoxLayout()
+        records_pager.setContentsMargins(0, 6, 0, 0)
+        records_pager.setSpacing(8)
+        records_pager.addStretch(1)
+        records_pager.addWidget(self.record_count_label)
+        records_pager.addWidget(self.clear_records_button)
+        form.addLayout(records_pager)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致），
         # 不浮动、不遮挡表格，也不会因为切页丢失上下文。
@@ -406,6 +435,41 @@ class AutoReplyPage(QWidget):
         }
         self._rebuild_account_rows()
         self.refresh_template_choices()
+        self._update_header_pill()
+
+    def _update_header_pill(self) -> None:
+        if not hasattr(self, "header_pill"):
+            return
+        selected = len(getattr(self, "_checked_ids", set()))
+        today = 0
+        database = getattr(self, "database", None)
+        if database is not None:
+            try:
+                today = database.auto_reply_today_count()
+            except Exception:
+                today = 0
+        self.header_pill.set_text(
+            "{} 个账号已选 · 今日已回复 {}".format(selected, today)
+        )
+
+    def _apply_action_icons(self) -> None:
+        """开始/暂停/停止/选择账号按 B 补线性图标，颜色跟随主题。"""
+        accent = theme.color("accent")
+        muted = theme.color("muted")
+        for button, body, color in (
+            (self.start_button, _REPLY_ICONS["play"], "#ffffff"),
+            (self.pause_button, _REPLY_ICONS["pause"], accent),
+            (self.stop_button, _REPLY_ICONS["stop"], accent),
+            (self.picker_button, _REPLY_ICONS["user"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+        self.header_pill.refresh_theme()
+        if hasattr(self, "status_badge"):
+            self.status_badge.refresh_theme()
 
     def refresh_template_choices(self) -> None:
         if self.database is None:
@@ -475,7 +539,8 @@ class AutoReplyPage(QWidget):
         self.picker_button.setToolTip(
             "自动回复运行中，账号与配置已锁定；停止后可修改" if busy else "勾选要监控的账号"
         )
-        self.status_label.setText("运行中" if busy else "未运行")
+        self.status_badge.set_text("运行中" if busy else "未运行")
+        self.status_badge.set_tone("ok" if busy else "neutral")
         if message:
             self.operation_status.setText(message)
             self.operation_status.setVisible(True)
@@ -499,7 +564,8 @@ class AutoReplyPage(QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.setText("停止中…")
         self.pause_button.setEnabled(False)
-        self.status_label.setText("停止中")
+        self.status_badge.set_text("停止中")
+        self.status_badge.set_tone("warn")
 
     def show_log(self) -> None:
         self.log_panel.show()
@@ -516,12 +582,14 @@ class AutoReplyPage(QWidget):
             "自动回复结束：已回复 {}，跳过 {}，失败 {}。".format(replied, skipped, failed)
         )
         self.set_busy(False)
-        self.status_label.setText("已停止")
+        self.status_badge.set_text("已停止")
+        self.status_badge.set_tone("neutral")
         self.refresh_records()
 
     def pause_toggle_label(self, paused: bool) -> None:
         self.pause_button.setText("继续" if paused else "暂停")
-        self.status_label.setText("已暂停" if paused else "运行中")
+        self.status_badge.set_text("已暂停" if paused else "运行中")
+        self.status_badge.set_tone("warn" if paused else "ok")
 
     def refresh_records(self) -> None:
         if self.database is None:
@@ -550,6 +618,7 @@ class AutoReplyPage(QWidget):
             self.today_label.setText("今日已回复 {} 条".format(self.database.auto_reply_today_count()))
         except Exception:
             pass
+        self._update_header_pill()
 
     def _auto_refresh(self) -> None:
         """定时回调：只在运行中重读数据，避免空转刷库。"""
@@ -587,6 +656,7 @@ class AutoReplyPage(QWidget):
         self.start_requested.emit(self.start_payload())
 
     def _rebuild_account_rows(self) -> None:
+        self._update_header_pill()
         while self.account_layout.count():
             item = self.account_layout.takeAt(0)
             widget = item.widget()
@@ -717,6 +787,7 @@ class AutoReplyPage(QWidget):
         if self.database is None:
             return
         menu = QMenu(self)
+        style_menu(menu)
         delete_action = menu.addAction("删除选中记录")
         menu.addSeparator()
         clear_action = menu.addAction("清空全部回复记录")

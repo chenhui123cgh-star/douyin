@@ -2052,17 +2052,18 @@ class EdgeBrowserService:
                                 duplicate_count=total_duplicate,
                                 storage_state=context.storage_state(),
                             )
-                            grew = False
-                            while collector.batches:
-                                batch = collector.batches.pop(0)
-                                keyword_received += len(batch)
-                                if max_count and keyword_inserted >= max_count:
-                                    stop_reason = "max_count"
-                                    break
-                                # 不按「新增预算」预截断：重复项会占名额，把尾部
-                                # 数据从队列里丢掉、本轮及以后都不再被消费。整包
-                                # 交给 on_batch，插入后统一判断是否达到上限。
-                                inserted, duplicate = on_batch(keyword, batch)
+
+                        grew = False
+                        while collector.batches:
+                            batch = collector.batches.pop(0)
+                            keyword_received += len(batch)
+                            if max_count and keyword_inserted >= max_count:
+                                stop_reason = "max_count"
+                                break
+                            # 不按「新增预算」预截断：重复项会占名额，把尾部
+                            # 数据从队列里丢掉、本轮及以后都不再被消费。整包
+                            # 交给 on_batch，插入后统一判断是否达到上限。
+                            inserted, duplicate = on_batch(keyword, batch)
                             keyword_inserted += inserted
                             keyword_duplicate += duplicate
                             total_inserted += inserted

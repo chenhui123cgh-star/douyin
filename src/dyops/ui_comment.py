@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, QSettings, Signal, QUrl
+from PySide6.QtCore import QSize, Qt, QSettings, Signal, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -18,10 +18,23 @@ from .ui_common import (
     CardGlyph,
     CollectionLogPanel,
     ConfirmDialog,
+    LivePill,
+    PillBadge,
     _TickCheckBox,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
+    style_menu,
 )
+
+
+_COMMENT_ICONS = {
+    "filter": '<path d="M4 4h16l-6 8v6l-4 2v-8Z"/>',
+    "download": '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>',
+    "play": '<path d="M7 5v14l11-7Z"/>',
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
+}
 
 
 class CommentCollectionPage(QWidget):
@@ -125,6 +138,8 @@ class CommentCollectionPage(QWidget):
         heading_row.addWidget(subtitle)
         heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         heading_row.addStretch(1)
+        self.header_pill = LivePill("已采 0 条 · 队列 0")
+        heading_row.addWidget(self.header_pill)
         root.addLayout(heading_row)
         self.result_table = QTableWidget(0, 15)
         self.result_table.setHorizontalHeaderLabels(
@@ -181,51 +196,59 @@ class CommentCollectionPage(QWidget):
 
         controls_layout = QHBoxLayout()
         controls_layout.setSpacing(10)
-        limit_row = QHBoxLayout()
-        limit_row.setSpacing(7)
-        limit_row.addWidget(QLabel("评论上限"))
+        limit_box = QVBoxLayout()
+        limit_box.setSpacing(4)
+        limit_label = QLabel("评论上限")
+        limit_label.setObjectName("fieldLabel")
+        limit_box.addWidget(limit_label)
         self.limit_input = QLineEdit("300")
-        self.limit_input.setFixedWidth(64)
-        limit_row.addWidget(self.limit_input)
-        options_column = QVBoxLayout()
-        options_column.setContentsMargins(0, 0, 0, 0)
-        options_column.setSpacing(0)
+        self.limit_input.setFixedSize(64, 32)
+        limit_box.addWidget(self.limit_input)
+        controls_layout.addLayout(limit_box)
         self.replies_option = _TickCheckBox("采集二级评论")
         self.replies_option.setChecked(True)
         self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
-        options_column.addWidget(self.replies_option)
-        limit_row.addLayout(options_column)
-        controls_layout.addLayout(limit_row)
-        controls_layout.addWidget(QLabel("采集方式"))
+        controls_layout.addWidget(
+            self.replies_option, 0, Qt.AlignmentFlag.AlignBottom
+        )
+        mode_box = QVBoxLayout()
+        mode_box.setSpacing(4)
+        mode_label = QLabel("采集方式")
+        mode_label.setObjectName("fieldLabel")
+        mode_box.addWidget(mode_label)
         self.collection_mode = QComboBox()
         self.collection_mode.addItem("快速模式（一般）", "fast")
         self.collection_mode.addItem("全量模式（较慢）", "full")
-        self.collection_mode.setFixedWidth(142)
+        self.collection_mode.setFixedSize(142, 32)
         self.collection_mode.setToolTip(
             "快速模式保留当前评论采集流程；全量模式按正式版 8.0 的评论、用户资料和手机号接口链路执行，速度较慢。"
         )
         self.collection_mode.currentIndexChanged.connect(self._on_collection_mode_changed)
-        controls_layout.addWidget(self.collection_mode)
+        mode_box.addWidget(self.collection_mode)
+        controls_layout.addLayout(mode_box)
         self.configure_filter_button = QPushButton("配置筛选")
         self.configure_filter_button.setObjectName("secondaryButton")
         self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
-        controls_layout.addWidget(self.configure_filter_button)
+        controls_layout.addWidget(
+            self.configure_filter_button, 0, Qt.AlignmentFlag.AlignBottom
+        )
         self.export_button = QPushButton("导出表格")
         self.export_button.setObjectName("secondaryButton")
         self.export_button.setToolTip("按当前筛选导出 CSV；IP 属地填了哪里就只导哪里的评论")
-        controls_layout.addWidget(self.export_button)
+        controls_layout.addWidget(self.export_button, 0, Qt.AlignmentFlag.AlignBottom)
         # 开始运行 / 停止 / 刷新 跟导出表格同一行，贴右端对齐
         self.start_button = QPushButton("开始运行")
         self.start_button.setObjectName("primaryButton")
-        self.start_button.setFixedSize(96, 36)
+        self.start_button.setFixedSize(112, 32)
         self.stop_button = QPushButton("停止")
-        self.stop_button.setFixedSize(64, 36)
+        self.stop_button.setFixedSize(80, 32)
         self.stop_button.setVisible(False)
         self.refresh_button = QPushButton("刷新")
-        self.refresh_button.setFixedSize(64, 36)
-        controls_layout.addWidget(self.start_button)
-        controls_layout.addWidget(self.stop_button)
-        controls_layout.addWidget(self.refresh_button)
+        self.refresh_button.setFixedSize(80, 32)
+        self._apply_action_icons()
+        controls_layout.addWidget(self.start_button, 0, Qt.AlignmentFlag.AlignBottom)
+        controls_layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignBottom)
+        controls_layout.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignBottom)
         controls_layout.addStretch(1)
         top_card_layout.addLayout(controls_layout)
 
@@ -371,6 +394,8 @@ class CommentCollectionPage(QWidget):
         result_note.setObjectName("cardNote")
         result_head.addWidget(result_note)
         result_head.addStretch(1)
+        self.result_filter_badge = PillBadge("筛选后 0 条", "neutral")
+        result_head.addWidget(self.result_filter_badge)
         result_layout.addLayout(result_head)
         result_layout.addWidget(self.result_table, 1)
         root.addWidget(result_panel, 1)
@@ -398,15 +423,15 @@ class CommentCollectionPage(QWidget):
         self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_table.verticalHeader().hide()
-        self.queue_table.horizontalHeader().setStretchLastSection(True)
+        self.queue_table.horizontalHeader().setStretchLastSection(False)
         # 序号同样要放得下三位数，窄了会显示成「12…」
         self.queue_table.setColumnWidth(0, 56)
         # Keep the identifier and URL compact so status and comment count
         # remain visible in the queue card at the normal window width.
-        self.queue_table.setColumnWidth(1, 120)
-        self.queue_table.setColumnWidth(2, 110)
-        self.queue_table.setColumnWidth(3, 60)
-        self.queue_table.setColumnWidth(4, 50)
+        self.queue_table.setColumnWidth(1, 116)
+        self.queue_table.setColumnWidth(2, 126)
+        self.queue_table.setColumnWidth(3, 72)
+        self.queue_table.setColumnWidth(4, 54)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         bottom.addWidget(queue_panel, 2)
@@ -526,6 +551,34 @@ class CommentCollectionPage(QWidget):
         else:
             self.result_table.setRowCount(0)
             self._rendered_keys = set()
+        self._update_header_pill()
+
+    def _update_header_pill(self) -> None:
+        total = len(getattr(self, "_comment_rows", []) or [])
+        queued = self.queue_table.rowCount()
+        self.header_pill.set_text("已采 {} 条 · 队列 {}".format(total, queued))
+        shown = self.result_table.rowCount()
+        self.result_filter_badge.set_text("筛选后 {} 条".format(shown))
+
+    def _apply_action_icons(self) -> None:
+        """按 B 给采集参数行补线性图标，颜色跟随主题。"""
+        accent = _theme.color("accent")
+        danger = _theme.color("danger")
+        muted = _theme.color("muted")
+        for button, body, color in (
+            (self.configure_filter_button, _COMMENT_ICONS["filter"], accent),
+            (self.export_button, _COMMENT_ICONS["download"], accent),
+            (self.start_button, _COMMENT_ICONS["play"], "#ffffff"),
+            (self.stop_button, _COMMENT_ICONS["stop"], danger),
+            (self.refresh_button, _COMMENT_ICONS["refresh"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+        self.result_filter_badge.refresh_theme()
+        self.header_pill.refresh_theme()
 
     def _open_queue_video(self, row: int, column: int) -> None:
         item = self.queue_table.item(row, 2)
@@ -570,6 +623,7 @@ class CommentCollectionPage(QWidget):
         ):
             self.queue_table.selectRow(clicked.row())
         menu = QMenu(self)
+        style_menu(menu)
         open_video = menu.addAction("在浏览器中打开")
         copy_link = menu.addAction("复制视频链接")
         menu.addSeparator()
@@ -604,6 +658,7 @@ class CommentCollectionPage(QWidget):
         ):
             self.result_table.selectRow(clicked.row())
         menu = QMenu(self)
+        style_menu(menu)
         push_selected = menu.addAction("推送选中到私信任务")
         push_all = menu.addAction("推送当前结果到私信任务")
         push_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
@@ -721,6 +776,7 @@ class CommentCollectionPage(QWidget):
             self._fill_row(row_index, row, row_index + 1)
             self._rendered_keys.add(key)
             self._row_index_by_key[key] = row_index
+        self._update_header_pill()
 
     def _fill_row(self, row_index: int, row: Dict[str, object], sequence: object) -> None:
         timestamp = row.get("create_time") or 0

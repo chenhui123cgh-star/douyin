@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QItemSelectionModel, QThread, Qt, QUrl, Signal
+from PySide6.QtCore import QItemSelectionModel, QSize, QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -18,8 +18,29 @@ from .models import (
 from .ui_common import (
     CardGlyph,
     CollectionLogPanel,
+    LivePill,
+    TagRow,
+    line_icon,
     show_floating_toast,
+    style_menu,
 )
+
+
+_ACTION_ICONS = {
+    "play": '<path d="M7 5v14l11-7Z"/>',
+    "trash": (
+        '<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'
+        '<path d="M6 7l1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>'
+    ),
+    "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
+    "zap": '<path d="M13 2 4 14h7l-1 8 9-12h-7Z"/>',
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "shield": (
+        '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6Z"/>'
+        '<path d="m9 12 2 2 4-4"/>'
+    ),
+    "filter": '<path d="M4 4h16l-6 8v6l-4 2v-8Z"/>',
+}
 
 
 VIDEO_TASK_STATUS_LABELS = {
@@ -154,6 +175,8 @@ class VideoCollectionPage(QWidget):
         self.account_policy_label.setObjectName("accountPolicyHint")
         heading_row.addStretch(1)
         heading_row.addWidget(self.account_policy_label)
+        self.result_pill = LivePill("累计 0 条")
+        heading_row.addWidget(self.result_pill)
         form.addLayout(heading_row)
 
         # 上方两个卡片：左「采集目标」，右「采集规则」，等高、各占一半
@@ -181,12 +204,15 @@ class VideoCollectionPage(QWidget):
 
         self.keyword_input = QPlainTextEdit()
         self.keyword_input.setPlaceholderText("每行一个关键词，也可用逗号分隔")
-        self.keyword_input.setFixedHeight(110)
+        self.keyword_input.setFixedHeight(96)
         self.keyword_input.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self.keyword_input.textChanged.connect(self._sync_action_state)
         target_layout.addWidget(self.keyword_input)
+        self.keyword_tags = TagRow()
+        self.keyword_input.textChanged.connect(self._refresh_keyword_tags)
+        target_layout.addWidget(self.keyword_tags)
 
         target_actions = QHBoxLayout()
         target_actions.setSpacing(8)
@@ -196,13 +222,12 @@ class VideoCollectionPage(QWidget):
         self.start_button.setFixedSize(120, 34)
         self.clear_keywords_btn = QPushButton("清空")
         self.clear_keywords_btn.setObjectName("secondaryButton")
-        self.clear_keywords_btn.setFixedSize(64, 34)
+        self.clear_keywords_btn.setFixedSize(76, 34)
         self.clear_keywords_btn.setToolTip("清空关键词输入框")
         self.clear_keywords_btn.clicked.connect(self._clear_keywords)
         target_actions.addWidget(self.start_button)
         target_actions.addWidget(self.clear_keywords_btn)
         target_layout.addLayout(target_actions)
-        target_layout.addStretch(1)
 
         rules_card = QFrame()
         rules_card.setObjectName("collectionControls")
@@ -221,13 +246,20 @@ class VideoCollectionPage(QWidget):
         rules_note.setObjectName("cardNote")
         rules_head.addWidget(rules_note)
         rules_head.addStretch(1)
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.setObjectName("secondaryButton")
+        self.refresh_button.setFixedSize(72, 28)
+        self.refresh_button.setToolTip("重新读取当前采集设置")
+        rules_head.addWidget(self.refresh_button)
         rules_layout.addLayout(rules_head)
 
-        industry_row = QHBoxLayout()
-        industry_row.setSpacing(8)
+        industry_box = QVBoxLayout()
+        industry_box.setSpacing(4)
         industry_label = QLabel("所属行业")
         industry_label.setObjectName("fieldLabel")
-        industry_row.addWidget(industry_label)
+        industry_box.addWidget(industry_label)
+        industry_controls = QHBoxLayout()
+        industry_controls.setSpacing(8)
         self.industry_input = QLineEdit()
         self.industry_input.setFixedHeight(34)
         self.industry_input.setMinimumWidth(300)
@@ -240,10 +272,11 @@ class VideoCollectionPage(QWidget):
         self.suggest_btn.setEnabled(keyword_suggester is not None)
         self.suggest_btn.setToolTip("用 DeepSeek 按行业和客户画像推荐抖音搜索关键词")
         self.suggest_btn.clicked.connect(self._request_keywords)
-        industry_row.addWidget(self.industry_input)
-        industry_row.addWidget(self.suggest_btn)
-        industry_row.addStretch(1)
-        rules_layout.addLayout(industry_row)
+        industry_controls.addWidget(self.industry_input)
+        industry_controls.addWidget(self.suggest_btn)
+        industry_controls.addStretch(1)
+        industry_box.addLayout(industry_controls)
+        rules_layout.addLayout(industry_box)
 
         rules_layout.addSpacing(4)
         rule_row = QHBoxLayout()
@@ -296,6 +329,7 @@ class VideoCollectionPage(QWidget):
         interval_inputs.addWidget(self.min_interval_input)
         interval_inputs.addWidget(QLabel("至"))
         interval_inputs.addWidget(self.max_interval_input)
+        interval_inputs.addStretch(1)
         interval_box.addWidget(interval_label)
         interval_box.addLayout(interval_inputs)
         rule_row.addLayout(interval_box, 1)
@@ -305,17 +339,14 @@ class VideoCollectionPage(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.stop_button = QPushButton("停止")
-        self.stop_button.setFixedSize(72, 34)
+        self.stop_button.setFixedSize(80, 34)
         self.stop_button.setVisible(False)
         self.verify_button = QPushButton("继续验证")
-        self.verify_button.setFixedSize(88, 34)
+        self.verify_button.setFixedSize(100, 34)
         self.verify_button.setVisible(False)
-        self.refresh_button = QPushButton("刷新")
-        self.refresh_button.setFixedSize(64, 34)
         buttons.addStretch(1)
         buttons.addWidget(self.stop_button)
         buttons.addWidget(self.verify_button)
-        buttons.addWidget(self.refresh_button)
         rules_layout.addLayout(buttons)
         # 保留旧属性名，外部/测试按 layout.indexOf(...) 检查过布局
         self.controls_row = buttons
@@ -325,6 +356,8 @@ class VideoCollectionPage(QWidget):
 
         cards.addWidget(target_card, 10)
         cards.addWidget(rules_card, 11)
+        target_card.setFixedHeight(220)
+        rules_card.setFixedHeight(220)
         form.addLayout(cards)
 
         self.operation_status = QLabel("")
@@ -385,6 +418,12 @@ class VideoCollectionPage(QWidget):
             "只显示评论数达到这个数的视频。填 1 = 筛掉 0 评论；填 50 = 只留 50 条评论以上。"
         )
         count_row.addWidget(self.min_comment_spin)
+        self.filter_button = QPushButton("筛选")
+        self.filter_button.setObjectName("secondaryButton")
+        self.filter_button.setFixedSize(72, 28)
+        self.filter_button.setToolTip("按评论数下限筛选当前结果")
+        self.filter_button.clicked.connect(self._apply_result_filter)
+        count_row.addWidget(self.filter_button)
         self.reset_filter_button = QPushButton("重置")
         self.reset_filter_button.setObjectName("secondaryButton")
         self.reset_filter_button.setFixedSize(60, 28)
@@ -397,6 +436,13 @@ class VideoCollectionPage(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         count_row.addWidget(self.result_count_label)
+        self.result_refresh_button = QPushButton("刷新")
+        self.result_refresh_button.setObjectName("secondaryButton")
+        self.result_refresh_button.setFixedSize(74, 28)
+        self.result_refresh_button.setToolTip("重新读取视频结果")
+        self.result_refresh_button.clicked.connect(self.refresh_requested.emit)
+        count_row.addWidget(self.result_refresh_button)
+        self._apply_action_icons()
         result_layout.addLayout(count_row)
         self.min_comment_spin.valueChanged.connect(self._apply_result_filter)
         self.reset_filter_button.clicked.connect(lambda: self.min_comment_spin.setValue(0))
@@ -515,6 +561,27 @@ class VideoCollectionPage(QWidget):
             self.account_policy_label.setText("账号自动调度：暂无有效账号")
         self._sync_action_state()
 
+    def _apply_action_icons(self) -> None:
+        """按 B 给采集区按钮补线性图标，主按钮用白图标、其余用主题色。"""
+        accent = _theme.color("accent")
+        danger = _theme.color("danger")
+        muted = _theme.color("muted")
+        for button, body, color in (
+            (self.start_button, _ACTION_ICONS["play"], "#ffffff"),
+            (self.clear_keywords_btn, _ACTION_ICONS["trash"], accent),
+            (self.refresh_button, _ACTION_ICONS["refresh"], accent),
+            (self.suggest_btn, _ACTION_ICONS["zap"], "#ffffff"),
+            (self.stop_button, _ACTION_ICONS["stop"], danger),
+            (self.verify_button, _ACTION_ICONS["shield"], accent),
+            (self.filter_button, _ACTION_ICONS["filter"], accent),
+            (self.result_refresh_button, _ACTION_ICONS["refresh"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+
     def _clear_keywords(self) -> None:
         self.keyword_input.clear()
 
@@ -575,6 +642,9 @@ class VideoCollectionPage(QWidget):
     def normalized_keywords(self) -> List[str]:
         parts = re.split(r"[\r\n,，]+", self.keyword_input.toPlainText())
         return list(dict.fromkeys(item.strip() for item in parts if item.strip()))
+
+    def _refresh_keyword_tags(self, *_args) -> None:
+        self.keyword_tags.set_tags(self.normalized_keywords())
 
     def collection_config(self) -> Tuple[List[str], Dict[str, object]]:
         keywords = self.normalized_keywords()
@@ -671,10 +741,20 @@ class VideoCollectionPage(QWidget):
         self._render_result_rows(visible)
         if threshold:
             self.result_count_label.setText(
-                "筛选 {}/{} 条".format(len(visible), len(self._result_rows))
+                "共 {} 条 · 当前显示 {} 条".format(
+                    len(self._result_rows), len(visible)
+                )
+            )
+            self.result_pill.set_text(
+                "累计 {} 条 · 显示 {} 条".format(len(self._result_rows), len(visible))
             )
         else:
-            self.result_count_label.setText("累计 {} 条".format(len(self._result_rows)))
+            self.result_count_label.setText(
+                "共 {} 条 · 当前显示 {} 条".format(
+                    len(self._result_rows), len(visible)
+                )
+            )
+            self.result_pill.set_text("累计 {} 条".format(len(self._result_rows)))
 
     def visible_result_ids(self) -> List[str]:
         """当前筛选结果里的 aweme_id（推送用；没有筛选就是全部）。"""
@@ -822,7 +902,8 @@ class VideoCollectionPage(QWidget):
         if row >= 0 and not self.task_table.item(row, 1).isSelected():
             self.task_table.clearSelection()
             self.task_table.selectRow(row)
-        menu = QMenu(self.task_table)
+        menu = QMenu(self)
+        style_menu(menu)
         select_all_action = menu.addAction("全选全部记录")
         continue_action = menu.addAction("继续采集未完成关键词")
         delete_action = menu.addAction("删除选中记录")
@@ -851,7 +932,8 @@ class VideoCollectionPage(QWidget):
             self.result_table.clearSelection()
             self.result_table.selectRow(row)
         selected_rows = self.result_table.selectionModel().selectedRows()
-        menu = QMenu(self.result_table)
+        menu = QMenu(self)
+        style_menu(menu)
         select_all_action = menu.addAction("全选全部结果")
         menu.addSeparator()
         push_all_action = menu.addAction(

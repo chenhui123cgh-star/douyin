@@ -401,6 +401,33 @@ QPushButton#tagClose:hover {
     background: #d8e5f5;
 }
 
+QLabel#tagChip {
+    background: #eaf2ff;
+    color: #2563eb;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+QFrame#livePill {
+    background: #eaf2ff;
+    border: none;
+    border-radius: 11px;
+}
+
+QLabel#livePillDot {
+    background: #2563eb;
+    border-radius: 2px;
+}
+
+QLabel#livePillText {
+    background: transparent;
+    color: #2563eb;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
 #mutedLabel[validationWarning="true"] {
     color: #c0392b;
 }
@@ -445,8 +472,8 @@ QFrame#collectionControls {
 }
 
 #accountPolicyHint {
-    color: #1d4ed8;
-    font-size: 12px;
+    color: #647b99;
+    font-size: 10.5px;
     font-weight: 500;
 }
 

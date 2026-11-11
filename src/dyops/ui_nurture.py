@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QMenu,
@@ -36,9 +36,29 @@ from .ui_common import (
     CardGlyph,
     CollectionLogPanel,
     FlowLayout,
+    LivePill,
+    PillBadge,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
+    style_menu,
 )
+
+from . import theme
+
+
+_NURTURE_ICONS = {
+    "play": '<path d="M7 5v14l11-7Z"/>',
+    "pause": (
+        '<rect x="7" y="5" width="3" height="14" rx="1"/>'
+        '<rect x="14" y="5" width="3" height="14" rx="1"/>'
+    ),
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "user": (
+        '<circle cx="12" cy="8" r="3.4"/>'
+        '<path d="M5 19c.5-4 3-6 7-6s6.5 2 7 6"/>'
+    ),
+}
 
 
 RUN_COLUMNS = ("序号", "开始时间", "账号", "模式", "状态", "视频", "点赞", "收藏", "评论", "主页", "原因")
@@ -86,18 +106,18 @@ class NurtureConfigDialog(QDialog):
         hint.setObjectName("mutedLabel")
         root.addWidget(hint)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(8)
-        mode_row.addWidget(_field_label("养号模式"))
+        mode_box = QVBoxLayout()
+        mode_box.setContentsMargins(0, 0, 0, 0)
+        mode_box.setSpacing(4)
+        mode_box.addWidget(_field_label("养号模式"))
         self.mode_combo = QComboBox()
         self.mode_combo.addItem(NURTURE_MODE_LABELS[NURTURE_MODE_RECOMMEND], NURTURE_MODE_RECOMMEND)
         self.mode_combo.addItem(NURTURE_MODE_LABELS[NURTURE_MODE_KEYWORD], NURTURE_MODE_KEYWORD)
         index = max(0, self.mode_combo.findData(str(config["mode"])))
         self.mode_combo.setCurrentIndex(index)
         self.mode_combo.currentIndexChanged.connect(self._sync_mode_ui)
-        mode_row.addWidget(self.mode_combo)
-        mode_row.addStretch(1)
-        root.addLayout(mode_row)
+        mode_box.addWidget(self.mode_combo)
+        root.addLayout(mode_box)
 
         self.keywords_input = QPlainTextEdit()
         self.keywords_input.setFixedHeight(72)
@@ -319,6 +339,8 @@ class NurturePage(QWidget):
         page_head.addWidget(page_subtitle)
         page_head.setAlignment(page_subtitle, Qt.AlignmentFlag.AlignBottom)
         page_head.addStretch(1)
+        self.header_pill = LivePill("0 个账号已选 · 今日 0 条视频")
+        page_head.addWidget(self.header_pill)
         root.addLayout(page_head)
 
         controls = QFrame()
@@ -338,21 +360,9 @@ class NurturePage(QWidget):
         card_note.setObjectName("cardNote")
         card_head.addWidget(card_note)
         card_head.addStretch(1)
-        form.addLayout(card_head)
-
-        heading = QHBoxLayout()
-        heading.setSpacing(12)
-        self.status_label = QLabel("未运行")
-        self.status_label.setObjectName("statusBand")
-        heading.addWidget(self.status_label)
-        self.counter_label = QLabel(self._counter_text)
-        self.counter_label.setObjectName("mutedLabel")
-        heading.addWidget(self.counter_label)
-        self.today_label = QLabel("今日：0 个账号 / 0 条视频")
-        self.today_label.setObjectName("mutedLabel")
-        heading.addWidget(self.today_label)
-        heading.addStretch(1)
-        # 账号工具按钮放在标题行，账号区独占整行，保证左右边缘对齐
+        self.status_badge = PillBadge("未运行", "neutral")
+        card_head.addWidget(self.status_badge)
+        # 账号工具按钮按 B 放在卡头 actions 内，和运行状态徽章同一行。
         self.select_all_button = QPushButton("全选")
         self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
         self.clear_button = QPushButton("清空")
@@ -362,8 +372,18 @@ class NurturePage(QWidget):
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
             button.setFixedSize(52, 30)
-            heading.addWidget(button)
-        heading.addSpacing(6)
+            card_head.addWidget(button)
+        form.addLayout(card_head)
+
+        heading = QHBoxLayout()
+        heading.setSpacing(12)
+        self.counter_label = QLabel(self._counter_text)
+        self.counter_label.setObjectName("mutedLabel")
+        heading.addWidget(self.counter_label)
+        self.today_label = QLabel("今日：0 个账号 / 0 条视频")
+        self.today_label.setObjectName("mutedLabel")
+        heading.addWidget(self.today_label)
+        heading.addStretch(1)
         self.start_button = QPushButton("开始养号")
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._request_start)
@@ -393,11 +413,12 @@ class NurturePage(QWidget):
         account_row.addWidget(self.account_area, 1)
         self.picker_button = QPushButton("选择账号")
         self.picker_button.setObjectName("secondaryButton")
-        self.picker_button.setFixedSize(104, 30)
+        self.picker_button.setFixedSize(116, 30)
         self.picker_button.setToolTip("勾选要养号的账号")
         self.picker_button.clicked.connect(self._open_account_picker)
         account_row.addWidget(self.picker_button, 0, Qt.AlignmentFlag.AlignVCenter)
         form.addLayout(account_row)
+        self._apply_action_icons()
         self._checked_ids: set = set()
 
         action_row = QHBoxLayout()
@@ -420,6 +441,17 @@ class NurturePage(QWidget):
         self.run_table.horizontalHeader().setSectionResizeMode(10, QHeaderView.ResizeMode.Stretch)
         _install_context_menu(self.run_table, self._run_table_menu)
         form.addWidget(self.run_table, 1)
+        records_pager = QHBoxLayout()
+        records_pager.setContentsMargins(0, 6, 0, 0)
+        records_pager.setSpacing(8)
+        records_pager.addStretch(1)
+        self.run_count_label = QLabel("共 0 条运行记录")
+        self.run_count_label.setObjectName("cardNote")
+        records_pager.addWidget(self.run_count_label)
+        self.run_fail_badge = PillBadge("失败 0", "bad")
+        self.run_fail_badge.setVisible(False)
+        records_pager.addWidget(self.run_fail_badge)
+        form.addLayout(records_pager)
 
         # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。
         self.log_panel = CollectionLogPanel(self, draggable=False)
@@ -444,6 +476,41 @@ class NurturePage(QWidget):
             if account.enabled and int((self._configs.get(account.id) or {}).get("checked") or 0)
         }
         self._rebuild_account_rows()
+        self._update_header_pill()
+
+    def _update_header_pill(self) -> None:
+        if not hasattr(self, "header_pill"):
+            return
+        selected = len(getattr(self, "_checked_ids", set()))
+        videos = 0
+        database = getattr(self, "database", None)
+        if database is not None:
+            try:
+                videos = int(database.nurture_today_totals().get("videos", 0))
+            except Exception:
+                videos = 0
+        self.header_pill.set_text(
+            "{} 个账号已选 · 今日 {} 条视频".format(selected, videos)
+        )
+
+    def _apply_action_icons(self) -> None:
+        """开始/暂停/停止/选择账号按 B 补线性图标，颜色跟随主题。"""
+        accent = theme.color("accent")
+        muted = theme.color("muted")
+        for button, body, color in (
+            (self.start_button, _NURTURE_ICONS["play"], "#ffffff"),
+            (self.pause_button, _NURTURE_ICONS["pause"], accent),
+            (self.stop_button, _NURTURE_ICONS["stop"], accent),
+            (self.picker_button, _NURTURE_ICONS["user"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+        self.header_pill.refresh_theme()
+        self.status_badge.refresh_theme()
+        self.run_fail_badge.refresh_theme()
 
     def checked_account_ids(self) -> List[str]:
         order = {account.id: index for index, account in enumerate(self._accounts)}
@@ -470,7 +537,8 @@ class NurturePage(QWidget):
         self.picker_button.setToolTip(
             "养号运行中，账号与配置已锁定；停止后可修改" if busy else "勾选要养号的账号"
         )
-        self.status_label.setText("运行中" if busy else "未运行")
+        self.status_badge.set_text("运行中" if busy else "未运行")
+        self.status_badge.set_tone("ok" if busy else "neutral")
         if message:
             self.operation_status.setText(message)
             self.operation_status.setVisible(True)
@@ -495,12 +563,14 @@ class NurturePage(QWidget):
         self.pause_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         self.stop_button.setText("停止中…")
-        self.status_label.setText("停止中")
+        self.status_badge.set_text("停止中")
+        self.status_badge.set_tone("warn")
 
     def pause_toggle_label(self, paused: bool) -> None:
         """暂停/继续按钮的文案与状态：暂停后按钮变成「继续」。"""
         self.pause_button.setText("继续" if paused else "暂停")
-        self.status_label.setText("已暂停" if paused else "运行中")
+        self.status_badge.set_text("已暂停" if paused else "运行中")
+        self.status_badge.set_tone("warn" if paused else "ok")
 
     def show_log(self) -> None:
         self.log_panel.show()
@@ -523,7 +593,8 @@ class NurturePage(QWidget):
             )
         )
         self.set_busy(False)
-        self.status_label.setText("已停止")
+        self.status_badge.set_text("已停止")
+        self.status_badge.set_tone("neutral")
         self.refresh_records()
 
     def refresh_records(self) -> None:
@@ -561,13 +632,18 @@ class NurturePage(QWidget):
             )
         except Exception:
             pass
+        self._update_header_pill()
 
-        # 「逐条事件」不再展示：底部运行日志已实时播报同样进度，数据仍逐条落库。
+        self.run_count_label.setText("共 {} 条运行记录".format(len(runs)))
+        failed = sum(1 for row in runs if str(row.get("state") or "") == "failed")
+        self.run_fail_badge.set_text("失败 {}".format(failed))
+        self.run_fail_badge.setVisible(bool(failed))
 
     def _run_table_menu(self, position) -> None:
         if self.database is None:
             return
         menu = QMenu(self)
+        style_menu(menu)
         delete_action = menu.addAction("删除选中记录")
         menu.addSeparator()
         clear_action = menu.addAction("清空全部养号记录")
@@ -640,6 +716,7 @@ class NurturePage(QWidget):
         self.start_requested.emit(self.start_payload())
 
     def _rebuild_account_rows(self) -> None:
+        self._update_header_pill()
         while self.account_layout.count():
             item = self.account_layout.takeAt(0)
             widget = item.widget()

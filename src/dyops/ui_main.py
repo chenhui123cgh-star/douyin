@@ -62,10 +62,13 @@ from .ui_common import (
     FramelessTitleBar,
     NoticeTicker,
     PlaceholderPage,
+    StatusBadgeDelegate,
+    UserCellDelegate,
     navigation_icon,
     show_confirm_dialog,
     show_floating_toast,
     NAVIGATION_ICONS,
+    style_menu,
 )
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
@@ -647,7 +650,13 @@ class MainWindow(QMainWindow):
         self.notice_bar.refresh_theme()
         self.overview_page.refresh_theme()
         self.accounts_page.refresh_theme()
+        self.video_page.refresh_theme()
+        self.auto_reply_page.refresh_theme()
+        self.comment_page.refresh_theme()
+        self.nurture_page.refresh_theme()
+        self.private_message_page.refresh_theme()
         self.private_message_content_page.refresh_theme()
+        self.settings_page.refresh_theme()
         # 下拉列表是独立弹窗，全局 QSS 覆盖不到，要单独按主题上色
         theme.style_comboboxes(self)
         self._apply_card_depth()
@@ -694,6 +703,38 @@ class MainWindow(QMainWindow):
             viewport.setObjectName("tableSurface")
             viewport.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             viewport.setStyleSheet("QWidget#tableSurface { background: %s; }" % color)
+            header_texts = {
+                item.text()
+                for item in (
+                    table.horizontalHeaderItem(column)
+                    for column in range(table.columnCount())
+                )
+                if item is not None
+            }
+            has_mode_column = "模式" in header_texts
+            is_reply_table = "回复内容" in header_texts and "对方消息" in header_texts
+            for column in range(table.columnCount()):
+                header = table.horizontalHeaderItem(column)
+                if header is None:
+                    continue
+                header_text = header.text()
+                if header_text in ("状态", "会话状态"):
+                    if not isinstance(
+                        table.itemDelegateForColumn(column), StatusBadgeDelegate
+                    ):
+                        table.setItemDelegateForColumn(
+                            column, StatusBadgeDelegate(table)
+                        )
+                elif (
+                    header_text in ("账号名称", "会话用户", "评论用户")
+                    or (header_text == "账号" and (has_mode_column or is_reply_table))
+                ):
+                    if not isinstance(
+                        table.itemDelegateForColumn(column), UserCellDelegate
+                    ):
+                        table.setItemDelegateForColumn(
+                            column, UserCellDelegate(table)
+                        )
 
     def _apply_tab_surfaces(self) -> None:
         """让每个 QTabWidget 页签内容透出 B 的雾面卡片底色。"""
@@ -2692,6 +2733,7 @@ class MainWindow(QMainWindow):
         if tray.contextMenu() is not None:
             return
         menu = QMenu(self)
+        style_menu(menu)
         show_action = menu.addAction("显示主窗口")
         show_action.triggered.connect(lambda *_: self._restore_from_tray(None))
         menu.addSeparator()

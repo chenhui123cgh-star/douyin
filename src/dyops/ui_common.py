@@ -11,9 +11,9 @@ from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QRectF, QSize, Qt,
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
-    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionButton, QTextBrowser,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
+    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionButton,
+    QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import theme as _theme
@@ -34,6 +34,147 @@ _STATUS_TONE = {
 def status_color(status: str) -> QColor:
     """按当前主题取会话状态色，供表格/自绘控件在切主题后复用。"""
     return QColor(_theme.color(_STATUS_TONE.get(status, "muted")))
+
+
+def badge_color(status: str) -> QColor:
+    """表格状态胶囊的语义色：成功/失败/待人工/进行中，其余走 muted。"""
+    text = str(status or "")
+    if text in _STATUS_TONE:
+        return status_color(text)
+    if any(key in text for key in ("失败", "错误", "异常", "过期", "停用")):
+        return QColor(_theme.color("danger"))
+    if any(key in text for key in ("待人工", "人工", "未知", "待核实", "风险")):
+        return QColor(_theme.color("warning"))
+    if any(key in text for key in ("成功", "已发送", "已完成", "有效", "可用", "已登录", "已回复")):
+        return QColor(_theme.color("success"))
+    if any(key in text for key in ("运行中", "采集中", "进行中", "待发送", "已分配")):
+        return QColor(_theme.color("accent"))
+    return QColor(_theme.color("muted"))
+
+
+class StatusBadgeDelegate(QStyledItemDelegate):
+    """把「状态」列画成 B 的彩色胶囊，不改动单元格文本与筛选逻辑。"""
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802 (Qt 命名)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        if not text:
+            super().paint(painter, opt, index)
+            return
+        short = text.split("（")[0]
+        if "未分配" in text:
+            short = "未分配"
+        elif "已分配" in text:
+            short = "已分配"
+        elif "待人工" in text:
+            short = "待人工"
+        # 只让 Qt 画行底色/选中态，不画默认文字；文字交给后面的自绘胶囊。
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawPrimitive(
+            QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, opt.widget
+        )
+
+        font = QFont(opt.font)
+        font.setPixelSize(10)
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        pad = 7
+        height = 20
+        max_width = max(0, opt.rect.width() - 10)
+        full_width = metrics.horizontalAdvance(short) + pad * 2
+        painter.save()
+        painter.setFont(font)
+        if full_width > max_width:
+            painter.setPen(QColor(_theme.color("muted")))
+            baseline = (
+                opt.rect.top()
+                + (opt.rect.height() + metrics.ascent() - metrics.descent()) // 2
+                + 1
+            )
+            painter.drawText(
+                QPoint(opt.rect.left() + 6, baseline),
+                metrics.elidedText(short, Qt.TextElideMode.ElideRight, max_width - 4),
+            )
+            painter.restore()
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        color = badge_color(text)
+        bg = QColor(color)
+        bg.setAlpha(30)
+        rect = QRect(
+            opt.rect.left() + 6,
+            opt.rect.top() + (opt.rect.height() - height) // 2,
+            full_width,
+            height,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(color)
+        baseline = (
+            rect.top() + (rect.height() + metrics.ascent() - metrics.descent()) // 2 + 1
+        )
+        painter.drawText(QPoint(rect.left() + pad, baseline), short)
+        painter.restore()
+
+
+class UserCellDelegate(QStyledItemDelegate):
+    """把账号/会话用户列画成 B 的圆形首字头像 + 名称，不改单元格文本。"""
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802 (Qt 命名)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = str(opt.text or "").strip()
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawPrimitive(
+            QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, opt.widget
+        )
+        if not text:
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setClipRect(opt.rect)
+        size = 20
+        left = opt.rect.left() + 8
+        top = opt.rect.top() + (opt.rect.height() - size) // 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(_theme.color("accent_soft")))
+        painter.drawEllipse(QRect(left, top, size, size))
+
+        avatar_font = QFont(opt.font)
+        avatar_font.setPixelSize(9)
+        avatar_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(avatar_font)
+        painter.setPen(QColor(_theme.color("accent")))
+        painter.drawText(
+            QRect(left, top, size, size),
+            Qt.AlignmentFlag.AlignCenter,
+            text[0],
+        )
+
+        name_font = QFont(opt.font)
+        name_font.setPixelSize(11)
+        metrics = QFontMetrics(name_font)
+        painter.setFont(name_font)
+        painter.setPen(QColor(_theme.color("text")))
+        text_left = left + size + 7
+        available = opt.rect.right() - text_left - 6
+        if available > 0:
+            baseline = (
+                opt.rect.top()
+                + (opt.rect.height() + metrics.ascent() - metrics.descent()) // 2
+                + 1
+            )
+            painter.drawText(
+                QPoint(
+                    text_left,
+                    baseline,
+                ),
+                metrics.elidedText(text, Qt.TextElideMode.ElideRight, available),
+            )
+        painter.restore()
 
 
 class CardGlyph(QWidget):
@@ -120,20 +261,128 @@ class LivePill(QFrame):
         self._label = QLabel(text)
         self._label.setObjectName("livePillText")
         layout.addWidget(self._label)
-        self.refresh_theme()
 
     def set_text(self, text: str) -> None:
         self._label.setText(str(text))
 
     def refresh_theme(self) -> None:
-        accent = _theme.color("accent")
+        # 颜色由全局 QSS 的 #livePill / #livePillDot / #livePillText 控制，
+        # 换肤时 app.setStyleSheet 会统一重绘，不需要在控件上写死颜色。
+        self.update()
+
+
+class PillBadge(QFrame):
+    """B 的小徽章：20px 高、6px 圆角、4px 圆点，neutral / info / ok / warn / bad 五种语气。"""
+
+    def __init__(self, text: str = "", tone: str = "neutral", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("pillBadge")
+        self._tone = tone
+        self.setFixedHeight(20)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(7, 0, 7, 0)
+        layout.setSpacing(4)
+        self._dot = QLabel("")
+        self._dot.setObjectName("pillBadgeDot")
+        self._dot.setFixedSize(4, 4)
+        layout.addWidget(self._dot)
+        self._label = QLabel(text)
+        self._label.setObjectName("pillBadgeText")
+        layout.addWidget(self._label)
+        self.refresh_theme()
+
+    def set_text(self, text: str) -> None:
+        self._label.setText(str(text))
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        if self._tone == "bad":
+            fg = _theme.color("danger")
+            bg = _rgba(fg, 26)
+        elif self._tone == "ok":
+            fg = _theme.color("success")
+            bg = _rgba(fg, 26)
+        elif self._tone == "warn":
+            fg = _theme.color("warning")
+            bg = _rgba(fg, 26)
+        elif self._tone == "info":
+            fg = _theme.color("accent")
+            bg = _theme.color("accent_soft")
+        else:
+            fg = _theme.color("muted")
+            bg = _theme.color("hover")
         self.setStyleSheet(
-            "QFrame#livePill{background:%s;border:none;border-radius:11px;}"
-            "QLabel#livePillDot{background:%s;border-radius:2px;}"
-            "QLabel#livePillText{background:transparent;color:%s;"
-            "font-size:10.5px;font-weight:600;}"
-            % (_theme.color("accent_soft"), accent, accent)
+            "QFrame#pillBadge{background:%s;border:none;border-radius:6px;}"
+            "QLabel#pillBadgeDot{background:%s;border-radius:2px;}"
+            "QLabel#pillBadgeText{background:transparent;color:%s;"
+            "font-size:10px;font-weight:650;}"
+            % (bg, fg, fg)
         )
+
+
+class TagRow(QWidget):
+    """B 的关键词标签行：只读展示已解析出的关键词，最多 4 个，其余折叠为 +N。"""
+
+    MAX_TAGS = 4
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(6)
+        self._layout.addStretch(1)
+        self.setVisible(False)
+
+    def set_tags(self, tags) -> None:
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        items = [str(tag) for tag in tags if str(tag).strip()]
+        for tag in items[: self.MAX_TAGS]:
+            display = tag if len(tag) <= 8 else tag[:8] + "…"
+            chip = QLabel("# " + display)
+            chip.setObjectName("tagChip")
+            chip.setMaximumWidth(110)
+            chip.setToolTip(tag)
+            self._layout.addWidget(chip)
+        if len(items) > self.MAX_TAGS:
+            more = QLabel("+%d" % (len(items) - self.MAX_TAGS))
+            more.setObjectName("tagChip")
+            self._layout.addWidget(more)
+        self._layout.addStretch(1)
+        self.setVisible(bool(items))
+
+
+def style_menu(menu) -> None:
+    """给右键菜单写入当前主题的显式 QSS，避免菜单挂在表格上时继承到表格底色。"""
+    menu.setStyleSheet(
+        "QMenu{background:%(bg)s;color:%(text)s;border:1px solid %(border)s;"
+        "border-radius:10px;padding:6px;}"
+        "QMenu::item{min-height:26px;padding:5px 28px 5px 14px;"
+        "border-radius:6px;background:transparent;}"
+        "QMenu::item:selected{background:%(soft)s;color:%(accent)s;}"
+        "QMenu::item:disabled{color:%(muted)s;}"
+        "QMenu::separator{height:1px;background:%(divider)s;margin:4px 8px;}"
+        % {
+            "bg": _theme.color("card"),
+            "text": _theme.color("text"),
+            "border": _theme.color("card_border"),
+            "soft": _theme.color("accent_soft"),
+            "accent": _theme.color("accent"),
+            "muted": _theme.color("muted"),
+            "divider": _theme.color("divider"),
+        }
+    )
+
+
+def _rgba(color: str, alpha: int) -> str:
+    value = QColor(color)
+    return "rgba(%d,%d,%d,%d)" % (value.red(), value.green(), value.blue(), alpha)
 
 
 STATUS_LABELS: Dict[str, str] = {
@@ -187,6 +436,31 @@ def navigation_icon(svg_body: str) -> QIcon:
         renderer.render(painter, pixmap.rect())
         painter.end()
         icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
+    return icon
+
+
+def line_icon(
+    svg_body: str, color: str, size: int = 14, disabled_color: str = ""
+) -> QIcon:
+    """按钮用线性图标：指定颜色和逻辑尺寸，避免依赖系统自带图标。"""
+    icon = QIcon()
+    for mode, draw_color in (
+        (QIcon.Mode.Normal, color),
+        (QIcon.Mode.Disabled, disabled_color or color),
+    ):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
+            'viewBox="0 0 24 24" fill="none" stroke="{}" stroke-width="1.8" '
+            'stroke-linecap="round" stroke-linejoin="round">{}</svg>'
+        ).format(draw_color, svg_body)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        renderer.render(painter, pixmap.rect())
+        painter.end()
+        icon.addPixmap(pixmap, mode)
     return icon
 
 

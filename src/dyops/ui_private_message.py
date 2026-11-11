@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from typing import Dict, List, Sequence, Tuple
 
-from PySide6.QtCore import QRect, QSettings, Qt, Signal, QTimer
+from PySide6.QtCore import QRect, QSize, QSettings, Qt, Signal, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
@@ -22,10 +22,33 @@ from .ui_common import (
     CardGlyph,
     CollectionLogPanel,
     ConfirmDialog,
+    LivePill,
+    PillBadge,
     _TickCheckBox,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
+    style_menu,
 )
+
+
+_TASK_ICONS = {
+    "sliders": (
+        '<path d="M4 21v-6"/><path d="M4 9V3"/><path d="M12 21v-9"/>'
+        '<path d="M12 8V3"/><path d="M20 21v-4"/><path d="M20 11V3"/>'
+        '<path d="M1 15h6"/><path d="M9 8h6"/><path d="M17 17h6"/>'
+    ),
+    "play": '<path d="M7 5v14l11-7Z"/>',
+    "pause": (
+        '<rect x="7" y="5" width="3" height="14" rx="1"/>'
+        '<rect x="14" y="5" width="3" height="14" rx="1"/>'
+    ),
+    "check": '<path d="m5 12 4 4 10-10"/>',
+    "trash": (
+        '<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'
+        '<path d="M6 7l1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>'
+    ),
+}
 from .ui_sensitive_words import SensitiveWordPanel, set_plain_text_preserving_bom
 from .private_message_runtime import READY_STATUSES, validate_message
 from .sensitive_words import strip_zero_width
@@ -66,6 +89,8 @@ class PrivateMessageContentPage(QWidget):
         title_row.addWidget(subtitle)
         title_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         title_row.addStretch(1)
+        self.content_pill = LivePill("0 个模板")
+        title_row.addWidget(self.content_pill)
         container_layout.addLayout(title_row)
 
         panel = QFrame()
@@ -90,22 +115,31 @@ class PrivateMessageContentPage(QWidget):
 
         template_row = QHBoxLayout()
         template_row.setSpacing(10)
-        template_label = QLabel("模板")
+        template_box = QVBoxLayout()
+        template_box.setSpacing(4)
+        template_label = QLabel("消息模板")
         template_label.setObjectName("fieldLabel")
-        template_row.addWidget(template_label)
+        template_box.addWidget(template_label)
         self.template_combo = QComboBox()
         self.template_combo.addItem("选择模板", "")
         self.template_combo.currentIndexChanged.connect(self._load_selected)
-        template_row.addWidget(self.template_combo, 1)
-        name_label = QLabel("名称")
+        self.template_combo.setFixedWidth(250)
+        template_box.addWidget(self.template_combo)
+        template_row.addLayout(template_box)
+        name_box = QVBoxLayout()
+        name_box.setSpacing(4)
+        name_label = QLabel("模板名称")
         name_label.setObjectName("fieldLabel")
-        template_row.addWidget(name_label)
+        name_box.addWidget(name_label)
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("例如：首次联系")
-        self.name_input.setMaximumWidth(220)
-        template_row.addWidget(self.name_input)
+        name_box.addWidget(self.name_input)
+        template_row.addLayout(name_box, 1)
         layout.addLayout(template_row)
 
+        content_label = QLabel("私信内容")
+        content_label.setObjectName("fieldLabel")
+        layout.addWidget(content_label)
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("messageEditor")
         self.editor.setPlaceholderText("每行输入一条私信内容；发送时按行顺序轮换。")
@@ -114,13 +148,10 @@ class PrivateMessageContentPage(QWidget):
         layout.addWidget(self.editor)
         self.content_metrics = QLabel("0 条有效消息 · 0 字")
         self.content_metrics.setObjectName("mutedLabel")
-        layout.addWidget(self.content_metrics)
-
-        emoji_row = QHBoxLayout()
-        emoji_row.setSpacing(10)
-        emoji_label = QLabel("插入表情")
-        emoji_label.setObjectName("fieldLabel")
-        emoji_row.addWidget(emoji_label)
+        toolbar_row = QHBoxLayout()
+        toolbar_row.setSpacing(8)
+        toolbar_row.addWidget(self.content_metrics)
+        toolbar_row.addStretch(1)
         self.emoji_combo = QComboBox()
         self.emoji_combo.setFixedWidth(180)
         for label, value in (
@@ -137,22 +168,22 @@ class PrivateMessageContentPage(QWidget):
             ("组合 🙂✈️", "🙂 ✈️"),
         ):
             self.emoji_combo.addItem(label, value)
-        emoji_row.addWidget(self.emoji_combo)
+        toolbar_row.addWidget(self.emoji_combo)
         self.insert_button = QPushButton("插入到当前行")
         self.insert_button.setObjectName("secondaryButton")
         self.insert_button.clicked.connect(self.insert_emoji)
-        emoji_row.addWidget(self.insert_button)
-        emoji_row.addStretch(1)
-        layout.addLayout(emoji_row)
+        toolbar_row.addWidget(self.insert_button)
+        layout.addLayout(toolbar_row)
         actions = QHBoxLayout()
         actions.setSpacing(10)
         self.save_button = QPushButton("保存模板")
         self.save_button.setObjectName("primaryButton")
-        self.save_button.setFixedSize(96, 34)
+        self.save_button.setFixedSize(110, 34)
         self.delete_button = QPushButton("删除模板")
         self.delete_button.setObjectName("dangerButton")
         self.delete_button.setEnabled(False)
-        self.delete_button.setFixedSize(96, 34)
+        self.delete_button.setFixedSize(110, 34)
+        self._apply_template_icons()
         actions.addWidget(self.save_button)
         actions.addWidget(self.delete_button)
         actions.addStretch(1)
@@ -182,13 +213,11 @@ class PrivateMessageContentPage(QWidget):
         saved_title = QLabel("已保存模板")
         saved_title.setObjectName("panelTitle")
         saved_title_row.addWidget(saved_title)
-        saved_note = QLabel("行高按内容自适应")
+        saved_note = QLabel("0 个")
         saved_note.setObjectName("cardNote")
+        self.saved_template_count = saved_note
         saved_title_row.addWidget(saved_note)
         saved_title_row.addStretch(1)
-        self.saved_template_count = QLabel("0 个")
-        self.saved_template_count.setObjectName("mutedLabel")
-        saved_title_row.addWidget(self.saved_template_count)
         saved_layout.addLayout(saved_title_row)
         self.saved_template_table = QTableWidget(0, 3)
         self.saved_template_table.setObjectName("savedTemplateTable")
@@ -297,8 +326,21 @@ class PrivateMessageContentPage(QWidget):
         self.editor.setFocus()
         self.content_scroll.ensureWidgetVisible(self.editor)
 
+    def _apply_template_icons(self) -> None:
+        """保存/删除模板按 B 用勾与垃圾桶，删除保持 danger 描边主次。"""
+        muted = _theme.color("muted")
+        self.save_button.setIconSize(QSize(14, 14))
+        self.save_button.setIcon(
+            line_icon(_TASK_ICONS["check"], "#ffffff", disabled_color=muted)
+        )
+        self.delete_button.setIconSize(QSize(14, 14))
+        self.delete_button.setIcon(
+            line_icon(_TASK_ICONS["trash"], _theme.color("danger"), disabled_color=muted)
+        )
+
     def refresh_theme(self) -> None:
         """主题切换时刷新自绘/内联样式（敏感词预设按钮）。"""
+        self._apply_template_icons()
         self.sensitive_panel.refresh_theme()
 
     def refresh_templates(self) -> None:
@@ -439,6 +481,7 @@ class PrivateMessageContentPage(QWidget):
             return
         rows = self._database.list_private_message_templates()
         self.saved_template_count.setText("{} 个".format(len(rows)))
+        self.content_pill.set_text("{} 个模板".format(len(rows)))
         self.saved_template_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             template_id = str(row.get("id") or "")
@@ -681,6 +724,8 @@ class PrivateMessagePage(QWidget):
         heading_row.addWidget(subtitle)
         heading_row.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         heading_row.addStretch(1)
+        self.task_pill = LivePill("0 个目标 · 已发 0")
+        heading_row.addWidget(self.task_pill)
         root.addLayout(heading_row)
 
         # 参数卡已撤掉：模板名进目标预览标题行，启动/暂停/配置按钮进搜索行，
@@ -740,144 +785,172 @@ class PrivateMessagePage(QWidget):
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             return label
 
+        def unit_label(text: str) -> QLabel:
+            label = QLabel(text)
+            label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            return label
+
+        def field_block(text: str, widgets, stretch_first: bool = False) -> QVBoxLayout:
+            """B 的 .field：标签上置，控件单独一行；同一行内不再塞左标签。"""
+            box = QVBoxLayout()
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(4)
+            label = field_label(text)
+            label.setMinimumWidth(0)
+            box.addWidget(label)
+            controls = QHBoxLayout()
+            controls.setContentsMargins(0, 0, 0, 0)
+            controls.setSpacing(8)
+            for index, widget in enumerate(widgets):
+                controls.addWidget(widget, 1 if (stretch_first and index == 0) else 0)
+            if not stretch_first:
+                controls.addStretch(1)
+            box.addLayout(controls)
+            return box
+
         self.source_combo = QComboBox()
         self.source_combo.addItem("评论采集结果", "comments")
         self.source_combo.setVisible(False)
-        template_row = QHBoxLayout()
-        template_row.setSpacing(8)
-        template_row.addWidget(field_label("消息模板"))
         self.template_combo = QComboBox()
         self.template_combo.addItem("未配置模板", "")
         self.template_combo.currentIndexChanged.connect(self._template_changed)
-        template_row.addWidget(self.template_combo, 1)
-        dialog_layout.addLayout(template_row)
 
-        limits_row = QHBoxLayout()
-        limits_row.setSpacing(8)
-        limits_row.addWidget(field_label("单账号上限（条）"))
+        form_grid = QGridLayout()
+        form_grid.setContentsMargins(0, 0, 0, 0)
+        form_grid.setHorizontalSpacing(18)
+        form_grid.setVerticalSpacing(9)
+        form_grid.addLayout(
+            field_block("消息模板", (self.template_combo,), stretch_first=True),
+            0,
+            0,
+            1,
+            2,
+        )
+
         self.account_limit = QSpinBox()
         self.account_limit.setRange(0, 99999)
         self.account_limit.setSpecialValueText("不限")
         self.account_limit.setValue(20)
         self.account_limit.setToolTip("本次任务的单账号尝试上限，不是每日额度；0 为不限")
         self.account_limit.setFixedWidth(92)
-        limits_row.addWidget(self.account_limit)
-        limits_row.addSpacing(12)
-        limits_row.addWidget(inline_label("全局上限（条）"))
+        form_grid.addLayout(
+            field_block("单账号上限（条）", (self.account_limit,)), 1, 0
+        )
         self.global_limit = QSpinBox()
         self.global_limit.setRange(0, 999999)
         self.global_limit.setSpecialValueText("不限")
         self.global_limit.setValue(0)
         self.global_limit.setToolTip("本次任务所有账号的合计尝试上限；0 为不限")
         self.global_limit.setFixedWidth(100)
-        limits_row.addWidget(self.global_limit)
-        limits_row.addStretch(1)
-        dialog_layout.addLayout(limits_row)
+        form_grid.addLayout(
+            field_block("全局上限（条）", (self.global_limit,)), 1, 1
+        )
 
-        limits_row = QHBoxLayout()
-        limits_row.setSpacing(8)
-        limits_row.addWidget(field_label("发送间隔（秒）"))
         self.interval_min_seconds = QSpinBox()
         self.interval_min_seconds.setRange(1, 86400)
         self.interval_min_seconds.setValue(30)
         self.interval_min_seconds.setFixedWidth(90)
-        limits_row.addWidget(self.interval_min_seconds)
-        limits_row.addWidget(range_dash())
         self.interval_max_seconds = QSpinBox()
         self.interval_max_seconds.setRange(1, 86400)
         self.interval_max_seconds.setValue(90)
         self.interval_max_seconds.setFixedWidth(90)
-        limits_row.addWidget(self.interval_max_seconds)
-        limits_row.addStretch(1)
+        form_grid.addLayout(
+            field_block(
+                "发送间隔（秒）",
+                (self.interval_min_seconds, range_dash(), self.interval_max_seconds),
+            ),
+            2,
+            0,
+        )
         self.interval_min_seconds.valueChanged.connect(
             lambda value: self.interval_max_seconds.setMinimum(value)
         )
         self.interval_max_seconds.valueChanged.connect(
             lambda value: self.interval_min_seconds.setMaximum(value)
         )
-        dialog_layout.addLayout(limits_row)
 
-        daily_row = QHBoxLayout()
-        daily_row.setSpacing(8)
-        daily_row.addWidget(field_label("每账号每日上限（条）"))
         self.daily_limit = QSpinBox()
         self.daily_limit.setRange(0, 9999)
         self.daily_limit.setSpecialValueText("不限")
         self.daily_limit.setValue(50)
         self.daily_limit.setFixedWidth(96)
         self.daily_limit.setToolTip("该账号今天已确认发送的条数计入消耗；0 为不限。跨任务累计，重启软件也不清零")
-        daily_row.addWidget(self.daily_limit)
-        daily_row.addSpacing(12)
-        daily_row.addWidget(inline_label("消息轮换"))
+        form_grid.addLayout(
+            field_block("每账号每日上限（条）", (self.daily_limit,)), 2, 1
+        )
         self.message_rotation = QComboBox()
         self.message_rotation.addItem("按行顺序", "sequence")
         self.message_rotation.addItem("随机取一条", "random")
         self.message_rotation.setFixedWidth(110)
         self.message_rotation.setToolTip("模板有多行时如何取用：按行顺序（跨任务接着上次那一行）或每条随机")
-        daily_row.addWidget(self.message_rotation)
-        daily_row.addStretch(1)
-        dialog_layout.addLayout(daily_row)
+        form_grid.addLayout(
+            field_block("消息轮换", (self.message_rotation,)), 3, 0
+        )
 
-        rate_row = QHBoxLayout()
-        rate_row.setSpacing(8)
-        rate_row.addWidget(field_label("账号频率上限（条）"))
         self.rate_max = QSpinBox()
         self.rate_max.setRange(0, 9999)
         self.rate_max.setSpecialValueText("不限")
         self.rate_max.setValue(self.DEFAULT_RATE_MAX)
-        self.rate_max.setFixedWidth(96)
+        self.rate_max.setFixedWidth(88)
         self.rate_max.setToolTip(
             "同一账号在时间窗口内最多发出多少条：到上限时任务会等窗口释放后继续，"
             "不会判失败。跨任务累计，重启软件也不清零。0 为不限"
         )
-        rate_row.addWidget(self.rate_max)
-        rate_row.addWidget(inline_label("条 /"))
         self.rate_window = QSpinBox()
         self.rate_window.setRange(1, 1440)
         self.rate_window.setValue(self.DEFAULT_RATE_WINDOW)
-        self.rate_window.setFixedWidth(100)
-        rate_row.addWidget(self.rate_window)
-        rate_row.addWidget(inline_label("分钟"))
-        rate_row.addStretch(1)
-        dialog_layout.addLayout(rate_row)
+        self.rate_window.setFixedWidth(88)
+        form_grid.addLayout(
+            field_block(
+                "账号频率上限（条）",
+                (self.rate_max, unit_label("条 /"), self.rate_window, unit_label("分钟")),
+            ),
+            3,
+            1,
+        )
 
-        recovery_row = QHBoxLayout()
-        recovery_row.setSpacing(8)
-        recovery_row.addWidget(field_label("失败重试（次）"))
         self.retry_times = QSpinBox()
         self.retry_times.setRange(0, 5)
         self.retry_times.setSpecialValueText("不重试")
         self.retry_times.setValue(1)
         self.retry_times.setFixedWidth(92)
         self.retry_times.setToolTip("只重试确定没发出去的失败项（提交后失败不重试，避免重复私信）")
-        recovery_row.addWidget(self.retry_times)
-        recovery_row.addWidget(inline_label("间隔（秒）"))
         self.retry_delay_seconds = QSpinBox()
         self.retry_delay_seconds.setRange(5, 600)
         self.retry_delay_seconds.setValue(30)
         self.retry_delay_seconds.setFixedWidth(96)
-        recovery_row.addWidget(self.retry_delay_seconds)
-        recovery_row.addStretch(1)
-        dialog_layout.addLayout(recovery_row)
+        form_grid.addLayout(
+            field_block(
+                "失败重试（次）",
+                (self.retry_times, unit_label("间隔（秒）"), self.retry_delay_seconds),
+            ),
+            4,
+            0,
+        )
 
-        breaker_row = QHBoxLayout()
-        breaker_row.setSpacing(8)
-        breaker_row.addWidget(field_label("连续失败（次）"))
         self.breaker_failures = QSpinBox()
         self.breaker_failures.setRange(0, 50)
         self.breaker_failures.setSpecialValueText("关闭")
         self.breaker_failures.setValue(5)
         self.breaker_failures.setFixedWidth(92)
-        breaker_row.addWidget(self.breaker_failures)
-        breaker_row.addWidget(inline_label("暂停（分钟）"))
         self.breaker_pause_minutes = QSpinBox()
         self.breaker_pause_minutes.setRange(1, 720)
         self.breaker_pause_minutes.setValue(10)
         self.breaker_pause_minutes.setFixedWidth(108)
         self.breaker_pause_minutes.setToolTip("连续失败达到设定次数后自动停这么久，然后自动继续；期间可手动停止")
-        breaker_row.addWidget(self.breaker_pause_minutes)
-        breaker_row.addStretch(1)
-        dialog_layout.addLayout(breaker_row)
+        form_grid.addLayout(
+            field_block(
+                "连续失败（次）",
+                (
+                    self.breaker_failures,
+                    unit_label("暂停（分钟）"),
+                    self.breaker_pause_minutes,
+                ),
+            ),
+            4,
+            1,
+        )
+        dialog_layout.addLayout(form_grid)
 
         # 说明单独一行：挤在这一行里会被输入框挤到只剩半句。
         breaker_hint = QLabel("连续失败到这个次数就自动停一阵，时间到了自己继续")
@@ -958,24 +1031,24 @@ class PrivateMessagePage(QWidget):
         self.pause_task_button = QPushButton("暂停")
         self.pause_task_button.setEnabled(False)
         for button, width in (
-            (self.start_task_button, 92),
-            (self.pause_task_button, 64),
+            (self.start_task_button, 108),
+            (self.pause_task_button, 80),
         ):
             button.setFixedWidth(width)
             button.setFixedHeight(36)
         self.save_params_button = QPushButton("保存参数")
-        self.save_params_button.setObjectName("secondaryButton")
+        self.save_params_button.setObjectName("primaryButton")
         self.save_params_button.setFixedWidth(84)
         self.save_params_button.setFixedHeight(34)
         self.close_params_button = QPushButton("完成")
-        self.close_params_button.setObjectName("primaryButton")
+        self.close_params_button.setObjectName("secondaryButton")
         self.close_params_button.setFixedWidth(84)
         self.close_params_button.setFixedHeight(34)
         parameter_actions = QHBoxLayout()
         parameter_actions.setSpacing(10)
         parameter_actions.addStretch(1)
-        parameter_actions.addWidget(self.save_params_button)
         parameter_actions.addWidget(self.close_params_button)
+        parameter_actions.addWidget(self.save_params_button)
         dialog_layout.addLayout(parameter_actions)
 
         dialog_shadow = QGraphicsDropShadowEffect(dialog_card)
@@ -992,8 +1065,9 @@ class PrivateMessagePage(QWidget):
         self.template_summary.setObjectName("mutedLabel")
         self.configure_params_button = QPushButton("配置参数")
         self.configure_params_button.setObjectName("secondaryButton")
-        self.configure_params_button.setFixedWidth(92)
+        self.configure_params_button.setFixedWidth(104)
         self.configure_params_button.setFixedHeight(36)
+        self._apply_action_icons()
 
         target_panel = QFrame()
         target_panel.setObjectName("panel")
@@ -1052,7 +1126,7 @@ class PrivateMessagePage(QWidget):
         self.target_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.target_table.verticalHeader().hide()
         self.target_table.setAlternatingRowColors(True)
-        self.target_table.horizontalHeader().setStretchLastSection(True)
+        self.target_table.horizontalHeader().setStretchLastSection(False)
         # 宽度按 1024 宽窗口配平：7 个固定列合计 702px，「来源视频」吃剩余宽度。
         # 这样 1180 与 1024 两档都不会横向滚动，最右「状态」列也不会被切掉。
         for column, width in {0: 42, 1: 124, 2: 100, 3: 110, 5: 116, 6: 132, 7: 78}.items():
@@ -1061,6 +1135,21 @@ class PrivateMessagePage(QWidget):
         # 「去重键」是内部字段（sec_uid/uid 派生），显示出来只会把状态列挤出视野。
         self.target_table.setColumnHidden(8, True)
         target_layout.addWidget(self.target_table, 1)
+
+        pager_row = QHBoxLayout()
+        pager_row.setContentsMargins(0, 6, 0, 0)
+        pager_row.setSpacing(8)
+        pager_row.addStretch(1)
+        self.pager_filter_label = QLabel("当前筛选：全部状态 · 0 条")
+        self.pager_filter_label.setObjectName("cardNote")
+        pager_row.addWidget(self.pager_filter_label)
+        self.pager_ok = PillBadge("成功 0", "ok")
+        self.pager_bad = PillBadge("失败 0", "bad")
+        self.pager_warn = PillBadge("待人工 0", "warn")
+        pager_row.addWidget(self.pager_ok)
+        pager_row.addWidget(self.pager_bad)
+        pager_row.addWidget(self.pager_warn)
+        target_layout.addLayout(pager_row)
         root.addWidget(target_panel, 1)
 
         # 参数卡撤掉后，任务日志独占底部整行，宽度跟上面的目标预览卡对齐。
@@ -1241,6 +1330,23 @@ class PrivateMessagePage(QWidget):
         # 首次装载不算「运行日志」：启动时往任务日志里写一条「已加载 N 个目标」
         # 只会让真正的发送记录被顶上去。
         self.load_targets(preserve_status=True)
+
+    def _apply_action_icons(self) -> None:
+        """配置/启动/暂停补线性图标，颜色跟随主题。"""
+        accent = _theme.color("accent")
+        muted = _theme.color("muted")
+        for button, body, color in (
+            (self.configure_params_button, _TASK_ICONS["sliders"], accent),
+            (self.start_task_button, _TASK_ICONS["play"], "#ffffff"),
+            (self.pause_task_button, _TASK_ICONS["pause"], accent),
+        ):
+            button.setIconSize(QSize(14, 14))
+            button.setIcon(line_icon(body, color, disabled_color=muted))
+
+    def refresh_theme(self) -> None:
+        self._apply_action_icons()
+        for badge in (self.pager_ok, self.pager_bad, self.pager_warn):
+            badge.refresh_theme()
 
     def set_content_page(self, page) -> None:
         """私信内容页：启动前用来检查模板有没有未保存的修改。"""
@@ -1514,6 +1620,27 @@ class PrivateMessagePage(QWidget):
                 status_counts.get("已发送", 0),
                 status_counts.get("发送失败", 0) + status_counts.get("失败", 0),
                 status_counts.get("结果未知", 0) + status_counts.get("待人工处理", 0),
+            )
+        )
+        self.task_pill.set_text(
+            "{} 个目标 · 已发 {}".format(
+                len(self._targets), status_counts.get("已发送", 0)
+            )
+        )
+        self.pager_filter_label.setText(
+            "当前筛选：{} · {} 条".format(
+                self.target_status_filter.currentText(), shown
+            )
+        )
+        self.pager_ok.set_text("成功 {}".format(status_counts.get("已发送", 0)))
+        self.pager_bad.set_text(
+            "失败 {}".format(
+                status_counts.get("发送失败", 0) + status_counts.get("失败", 0)
+            )
+        )
+        self.pager_warn.set_text(
+            "待人工 {}".format(
+                status_counts.get("结果未知", 0) + status_counts.get("待人工处理", 0)
             )
         )
 
@@ -1812,6 +1939,7 @@ class PrivateMessagePage(QWidget):
         has_selection = bool(selected_rows)
         has_rows = self.target_table.rowCount() > 0
         menu = QMenu(self)
+        style_menu(menu)
         select_all = menu.addAction("全选目标")
         details = menu.addAction("查看选中目标发送记录")
         retry = menu.addAction("重置选中的失败/待人工项")

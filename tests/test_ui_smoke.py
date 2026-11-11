@@ -896,7 +896,9 @@ class CollectionLogTests(unittest.TestCase):
             self.assertIn("关键词：风景", window.video_page.log_panel.output.toPlainText())
             window.video_page.log_panel.close_button.click()
             self.assertTrue(window.video_page.log_panel.isHidden())
-            self.assertEqual(window.video_page.result_count_label.text(), "累计 0 条")
+            self.assertEqual(
+                window.video_page.result_count_label.text(), "共 0 条 · 当前显示 0 条"
+            )
             self.assertEqual(window.video_page.account_policy_label.objectName(), "accountPolicyHint")
             self.assertEqual(
                 window.video_page.controls_row.indexOf(window.video_page.operation_status), -1
@@ -934,8 +936,8 @@ class CollectionLogTests(unittest.TestCase):
             )
             buttons = window.findChildren(QPushButton)
             self.assertTrue(all(not button.icon().isNull() for button in window.nav_buttons))
-            self.assertTrue(window.accounts_page.login_button.icon().isNull())
-            self.assertTrue(window.accounts_page.cookie_button.icon().isNull())
+            self.assertFalse(window.accounts_page.login_button.icon().isNull())
+            self.assertFalse(window.accounts_page.cookie_button.icon().isNull())
             self.assertTrue(any(button.text() == "登录账号" for button in buttons))
             self.assertFalse(any(button.text() == "编辑备注" for button in buttons))
             self.assertFalse(any(button.text() in ("创建任务", "预览去重") for button in buttons))
@@ -982,7 +984,9 @@ class CollectionLogTests(unittest.TestCase):
             window._select_page(2)
             window.video_page.tabs.setCurrentIndex(1)
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
-            self.assertEqual(window.video_page.result_count_label.text(), "累计 2 条")
+            self.assertEqual(
+                window.video_page.result_count_label.text(), "共 2 条 · 当前显示 2 条"
+            )
             self.assertFalse(window.video_page.operation_status.isVisible())
             window.push_all_videos_to_comments()
             self.assertEqual(window.comment_page.queue_table.rowCount(), 2)

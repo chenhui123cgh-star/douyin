@@ -108,6 +108,7 @@ class _Card(QFrame):
         self._bg = theme.color("card")
         self._border = theme.color("card_border")
         self._is_kpi = False
+        self._accent_color = None
         self._shadow = QGraphicsDropShadowEffect(self)
         self.setGraphicsEffect(self._shadow)
         self._sync_shadow()
@@ -156,6 +157,15 @@ class _Card(QFrame):
             painter.fillPath(path, QBrush(sheen))
 
         painter.setClipping(False)
+        if self._is_kpi and self._accent_color is not None:
+            # B 的 .kpi::after：3px 语义色横条贴底、左右到边，不缩在内容内边距里
+            painter.save()
+            painter.setClipPath(path)
+            painter.fillRect(
+                QRectF(rect.left(), rect.bottom() - 3.0, rect.width(), 3.0),
+                self._accent_color,
+            )
+            painter.restore()
         border = QColor(96, 158, 255, 41) if dark else QColor(37, 99, 235, 33)
         painter.setPen(QPen(border, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -269,26 +279,13 @@ class _TrendChart(QWidget):
         self.update()
 
     @staticmethod
-    def _smooth(points: Sequence[Tuple[float, float]]) -> QPainterPath:
+    def _line(points: Sequence[Tuple[float, float]]) -> QPainterPath:
         path = QPainterPath()
         if not points:
             return path
         path.moveTo(points[0][0], points[0][1])
-        if len(points) == 1:
-            return path
-        for index in range(len(points) - 1):
-            p0 = points[index - 1] if index > 0 else points[index]
-            p1 = points[index]
-            p2 = points[index + 1]
-            p3 = points[index + 2] if index + 2 < len(points) else p2
-            c1x = p1[0] + (p2[0] - p0[0]) / 6.0
-            c1y = p1[1] + (p2[1] - p0[1]) / 6.0
-            c2x = p2[0] - (p3[0] - p1[0]) / 6.0
-            c2y = p2[1] - (p3[1] - p1[1]) / 6.0
-            low, high = min(p1[1], p2[1]), max(p1[1], p2[1])
-            c1y = min(max(c1y, low), high)
-            c2y = min(max(c2y, low), high)
-            path.cubicTo(c1x, c1y, c2x, c2y, p2[0], p2[1])
+        for x, y in points[1:]:
+            path.lineTo(x, y)
         return path
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -302,21 +299,27 @@ class _TrendChart(QWidget):
             painter.end()
             return
 
-        top, bottom, left = 22.0, 24.0, 34.0
+        left, right, top, bottom = 30.0, 12.0, 16.0, 26.0
         plot_h = max(20.0, height - top - bottom)
-        plot_w = max(40.0, width - left - 26.0)
+        plot_w = max(40.0, width - left - right)
         max_value = max(max(v, c, s) for _d, v, c, s in self._days) or 1
+        max_value = max(4, max_value)
         step = plot_w / max(1, len(self._days) - 1)
 
+        small = QFont(painter.font())
+        small.setPixelSize(9)
         grid_pen = QPen(QColor(theme.color("divider")), 1)
-        small = _scaled_font(painter.font(), -2)
-        for ratio in (0.0, 0.5, 1.0):
+        for ratio in (0.0, 0.25, 0.5, 0.75, 1.0):
             y = top + plot_h * (1.0 - ratio)
             painter.setPen(grid_pen)
-            painter.drawLine(int(left), int(y), int(width - 20), int(y))
+            painter.drawLine(int(left), int(y), int(width - right), int(y))
             painter.setFont(small)
             painter.setPen(QColor(theme.color("muted")))
-            painter.drawText(int(left) - 30, int(y) + 4, str(int(max_value * ratio)))
+            painter.drawText(
+                QRectF(2.0, y - 8.0, left - 8.0, 16.0),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                str(int(max_value * ratio)),
+            )
 
         series = (
             ("视频", 1, theme.color("accent")),
@@ -331,58 +334,64 @@ class _TrendChart(QWidget):
                 value = day[field]
                 y = top + plot_h * (1.0 - (value / float(max_value) if max_value else 0))
                 points.append((x, y))
-            paths.append((label, color_text, points, self._smooth(points)))
+            paths.append((label, color_text, points, self._line(points)))
 
-        painter.save()
-        painter.setClipRect(QRectF(left - 6, top - 6, plot_w + 12, plot_h + 12))
-        for _label, color_text, points, path in paths:
-            area = QPainterPath(path)
+        # B 原稿只给「视频」一条面积渐变，其余两条只画线，避免三条叠色发脏。
+        if paths:
+            points = paths[0][2]
+            area = QPainterPath(paths[0][3])
             area.lineTo(points[-1][0], top + plot_h)
             area.lineTo(points[0][0], top + plot_h)
             area.closeSubpath()
-            base = QColor(color_text)
-            top_color = QColor(base)
-            top_color.setAlpha(48)
-            bottom_color = QColor(base)
-            bottom_color.setAlpha(3)
-            gradient = QLinearGradient(0, top, 0, top + plot_h)
-            gradient.setColorAt(0.0, top_color)
-            gradient.setColorAt(1.0, bottom_color)
+            fill = QColor(theme.color("accent"))
+            fill.setAlpha(26)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(gradient)
+            painter.setBrush(fill)
             painter.drawPath(area)
 
-        for _label, color_text, points, path in paths:
-            pen = QPen(QColor(color_text), 2.2)
+        for index, (_label, color_text, points, path) in enumerate(paths):
+            pen = QPen(QColor(color_text), 2.0 if index == 0 else 1.7)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(color_text))
+            radius = 3.0 if index == 0 else 2.2
+            outline = 2.0 if index == 0 else 1.6
+            point_pen = QPen(QColor(color_text), outline)
+            point_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(point_pen)
+            painter.setBrush(QColor(theme.color("bg")))
             for x, y in points:
-                painter.drawEllipse(QRectF(x - 2.4, y - 2.4, 4.8, 4.8))
-        painter.restore()
+                painter.drawEllipse(
+                    QRectF(x - radius, y - radius, radius * 2, radius * 2)
+                )
 
         painter.setFont(small)
         painter.setPen(QColor(theme.color("muted")))
         for index, day in enumerate(self._days):
             x = left + index * step
             painter.drawText(
-                QRectF(x - 22, height - bottom + 4, 44, bottom),
+                QRectF(x - 22.0, height - bottom + 4.0, 44.0, bottom - 2.0),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 day[0],
             )
 
-        legend_x = width - 186
+        metrics = QFontMetrics(small)
+        legend_gap = 10
+        legend_widths = [6 + 4 + metrics.horizontalAdvance(label) for label, _f, _c in series]
+        legend_x = width - right - sum(legend_widths) - legend_gap * 2
         for label, _field, color_text in series:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(color_text))
-            painter.drawEllipse(QRectF(legend_x, 8, 7, 7))
+            painter.drawEllipse(QRectF(legend_x, 8.0, 6.0, 6.0))
             painter.setPen(QColor(theme.color("muted")))
-            painter.drawText(int(legend_x) + 11, 15, label)
-            legend_x += 58
+            painter.drawText(
+                QRectF(legend_x + 10.0, 0.0, 60.0, 16.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+            legend_x += 6 + 4 + metrics.horizontalAdvance(label) + legend_gap
         painter.end()
 
 
@@ -471,7 +480,7 @@ class OverviewPage(QWidget):
     def _kpi_card(self, key: str, caption: str, icon_name: str) -> QFrame:
         card = _Card()
         card._is_kpi = True
-        card.setFixedHeight(112)
+        card.setFixedHeight(96)
         inner = QVBoxLayout(card)
         inner.setContentsMargins(13, 12, 13, 11)
         inner.setSpacing(2)
@@ -489,9 +498,9 @@ class OverviewPage(QWidget):
         value_label = QLabel("—")
         inner.addWidget(value_label)
         inner.addStretch(1)
-        accent = QLabel("")
-        accent.setFixedHeight(3)
-        inner.addWidget(accent)
+        accent = QLabel(card)
+        accent.hide()
+        inner.addStretch(0)
         card._caption = caption_label  # type: ignore[attr-defined]
         card._value = value_label  # type: ignore[attr-defined]
         card._accent = accent  # type: ignore[attr-defined]
@@ -547,22 +556,19 @@ class OverviewPage(QWidget):
         self._trend_caption.setObjectName("cardTitle")
         trend_head.addWidget(self._trend_caption)
         trend_head.addStretch(1)
-        self._trend_note = QLabel("视频 / 关键词 / 私信")
-        self._trend_note.setObjectName("cardNote")
-        trend_head.addWidget(self._trend_note)
         trend_layout.addLayout(trend_head)
         self._trend = _TrendChart()
-        trend_layout.addWidget(self._trend, 1)
+        self._trend.setFixedHeight(176)
+        trend_layout.addWidget(self._trend)
         row.addWidget(trend_card, 4)
 
         self._tasks_card = tasks_card  # type: ignore[attr-defined]
         self._trend_card = trend_card  # type: ignore[attr-defined]
         self._middle_widget = QWidget()
-        self._middle_widget.setMinimumHeight(300)
-        self._middle_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._middle_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._middle_widget.setStyleSheet("background:transparent;")
         self._middle_widget.setLayout(row)
-        self.body.addWidget(self._middle_widget, 1)
+        self.body.addWidget(self._middle_widget)
 
     def _build_footer(self) -> None:
         row = QHBoxLayout()
@@ -633,6 +639,7 @@ class OverviewPage(QWidget):
         footer.setFixedHeight(108)
         footer.setLayout(row)
         self.body.addWidget(footer)
+        self.body.addStretch(1)
 
     # ---------------------------------------------------------------- 主题
     def _apply_theme(self) -> None:
@@ -679,11 +686,10 @@ class OverviewPage(QWidget):
             card_widget._icon.setPixmap(
                 _kpi_icon(card_widget._icon_name, theme.color("accent"))
             )
-            card_widget._accent.setStyleSheet(
-                "background:%s;border-bottom-left-radius:12px;"
-                "border-bottom-right-radius:12px;"
-                % theme.color(getattr(card_widget, "_tone", "accent"))
+            card_widget._accent_color = QColor(
+                theme.color(getattr(card_widget, "_tone", "accent"))
             )
+            card_widget.update()
 
         for key, label in self._queue_values.items():
             if key.endswith("_label"):
