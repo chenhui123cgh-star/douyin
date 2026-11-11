@@ -151,6 +151,12 @@ QWidget[pageRoot="true"] {
     background: transparent;
 }
 
+/* 私信内容页的整页容器、滚动区和 viewport：透明后和别的页一样
+   透出 WorkspaceSurface 雾面渐变。 */
+QWidget#pageBody, QScrollArea#pageScroll, QWidget#pageScrollViewport {
+    background: transparent;
+}
+
 QMainWindow, #workspace, #pageSurface {
     background: #edf3fb;
 }
@@ -347,6 +353,20 @@ QPushButton#chipButton:pressed {
     border: none;
 }
 
+QPushButton#accountOverflowTag {
+    background: #eaf2ff;
+    border: 1px solid #c7dbff;
+    border-radius: 13px;
+    color: #1d4ed8;
+    font-size: 12px;
+    padding: 0px 8px;
+}
+
+QPushButton#accountOverflowTag:hover {
+    background: #dceaff;
+    border-color: #8fb8ff;
+}
+
 QPushButton#tagClose {
     background: transparent;
     border: none;
@@ -458,6 +478,19 @@ QFrame#embeddedPanel {
 
 /* 已选账号横条：只做滚动容器，不再套一层卡片 */
 QScrollArea#accountStrip {
+    background: transparent;
+    border: 0;
+}
+
+/* 运行设置整页放在滚动区里：滚动区本身和 viewport 都要透明，
+   否则 Fusion 默认的白色 viewport 会把一组卡片包成一个白色外框。 */
+QScrollArea#settingsScroll {
+    background: transparent;
+    border: 0;
+}
+
+QScrollArea#settingsScroll QWidget#qt_scrollarea_viewport,
+QWidget#settingsScrollBody {
     background: transparent;
     border: 0;
 }

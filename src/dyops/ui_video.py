@@ -418,12 +418,9 @@ class VideoCollectionPage(QWidget):
             "只显示评论数达到这个数的视频。填 1 = 筛掉 0 评论；填 50 = 只留 50 条评论以上。"
         )
         count_row.addWidget(self.min_comment_spin)
-        self.filter_button = QPushButton("筛选")
-        self.filter_button.setObjectName("secondaryButton")
-        self.filter_button.setFixedSize(72, 28)
-        self.filter_button.setToolTip("按评论数下限筛选当前结果")
-        self.filter_button.clicked.connect(self._apply_result_filter)
-        count_row.addWidget(self.filter_button)
+        filter_hint = QLabel("自动生效")
+        filter_hint.setObjectName("cardNote")
+        count_row.addWidget(filter_hint)
         self.reset_filter_button = QPushButton("重置")
         self.reset_filter_button.setObjectName("secondaryButton")
         self.reset_filter_button.setFixedSize(60, 28)
@@ -440,12 +437,12 @@ class VideoCollectionPage(QWidget):
         self.result_refresh_button.setObjectName("secondaryButton")
         self.result_refresh_button.setFixedSize(74, 28)
         self.result_refresh_button.setToolTip("重新读取视频结果")
-        self.result_refresh_button.clicked.connect(self.refresh_requested.emit)
+        self.result_refresh_button.clicked.connect(self._refresh_results_with_feedback)
         count_row.addWidget(self.result_refresh_button)
         self._apply_action_icons()
         result_layout.addLayout(count_row)
         self.min_comment_spin.valueChanged.connect(self._apply_result_filter)
-        self.reset_filter_button.clicked.connect(lambda: self.min_comment_spin.setValue(0))
+        self.reset_filter_button.clicked.connect(self._reset_result_filter)
         self.result_table = QTableWidget(0, 15)
         self.result_table.setObjectName("denseResultTable")
         self.result_table.setHorizontalHeaderLabels(
@@ -561,7 +558,6 @@ class VideoCollectionPage(QWidget):
             (self.suggest_btn, _ACTION_ICONS["zap"], "#ffffff"),
             (self.stop_button, _ACTION_ICONS["stop"], danger),
             (self.verify_button, _ACTION_ICONS["shield"], accent),
-            (self.filter_button, _ACTION_ICONS["filter"], accent),
             (self.result_refresh_button, _ACTION_ICONS["refresh"], accent),
         ):
             button.setIconSize(QSize(14, 14))
@@ -571,7 +567,11 @@ class VideoCollectionPage(QWidget):
         self._apply_action_icons()
 
     def _clear_keywords(self) -> None:
+        if not self.keyword_input.toPlainText().strip():
+            show_floating_toast(self, "关键词已经是空的", "warning")
+            return
         self.keyword_input.clear()
+        show_floating_toast(self, "已清空关键词", "success")
 
     def _request_keywords(self) -> None:
         if self._keyword_suggester is None or self._suggesting:
@@ -743,6 +743,21 @@ class VideoCollectionPage(QWidget):
                 )
             )
             self.result_pill.set_text("累计 {} 条".format(len(self._result_rows)))
+
+    def _reset_result_filter(self) -> None:
+        """重置评论数门槛，并明确提示已恢复全部结果。"""
+        if self.min_comment_spin.value() != 0:
+            # valueChanged 会触发一次过滤；这里只负责补齐提示。
+            self.min_comment_spin.setValue(0)
+        else:
+            self._apply_result_filter()
+        show_floating_toast(
+            self, "已重置筛选，显示全部 {} 条".format(len(self._result_rows)), "success"
+        )
+
+    def _refresh_results_with_feedback(self) -> None:
+        self.refresh_requested.emit()
+        show_floating_toast(self, "已刷新视频结果", "success")
 
     def visible_result_ids(self) -> List[str]:
         """当前筛选结果里的 aweme_id（推送用；没有筛选就是全部）。"""

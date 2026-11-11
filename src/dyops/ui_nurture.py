@@ -372,18 +372,8 @@ class NurturePage(QWidget):
         for button in (self.select_all_button, self.clear_button, self.refresh_button):
             button.setObjectName("chipButton")
             button.setFixedSize(52, 30)
-            card_head.addWidget(button)
-        form.addLayout(card_head)
 
-        heading = QHBoxLayout()
-        heading.setSpacing(12)
-        self.counter_label = QLabel(self._counter_text)
-        self.counter_label.setObjectName("mutedLabel")
-        heading.addWidget(self.counter_label)
-        self.today_label = QLabel("今日：0 个账号 / 0 条视频")
-        self.today_label.setObjectName("mutedLabel")
-        heading.addWidget(self.today_label)
-        heading.addStretch(1)
+        # 运行控制与刷新统一放卡头右侧；统计只占单独一行文字。
         self.start_button = QPushButton("开始养号")
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._request_start)
@@ -395,16 +385,31 @@ class NurturePage(QWidget):
         self.stop_button.setObjectName("secondaryButton")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_requested)
-        heading.addWidget(self.pause_button)
-        heading.addWidget(self.start_button)
-        heading.addWidget(self.stop_button)
+        card_head.addWidget(self.pause_button)
+        card_head.addWidget(self.start_button)
+        card_head.addWidget(self.stop_button)
+        card_head.addWidget(self.refresh_button)
+        form.addLayout(card_head)
+
+        heading = QHBoxLayout()
+        heading.setSpacing(12)
+        self.counter_label = QLabel(self._counter_text)
+        self.counter_label.setObjectName("mutedLabel")
+        heading.addWidget(self.counter_label)
+        self.today_label = QLabel("今日：0 个账号 / 0 条视频")
+        self.today_label.setObjectName("mutedLabel")
+        heading.addWidget(self.today_label)
+        heading.addStretch(1)
         form.addLayout(heading)
         # 账号区：默认按钮 + 已选账号标签；未选的收进「选择账号」弹窗
         account_row = QHBoxLayout()
         account_row.setSpacing(8)
+        account_caption = QLabel("养号账号")
+        account_caption.setObjectName("fieldLabel")
+        account_row.addWidget(account_caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.account_area = QScrollArea()
         self.account_area.setWidgetResizable(True)
-        self.account_area.setFixedHeight(46)
+        self.account_area.setFixedHeight(40)
         self.account_area.setObjectName("accountStrip")
         self.account_area.setToolTip("这里只显示已选账号；标签上的 × 可取消，右侧「选择账号」可增删。")
         self.account_host = QWidget()
@@ -417,6 +422,8 @@ class NurturePage(QWidget):
         self.picker_button.setFixedSize(116, 30)
         self.picker_button.setToolTip("勾选要养号的账号")
         self.picker_button.clicked.connect(self._open_account_picker)
+        account_row.addWidget(self.select_all_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        account_row.addWidget(self.clear_button, 0, Qt.AlignmentFlag.AlignVCenter)
         account_row.addWidget(self.picker_button, 0, Qt.AlignmentFlag.AlignVCenter)
         form.addLayout(account_row)
         self._apply_action_icons()
@@ -729,16 +736,35 @@ class NurturePage(QWidget):
             self.account_layout.addWidget(_muted("暂无可用账号，请先在「账号管理」登录并启用"))
             return
 
-        self.picker_button.setText(
-            "选择账号 {}/{}".format(len(self._checked_ids), len(usable))
-        )
-
         by_id = {account.id: account for account in usable}
-        for account_id in self.checked_account_ids():
-            account = by_id.get(account_id)
-            if account is None:
-                continue
-            self.account_layout.addWidget(self._account_tag(account))
+        checked_ids = self.checked_account_ids()
+        visible_ids = [account_id for account_id in checked_ids if account_id in by_id]
+        if not visible_ids:
+            self.account_layout.addWidget(
+                _muted("未选择账号，点右侧「选择账号」")
+            )
+            return
+        # 单行只铺 3 个标签，其余折叠成 +N，避免账号多时换行被 40px 高度裁掉。
+        chip_limit = 3
+        for account_id in visible_ids[:chip_limit]:
+            self.account_layout.addWidget(self._account_tag(by_id[account_id]))
+        hidden_ids = visible_ids[chip_limit:]
+        if hidden_ids:
+            hidden_names = "、".join(
+                by_id[account_id].nickname
+                or by_id[account_id].display_name
+                or account_id
+                for account_id in hidden_ids
+            )
+            overflow = QPushButton("+{}".format(len(hidden_ids)))
+            overflow.setObjectName("accountOverflowTag")
+            overflow.setFixedHeight(26)
+            overflow.setCursor(Qt.CursorShape.PointingHandCursor)
+            overflow.setToolTip("还有 {} 个已选账号：{}\n点此打开账号选择".format(
+                len(hidden_ids), hidden_names
+            ))
+            overflow.clicked.connect(self._open_account_picker)
+            self.account_layout.addWidget(overflow)
 
     def _account_tag(self, account) -> QWidget:
         name = account.nickname or account.display_name or account.id
@@ -791,6 +817,14 @@ class NurturePage(QWidget):
         self._checked_ids = set(usable) if checked else set()
         self._persist_checked()
         self._rebuild_account_rows()
+        if not usable:
+            show_floating_toast(self, "暂无可选账号", "warning")
+        elif checked:
+            show_floating_toast(
+                self, "已选择全部 {} 个账号".format(len(usable)), "success"
+            )
+        else:
+            show_floating_toast(self, "已清空账号选择", "success")
 
     def _persist_checked(self) -> None:
         if self.database is None:

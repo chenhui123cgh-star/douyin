@@ -276,12 +276,14 @@ class SettingsPage(QWidget):
         t3_outer = QVBoxLayout(tab3)
         t3_outer.setContentsMargins(0, 0, 0, 0)
         self._verify_scroll = QScrollArea()
+        self._verify_scroll.setObjectName("settingsScroll")
         self._verify_scroll.setWidgetResizable(True)
         self._verify_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._verify_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         verify_body = QWidget()
+        verify_body.setObjectName("settingsScrollBody")
         t3 = QVBoxLayout(verify_body)
         t3.setContentsMargins(4, 16, 4, 4)
         t3.setSpacing(12)
@@ -418,13 +420,7 @@ class SettingsPage(QWidget):
         p_row.addWidget(self.save_parallel_btn)
         p_row.addStretch(1)
         p_lay.addLayout(p_row)
-        run_left.addWidget(parallel_card)
-
-        self._run_ai_holder = QWidget()
-        run_ai_lay = QVBoxLayout(self._run_ai_holder)
-        run_ai_lay.setContentsMargins(0, 0, 0, 0)
-        run_ai_lay.setSpacing(0)
-        self._run_right.addWidget(self._run_ai_holder)
+        self._run_right.addWidget(parallel_card)
         self._run_right.addStretch(1)
 
         # AI 关键词推荐（DeepSeek）：地址/模型/提示词存数据库，API Key 用 DPAPI 加密落盘
@@ -493,7 +489,6 @@ class SettingsPage(QWidget):
         self.tabs.addTab(tab3, "运行")
 
         # AI 配置独立成一个页签，避免和运行参数混在一起
-        self._ai_card = ai_card
         tab_ai = QWidget()
         ai_tab_layout = QHBoxLayout(tab_ai)
         ai_tab_layout.setContentsMargins(4, 16, 4, 4)
@@ -502,6 +497,7 @@ class SettingsPage(QWidget):
         ai_holder_lay = QVBoxLayout(self._ai_tab_holder)
         ai_holder_lay.setContentsMargins(0, 0, 0, 0)
         ai_holder_lay.setSpacing(0)
+        ai_holder_lay.addWidget(ai_card)
         ai_tab_layout.addWidget(self._ai_tab_holder, 10)
         ai_info_card = QFrame()
         ai_info_card.setObjectName("collectionControls")
@@ -521,9 +517,6 @@ class SettingsPage(QWidget):
         ai_info_lay.addStretch(1)
         ai_tab_layout.addWidget(ai_info_card, 11)
         self.tabs.addTab(tab_ai, "AI 设置")
-
-        self.tabs.currentChanged.connect(self._sync_ai_card_tab)
-        self._sync_ai_card_tab(self.tabs.currentIndex())
 
         # 信号
         self.global_proxy_combo.currentIndexChanged.connect(self._on_global_combo_changed)
@@ -573,16 +566,6 @@ class SettingsPage(QWidget):
     def refresh_theme(self) -> None:
         self._apply_action_icons()
         self.settings_pill.refresh_theme()
-
-    def _sync_ai_card_tab(self, index: int) -> None:
-        """运行页右列和 AI 页共用同一张 AI 卡，切页时移动，避免复制控件。"""
-        holder = self._ai_tab_holder if index == 2 else self._run_ai_holder
-        old_parent = self._ai_card.parentWidget()
-        if old_parent is not None and old_parent is not holder:
-            old_layout = old_parent.layout()
-            if old_layout is not None:
-                old_layout.removeWidget(self._ai_card)
-        holder.layout().addWidget(self._ai_card)
 
     def _sync_parallel_state(self, *_args) -> None:
         """关闭多账号并行后，两个「同时运行」下拉没有意义，直接置灰。"""

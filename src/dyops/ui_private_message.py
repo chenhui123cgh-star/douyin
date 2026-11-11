@@ -62,6 +62,9 @@ class PrivateMessageContentPage(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        # 页面自身也要透出 WorkspaceSurface：只让 container 透明不够，
+        # QWidget 的全局底色会先铺在页面这一层，仍会把渐变盖住。
+        self.setProperty("pageRoot", True)
         self._database = None
         self._template_id = ""
         self._saved_snapshot = ("", "")
@@ -72,6 +75,9 @@ class PrivateMessageContentPage(QWidget):
         wrap = QHBoxLayout()
         wrap.setContentsMargins(0, 0, 0, 0)
         container = QWidget()
+        # 这层容器原来被全局 QWidget 底色刷成整块 #edf3fb，挡住了
+        # WorkspaceSurface 的雾面渐变，导致私信内容页比其它页偏白、发灰。
+        container.setObjectName("pageBody")
         container.setMinimumWidth(860)
         container_layout = QVBoxLayout(container)
         container_layout.setContentsMargins(18, 12, 18, 14)
@@ -271,8 +277,13 @@ class PrivateMessageContentPage(QWidget):
         wrap.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         wrap.addWidget(container, 1)
         scroll_content = QWidget()
+        # 滚动区自身、viewport 和内容层都要透明，否则任意一层都会把
+        # WorkspaceSurface 的雾面渐变盖成整块实色。
+        scroll_content.setObjectName("pageBody")
         scroll_content.setLayout(wrap)
         self.content_scroll = QScrollArea()
+        self.content_scroll.setObjectName("pageScroll")
+        self.content_scroll.viewport().setObjectName("pageScrollViewport")
         self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content_scroll.setWidgetResizable(True)
         self.content_scroll.setWidget(scroll_content)
