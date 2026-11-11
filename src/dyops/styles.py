@@ -839,9 +839,17 @@ QCheckBox::indicator:checked {
 
 /* ============ Tabs ============ */
 
+/* 页签外层不要继承页面底色，否则页签下方会留一条方角色带。 */
+QTabWidget,
+QTabBar {
+    background: transparent;
+}
+
 QTabWidget::pane {
     background: rgba(255, 255, 255, 0.70);
     border: 1px solid rgba(37, 99, 235, 0.13);
+    /* 页签下方不要横穿一条顶边，否则看起来像页签被切平 */
+    border-top: 0;
     border-radius: 14px;
     top: -1px;
 }
@@ -854,7 +862,8 @@ QTabBar::tab {
     min-width: 92px;
     min-height: 34px;
     padding: 0 14px;
-    margin: 2px 2px;
+    /* 底部留 4px，避免 pane 顶边压住选项卡下圆角 */
+    margin: 2px 2px 4px 2px;
 }
 
 QTabBar::tab:selected {
@@ -1178,12 +1187,12 @@ QPushButton#confirmCancelButton:hover {
 /* ============ Floating toast ============ */
 
 QLabel#collectionToast {
-    background: rgba(255, 255, 255, 214);
-    color: #2563eb;
-    border: 1px solid rgba(37, 99, 235, 0.20);
+    background: rgba(255, 255, 255, 242);
+    color: #0c1e38;
+    border: 1px solid rgba(37, 99, 235, 0.28);
     border-radius: 12px;
-    padding: 9px 16px;
-    font-size: 13px;
+    padding: 9px 16px 9px 40px;
+    font-size: 12.5px;
     font-weight: 500;
 }
 
@@ -1381,6 +1390,7 @@ QPushButton#quickEntry:pressed {
 QTabWidget::pane {
     background: rgba(20, 36, 57, 0.64);
     border: 1px solid rgba(96, 158, 255, 0.16);
+    border-top: 0;
 }
 
 QTabBar::tab:selected {

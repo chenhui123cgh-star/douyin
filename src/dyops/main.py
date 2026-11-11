@@ -216,13 +216,15 @@ def main() -> int:
         )
         return 2
 
-    # ---- 网络验证：未配置 programId 时跳过（开发模式） ----
+    # ---- 网络验证：任何情况下都必须先通过授权登录，配置缺失不再放行 ----
     kauth = KauthClient(config)
-    if config.kauth_program_id and not kauth.available():
+    if not kauth.available():
         QMessageBox.critical(
             None,
             "验证服务未就绪",
-            "授权服务暂时不可用，请稍后重新打开程序。",
+            "授权服务配置异常或组件缺失，请重新安装程序后再试。\n\n{}".format(
+                kauth.last_error or "请稍后重新打开程序。"
+            ),
         )
         return 3
 
@@ -349,8 +351,6 @@ def main() -> int:
         ticket_verifier=ticket_verifier,
     )
     _style_all_comboboxes(window)
-    window.show()
-    _bind_activation(activation_server, window)
     # 手动检查更新（不管是否dev模式都连接）
     def _manual_check_update():
         window.check_update_btn.setText("检查中…")
@@ -416,6 +416,7 @@ def main() -> int:
         window.user_name_label.setText(kauth.current_username or "已登录")
         if expire_text:
             window.user_expire_label.setText(expire_text)
+        window._apply_sidebar_styles()
         # 根据到期时间设置套餐标签
         if info.get("expire_time"):
             try:
@@ -430,18 +431,15 @@ def main() -> int:
                 if exp_dt:
                     days = (exp_dt - datetime.now()).days
                     if days <= 1:
-                        tag, color, bg = "天卡", "#fca5a5", "rgba(239,68,68,0.2)"
+                        tag = "天卡"
                     elif days <= 7:
-                        tag, color, bg = "周卡", "#fdba74", "rgba(249,115,22,0.2)"
+                        tag = "周卡"
                     elif days <= 31:
-                        tag, color, bg = "月卡", "#93c5fd", "rgba(59,130,246,0.2)"
+                        tag = "月卡"
                     else:
-                        tag, color, bg = "年卡", "#6ee7b7", "rgba(16,185,129,0.2)"
+                        tag = "年卡"
                     window.plan_label.setText(tag)
-                    window.plan_label.setStyleSheet(
-                        "background:%s;color:%s;font-size:10px;padding:2px 8px;"
-                        "border-radius:8px;font-weight:600;" % (bg, color)
-                    )
+                    window._apply_sidebar_styles()
             except Exception:
                 pass
 
@@ -486,6 +484,7 @@ def main() -> int:
             expire_net_fail[0] = 0
             if info.get("expire_time"):
                 window.user_expire_label.setText("有效期至 " + info["expire_time"])
+                window._apply_sidebar_styles()
             QTimer.singleShot(60000, _schedule_expire_check)
 
         def _schedule_expire_check() -> None:
@@ -513,6 +512,9 @@ def main() -> int:
             QTimer.singleShot(3600000, _hourly_update_check)
         QTimer.singleShot(3600000, _hourly_update_check)
 
+    # 账号信息、套餐标签、有效期都回填完再显示窗口，避免主界面先露出空账号占位。
+    window.show()
+    _bind_activation(activation_server, window)
     return app.exec()
 
 

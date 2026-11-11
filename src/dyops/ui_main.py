@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QBrush,
     QCloseEvent,
     QColor,
+    QFont,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -65,6 +66,7 @@ from .ui_common import (
     StatusBadgeDelegate,
     UserCellDelegate,
     navigation_icon,
+    line_icon,
     show_confirm_dialog,
     show_floating_toast,
     NAVIGATION_ICONS,
@@ -509,37 +511,46 @@ class MainWindow(QMainWindow):
         self.user_card = QFrame()
         self.user_card.setObjectName("userCard")
         uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(14, 12, 14, 12); uc_lay.setSpacing(6)
+        uc_lay.setContentsMargins(12, 10, 12, 8)
+        uc_lay.setSpacing(7)
 
-        # 第一行：状态圆点 + 账号名
-        uc_row1 = QHBoxLayout(); uc_row1.setSpacing(8)
+        # 第一行：状态圆点 + 账号名 + 套餐标签
+        uc_row1 = QHBoxLayout()
+        uc_row1.setSpacing(7)
         self._uc_dot = QLabel()
         self._uc_dot.setFixedSize(8, 8)
+        self._uc_dot.setVisible(False)
         uc_row1.addWidget(self._uc_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.user_name_label = QLabel("未登录")
+        self.user_name_label = QLabel("")
         uc_row1.addWidget(self.user_name_label)
         uc_row1.addStretch(1)
+        self.plan_label = QLabel("")
+        uc_row1.addWidget(self.plan_label, 0, Qt.AlignmentFlag.AlignVCenter)
         uc_lay.addLayout(uc_row1)
 
-        # 第二行：类型（未登录时隐藏，登录后显示套餐标签）
-        self._uc_row2 = QHBoxLayout(); self._uc_row2.setSpacing(6)
-        self._uc_label2 = QLabel("类型")
-        self.plan_label = QLabel("")
-        self._uc_row2.addWidget(self._uc_label2)
-        self._uc_row2.addWidget(self.plan_label)
-        self._uc_row2.addStretch(1)
-        uc_lay.addLayout(self._uc_row2)
-
-        # 第三行：有效期
+        # 第二行：有效期（没有日期时整行隐藏）
+        self._uc_expire_row = QHBoxLayout()
+        self._uc_expire_row.setSpacing(6)
+        self._uc_expire_icon = QLabel()
+        self._uc_expire_icon.setFixedSize(14, 14)
+        self._uc_expire_row.addWidget(self._uc_expire_icon, 0, Qt.AlignmentFlag.AlignVCenter)
         self.user_expire_label = QLabel("")
-        uc_lay.addWidget(self.user_expire_label)
-        sidebar_layout.addWidget(self.user_card)
+        self._uc_expire_row.addWidget(self.user_expire_label)
+        self._uc_expire_row.addStretch(1)
+        uc_lay.addLayout(self._uc_expire_row)
 
-        # 检查更新按钮
+        # 分隔线 + 检查更新：收进同一张卡，避免两块白色浮块并排显得散
+        self._uc_divider = QFrame()
+        self._uc_divider.setFixedHeight(1)
+        uc_lay.addWidget(self._uc_divider)
+
         self.check_update_btn = QPushButton("检查更新")
+        self.check_update_btn.setObjectName("checkUpdateButton")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.check_update_btn.setFixedHeight(34)
-        sidebar_layout.addWidget(self.check_update_btn)
+        self.check_update_btn.setFixedHeight(30)
+        self.check_update_btn.setIconSize(QSize(14, 14))
+        uc_lay.addWidget(self.check_update_btn)
+        sidebar_layout.addWidget(self.user_card)
 
         shell.addWidget(sidebar)
         right_col = QVBoxLayout()
@@ -740,6 +751,8 @@ class MainWindow(QMainWindow):
         """让每个 QTabWidget 页签内容透出 B 的雾面卡片底色。"""
         color = "#1b3049" if theme.is_dark() else "#f6faff"
         for tabs in self.findChildren(QTabWidget):
+            # Qt 默认在未选中页签下方画一条 base line，会把圆角下缘切平。
+            tabs.tabBar().setDrawBase(False)
             for index in range(tabs.count()):
                 page = tabs.widget(index)
                 if page is None:
@@ -793,41 +806,82 @@ class MainWindow(QMainWindow):
         hover_bg = p.get("sidebar_hover", "")
         dark = theme.is_dark()
 
-        # 用户卡：浅色下更克制的浅灰底 + 极淡边框，深色下半透明白，圆角统一
+        # 用户卡：整卡圆角，账号、有效期、检查更新共用一张卡
         self.user_card.setStyleSheet(
             f"#userCard{{background:{card_bg};"
             f"border:1px solid {card_border};"
-            "border-radius:10px;}"
+            "border-radius:12px;}"
         )
-        # 状态圆点：已登录绿、未登录灰（跟随主题语义色）
-        dot_color = p.get("success", "#16a34a") if self.user_name_label.text() not in ("", "未登录") else muted
+        # 状态圆点：账号信息回填后显示，已登录统一用主题 success 色
+        user_name = self.user_name_label.text().strip()
+        self._uc_dot.setVisible(bool(user_name))
+        dot_color = p.get("success", "#16a34a") if user_name else muted
         self._uc_dot.setStyleSheet(
             f"background:{dot_color};border-radius:4px;"
         )
-        self._uc_label2.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
-        self.user_expire_label.setStyleSheet(f"color:{muted};font-size:11px;background:transparent;")
         self.user_name_label.setStyleSheet(
             f"color:{text};font-size:13px;font-weight:600;background:transparent;"
         )
-        # 套餐标签：只有登录后有内容才显示整行，未登录空文字时隐藏该行
-        if self.plan_label.text():
-            plan_bg = p.get("accent_soft", "rgba(37,99,235,0.10)")
-            plan_color = p.get("accent", "#2563eb")
-            self.plan_label.setStyleSheet(
-                f"background:{plan_bg};color:{plan_color};font-size:10px;"
-                "padding:2px 8px;border-radius:8px;font-weight:600;"
+        # 有效期行：没有日期时整行不占位，卡片保持紧凑
+        has_expire = bool(self.user_expire_label.text().strip())
+        self._uc_expire_icon.setVisible(has_expire)
+        self.user_expire_label.setVisible(has_expire)
+        if has_expire:
+            expire_svg = (
+                '<path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/>'
+                if "剩余" in self.user_expire_label.text()
+                else '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
             )
-            self._uc_label2.setVisible(True)
+            self._uc_expire_icon.setPixmap(
+                line_icon(expire_svg, muted, 14).pixmap(14, 14)
+            )
+            self.user_expire_label.setStyleSheet(
+                f"color:{muted};font-size:10.5px;background:transparent;"
+            )
+        # 套餐标签：按卡类型取语义色，日夜都从主题取色，避免写死颜色打架
+        plan_text = self.plan_label.text().strip()
+        if plan_text:
+            tone = {
+                "天卡": "danger",
+                "周卡": "warning",
+                "月卡": "accent",
+                "年卡": "success",
+            }.get(plan_text, "accent")
+            plan_color = theme.color(tone)
+            tint = QColor(plan_color)
+            alpha = 44 if dark else 28
+            self.plan_label.setStyleSheet(
+                f"background:rgba({tint.red()},{tint.green()},{tint.blue()},{alpha});"
+                f"color:{plan_color};font-size:9.5px;padding:1px 7px;"
+                "border-radius:6px;font-weight:600;"
+            )
             self.plan_label.setVisible(True)
         else:
             self.plan_label.setStyleSheet("background:transparent;")
-            self._uc_label2.setVisible(False)
             self.plan_label.setVisible(False)
-        # 检查更新按钮：轻量幽灵按钮，hover 微亮
+        # 分隔线与检查更新：同一张卡内的轻量操作行
+        self._uc_divider.setStyleSheet(f"background:{card_border};border:0;")
+        self.check_update_btn.setIcon(
+            line_icon(
+                '<path d="M20 11a8 8 0 1 0-2 5.3"/><path d="M20 5v6h-6"/>',
+                muted,
+                14,
+                disabled_color=muted,
+            )
+        )
+        accent_soft = p.get("accent_soft", "rgba(37,99,235,0.10)")
+        # 字号与字重通过 QFont 设置，避免 QSS 里重复声明字体
+        btn_font = self.check_update_btn.font()
+        btn_font.setPixelSize(12)
+        btn_font.setWeight(QFont.Weight.DemiBold)
+        self.check_update_btn.setFont(btn_font)
         btn_qss = (
-            f"QPushButton{{background:{card_bg};color:{muted};font-size:12px;"
-            f"border:1px solid {card_border};border-radius:8px;}}"
-            f"QPushButton:hover{{background:{hover_bg};color:{text};border-color:{text};}}"
+            "QPushButton#checkUpdateButton{background:transparent;"
+            f"color:{muted};border:0;border-radius:6px;padding:0 4px;}}"
+            "QPushButton#checkUpdateButton:hover{"
+            f"background:{hover_bg};color:{text};}}"
+            "QPushButton#checkUpdateButton:pressed{"
+            f"background:{accent_soft};color:{text};}}"
         )
         self.check_update_btn.setStyleSheet(btn_qss)
         # 主题切换按钮在标题栏，用透明背景（仅图标），hover 时微亮

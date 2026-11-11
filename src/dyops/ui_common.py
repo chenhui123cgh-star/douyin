@@ -489,6 +489,33 @@ def _dialog_glyph(danger: bool) -> QPixmap:
     return pixmap
 
 
+_TOAST_ICONS = {
+    "success": '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-5"/>',
+    "error": '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/>',
+    "warning": (
+        '<path d="M12 4 3 20h18Z"/><path d="M12 10v5"/>'
+        '<circle cx="12" cy="17.5" r="1"/>'
+    ),
+    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="8" r="1"/>',
+}
+
+
+class _ToastLabel(QLabel):
+    """带语义图标的浮动提示；仍是 QLabel，外部读 text() 不受影响。"""
+
+    def __init__(self, text: str, icon: QIcon, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._icon_pixmap = icon.pixmap(16, 16)
+        self.setObjectName("collectionToast")
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.drawPixmap(
+            14, max(0, (self.height() - self._icon_pixmap.height()) // 2), self._icon_pixmap
+        )
+
+
 def show_floating_toast(
     parent: QWidget,
     message: str,
@@ -508,62 +535,42 @@ def show_floating_toast(
             pass
         parent._active_toast = None
 
-    if _theme.is_dark():
-        bg = {
-            "error": "rgba(58, 29, 34, 245)",
-            "success": "rgba(18, 48, 38, 245)",
-            "warning": "rgba(52, 38, 16, 245)",
-            "info": "rgba(20, 36, 58, 245)",
-        }
-        border = {
-            "error": "rgba(248, 113, 113, 80)",
-            "success": "rgba(74, 222, 128, 80)",
-            "warning": "rgba(251, 191, 36, 80)",
-            "info": "rgba(96, 158, 255, 60)",
-        }
-        text = {
-            "error": "#f87171",
-            "success": "#4ade80",
-            "warning": "#fbbf24",
-            "info": "#e8f1fd",
-        }
-    else:
-        bg = {
-            "error": "rgba(192, 57, 43, 245)",
-            "success": "rgba(15, 138, 95, 245)",
-            "warning": "rgba(169, 96, 10, 245)",
-            "info": "rgba(30, 41, 59, 245)",
-        }
-        border = {
-            "error": "rgba(255, 255, 255, 45)",
-            "success": "rgba(255, 255, 255, 45)",
-            "warning": "rgba(255, 255, 255, 45)",
-            "info": "rgba(255, 255, 255, 40)",
-        }
-        text = {
-            "error": "#ffffff",
-            "success": "#ffffff",
-            "warning": "#ffffff",
-            "info": "#ffffff",
-        }
-    bg_color = bg.get(toast_type, bg["info"])
-    border_color = border.get(toast_type, border["info"])
-    text_color = text.get(toast_type, text["info"])
+    semantic = {
+        "success": _theme.color("success"),
+        "error": _theme.color("danger"),
+        "warning": _theme.color("warning"),
+        "info": _theme.color("accent"),
+    }
+    accent_color = semantic.get(toast_type, semantic["info"])
+    # 雾面卡片式提示：背景回到 B 的 panel-strong，只让图标与描边承担语义色。
+    bg_color = (
+        "rgba(20, 36, 57, 242)" if _theme.is_dark() else "rgba(255, 255, 255, 242)"
+    )
+    border_color = _rgba(accent_color, 80 if _theme.is_dark() else 70)
+    text_color = _theme.color("text")
 
-    toast = QLabel(str(message), parent)
-    toast.setObjectName("collectionToast")
+    toast = _ToastLabel(
+        str(message),
+        line_icon(_TOAST_ICONS.get(toast_type, _TOAST_ICONS["info"]), accent_color, 16),
+        parent,
+    )
     toast.setStyleSheet(
         "QLabel#collectionToast {{"
         " background: {bg};"
         " color: {fg};"
         " border: 1px solid {border};"
-        " border-radius: 10px;"
-        " padding: 10px 18px;"
-        " font-size: 13px;"
+        " border-radius: 12px;"
+        " padding: 9px 16px 9px 40px;"
+        " font-size: 12.5px;"
         " font-weight: 500;"
         "}}".format(bg=bg_color, fg=text_color, border=border_color)
     )
     toast.adjustSize()
+    available_width = max(240, parent.width() - 64)
+    if toast.width() > available_width:
+        toast.setWordWrap(True)
+        toast.setFixedWidth(available_width)
+        toast.adjustSize()
     # 水平居中，垂直方向靠上 1/5 处（比贴顶更居中）
     target_x = max(16, (parent.width() - toast.width()) // 2)
     target_y = max(60, parent.height() // 5)
