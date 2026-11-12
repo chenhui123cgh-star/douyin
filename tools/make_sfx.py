@@ -25,17 +25,26 @@ SKIP_DIRS = {"data"}
 SKIP_FILES = {"run_app_orig.exe", "run_app_orig.exe.vmp"}
 
 # 版本标记：launcher 用它对比「已解压版本」和「新 exe 版本」，
-# 版本变了才重新解压，否则升级后客户端会一直跑旧代码。
+# 不一致才重新解压，否则升级后客户端会一直跑旧代码。
 VERSION_MARKER = ".release_version"
 
 
-def _app_version() -> str:
-    try:
-        sys.path.insert(0, str(ROOT / "src"))
-        from dyops.config import AppConfig
-        return str(AppConfig().app_version or "").strip()
-    except Exception:  # noqa: BLE001
+def _payload_marker() -> str:
+    """用 run_app.exe 的 SHA256 作升级标记。
+
+    任何代码改动都会让加壳后的 exe 变，hash 随之变，从而触发重新解压；
+    不再依赖 app_version（改代码不改版本号也不会漏升级）。
+    """
+    import hashlib
+
+    exe = SRC / "run_app.exe"
+    if not exe.is_file():
         return ""
+    digest = hashlib.sha256()
+    with open(exe, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def pack_payload() -> int:
@@ -52,7 +61,7 @@ def pack_payload() -> int:
                 archive.write(path, arc)
                 count += 1
         # 版本标记随包：launcher 解压后它落在 app 目录，下次对比用。
-        archive.writestr(VERSION_MARKER, _app_version())
+        archive.writestr(VERSION_MARKER, _payload_marker())
     return count
 
 
