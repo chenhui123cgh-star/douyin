@@ -9,7 +9,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .browser import EdgeBrowserService
-from .config import AppConfig
+from .config import AppConfig, PROJECT_ROOT, is_frozen
 from .database import Database
 from .fonts import load_chinese_ui_font
 from .kauth_client import KauthClient, evaluate_startup_gate
@@ -195,7 +195,12 @@ def main() -> int:
     _theme.set_override(_theme.LIGHT)
     app.setStyleSheet(_build_stylesheet(_theme.LIGHT))
 
-    icon_path = Path(__file__).parent / "assets" / "whale.ico"
+    # 打包后 __file__ 指向编译机路径，assets 已随包到 <exe目录>\dyops\assets；
+    # 用 PROJECT_ROOT 定位，否则客户机上任务栏/标题栏图标会被跳过。
+    if is_frozen():
+        icon_path = PROJECT_ROOT / "dyops" / "assets" / "whale.ico"
+    else:
+        icon_path = Path(__file__).parent / "assets" / "whale.ico"
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
