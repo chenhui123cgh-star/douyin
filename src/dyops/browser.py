@@ -2311,6 +2311,17 @@ class EdgeBrowserService:
                 except PlaywrightTimeoutError:
                     progress("视频页面加载超时：{}；最终地址：{}".format(video_url, page.url[:180]))
                     return CommentCollectionResult("failed", "视频评论页加载超时；视频链接：{}。".format(video_url))
+                # 视频页挂着「登录」按钮 / 登录墙文案 = 会话已失效，评论接口不可能发出。
+                # 不提前判断的话，主循环会空转 6 轮无增长 + 等满时限（最多 30 分钟），
+                # 用户只看到「视频页面已加载」一条日志，体感就是「采集突然不动了」。
+                if page_shows_logged_out(page) or page_looks_like_login_wall(page):
+                    progress("视频页显示登录入口，判定会话失效，提前结束本次采集。")
+                    return CommentCollectionResult(
+                        "expired",
+                        "账号会话已失效：视频页显示登录入口，评论接口未发出。"
+                        "请重新登录该账号后再采集。",
+                        storage_state=context.storage_state(),
+                    )
                 if page_needs_human(page):
                     if not self._try_auto_solve(page, progress, "评论采集", stop_event):
                         progress("检测到页面验证，已暂停当前视频；未继续请求评论接口。视频链接：{}".format(video_url))
@@ -2327,6 +2338,25 @@ class EdgeBrowserService:
                     _wait_interruptible(page, stop_event, 1200)
                 else:
                     progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论。视频链接：{}".format(video_url))
+                    # 评论区是自动加载的页面，接口在入口都没找到时也早该发出去了；
+                    # 再等一小会儿仍然没有，就说明这个页面没有评论区，
+                    # 直接结束，不要把用户晾在「无限等待」里。
+                    _wait_interruptible(page, stop_event, 1500)
+                    if not collector.response_seen:
+                        progress("未找到评论入口且评论接口未发出，提前结束本次采集。")
+                        if page_shows_logged_out(page) or page_looks_like_login_wall(page):
+                            return CommentCollectionResult(
+                                "expired",
+                                "账号会话已失效：视频页显示登录入口，评论接口未发出。"
+                                "请重新登录该账号后再采集。",
+                                storage_state=context.storage_state(),
+                            )
+                        return CommentCollectionResult(
+                            "failed",
+                            "视频页没有评论入口，评论接口也没有发出：该视频可能不允许评论，"
+                            "或页面未完整加载。请确认视频可正常访问后再试。",
+                            storage_state=context.storage_state(),
+                        )
 
                 inserted = duplicate = no_growth = reply_clicks = 0
                 # The reference collector queues public profile lookups while
@@ -2578,6 +2608,11 @@ class EdgeBrowserService:
                         no_growth += 1
                     else:
                         no_growth = 0
+                    # 评论接口一次都没捕获到 + 连续 3 轮无增长：页面根本没有评论区
+                    # （会话失效 / 视频不可访问 / 被重定向到无评论区页面）。
+                    # 这种情况不必等满 6 轮再叠加时限，尽早结束，别让用户看着像卡死。
+                    if not collector.response_seen and no_growth >= 3:
+                        break
                     if no_growth >= 6:
                         break
                     try:
