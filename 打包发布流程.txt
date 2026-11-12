@@ -1,0 +1,42 @@
+抖鲸私信助手 —— 打包发布流程（含 VMP 授权锁）
+================================================
+
+【总顺序】
+  第1步 编译  →  第2步 VMP配授权+加壳  →  第3步 打单文件  →  第4步 分发
+
+
+【第1步：编译】（约 40-60 分钟）
+  运行：build_release.bat
+  产出原版程序（未加壳）：
+    E:\dyops_build\dist_release\run_app.dist\run_app.exe   （约 67 MB）
+
+
+【第2步：VMProtect 配授权 + 加壳】
+  1. 打开 VMProtect，菜单「文件 → 打开」，选上面那个 run_app.exe（原版，不是加壳后的）
+  2. 菜单「授权 → 授权参数」→ 初始化（生成密钥对，必须做）
+  3. 菜单「授权 → 添加授权」→ 填 到期日 / 运行次数 / 硬件绑定
+  4. 菜单「授权 → 另存授权为」→ 保存到桌面（比如 vmp_license.vmp）
+       —— 这个 .vmp 上传到 Kauth 后台「编辑程序 → VMP授权锁」
+  5. 菜单「文件 → 保存工程」→ 存为 E:\抖鲸私信助手\dist_nuitka\run_app.vmp
+  6. 点「编译/加壳」，产出加壳后的 run_app.exe（约 40 MB）
+
+
+【第3步：打单文件】（约 3 分钟）
+  1. 把加壳后的 run_app.dist 目录复制回 E:\抖鲸私信助手\dist_nuitka\run_app.dist
+  2. 在项目根目录运行：
+       python tools\make_sfx.py
+  3. 产出单文件：
+       E:\抖鲸私信助手\dist_nuitka\抖鲸私信助手.exe   （约 427 MB）
+
+
+【第4步：分发】
+  把「抖鲸私信助手.exe」发给用户（已含浏览器内核，单文件，双击即用）
+
+
+【关键提醒】
+  1. VMP 配授权用的是「未加壳原版」；加壳后的才发用户，别搞反
+  2. run_app.vmp 工程文件一定要保存好，以后每次加壳都靠它
+  3. Kauth 后台「VMP授权锁」上传的是第2步第4条导出的那个 .vmp
+  4. 版本号三处要一致：
+       config.app_version  /  build_release.bat 的 --file-version  /  Kauth 后台版本配置
+  5. 分发包里不要带 data 目录（本机数据/登录态）
