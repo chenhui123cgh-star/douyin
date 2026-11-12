@@ -7,6 +7,8 @@ set "DIST=%BUILD%\dist_release\run_app.dist"
 set "VMP=C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe"
 set "PY=C:\Program Files\python\python.exe"
 set "MINGW=C:\Users\HP\msys64\msys64\mingw64\bin"
+set "NO_BROWSER=0"
+if /i "%~1"=="nobrowser" set "NO_BROWSER=1"
 
 if not exist "%ROOT%src\dyops\config.py" (
   echo [FAIL] project source not found: %ROOT%src
@@ -25,7 +27,7 @@ set "PATH=%MINGW%;C:\Program Files\python;C:\Program Files\python\Scripts;%PATH%
 set "PYTHONPATH=%BUILD%\src"
 pushd "%BUILD%"
 if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
-"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=2 ^
+"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=1 --low-memory ^
   --enable-plugin=pyside6 ^
   --include-package=dyops --include-package=playwright --include-package=ddddocr --include-package=onnxruntime ^
   --include-package-data=playwright --include-package-data=ddddocr ^
@@ -40,9 +42,14 @@ if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
 if errorlevel 1 (popd & goto :fail)
 popd
 
-echo [3/6] copy browser runtime (337 MB)...
-robocopy "%ROOT%runtime\browser" "%DIST%\runtime\browser" /E /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto :fail
+echo [3/6] browser runtime...
+if "%NO_BROWSER%"=="1" (
+  echo     [NO_BROWSER] skipped: package will use local Chrome/Edge
+) else (
+  echo     copying bundled chromium 337MB...
+  robocopy "%ROOT%runtime\browser" "%DIST%\runtime\browser" /E /NFL /NDL /NJH /NJS /NP >nul
+  if errorlevel 8 goto :fail
+)
 
 echo [4/6] prepare pack input...
 copy /Y "%DIST%\run_app.exe" "%DIST%\run_app_orig.exe" >nul
@@ -62,6 +69,7 @@ if errorlevel 8 goto :fail
 echo.
 echo [OK] done: %ROOT%dist_nuitka\run_app.dist\run_app.exe
 echo     zip the whole run_app.dist folder for distribution.
+if "%NO_BROWSER%"=="1" echo     [NO_BROWSER] target machine must have Chrome or Edge installed.
 pause
 exit /b 0
 
