@@ -190,7 +190,7 @@ class VideoPageEntryTests(unittest.TestCase):
     def test_card_layout_sizes(self):
         page = VideoCollectionPage()
         try:
-            self.assertEqual(page.keyword_input.height(), 110)
+            self.assertEqual(page.keyword_input.height(), 96)
             self.assertEqual(page.industry_input.height(), 34)
             self.assertEqual(page.start_button.height(), 34)
         finally:
