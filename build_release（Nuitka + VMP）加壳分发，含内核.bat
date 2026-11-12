@@ -23,7 +23,7 @@ if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 
 echo [2/6] Nuitka compile (about 40 minutes, do not close)...
-set "PATH=%MINGW%;C:\Program Files\python;C:\Program Files\python\Scripts;%PATH%"
+set "PATH=C:\Users\HP\ccache;%MINGW%;C:\Program Files\python;C:\Program Files\python\Scripts;%PATH%"
 set "PYTHONPATH=%BUILD%\src"
 pushd "%BUILD%"
 if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
@@ -53,7 +53,8 @@ if "%NO_BROWSER%"=="1" (
 
 echo [4/6] prepare pack input...
 copy /Y "%DIST%\run_app.exe" "%DIST%\run_app_orig.exe" >nul
-copy /Y "%ROOT%dist_nuitka\run_app.vmp" "%DIST%\run_app_orig.exe.vmp" >nul
+if errorlevel 1 goto :fail
+copy /Y "%ROOT%dist_nuitka\run_app.exe.vmp" "%DIST%\run_app_orig.exe.vmp" >nul
 if errorlevel 1 goto :fail
 
 echo [5/6] VMProtect pack...
@@ -62,8 +63,9 @@ pushd "%DIST%"
 if errorlevel 1 (popd & goto :fail)
 popd
 
-echo [6/6] copy to dist_nuitka (skip data)...
-robocopy "%DIST%" "%ROOT%dist_nuitka\run_app.dist" /E /XD data /NFL /NDL /NJH /NJS /NP >nul
+echo [6/6] copy to dist_nuitka (skip data, clean first)...
+if exist "%ROOT%dist_nuitka\run_app.dist" rmdir /s /q "%ROOT%dist_nuitka\run_app.dist"
+robocopy "%DIST%" "%ROOT%dist_nuitka\run_app.dist" /E /XD data /XF run_app_orig.exe run_app.exe.vmp /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 
 echo.

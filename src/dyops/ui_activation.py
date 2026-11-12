@@ -380,6 +380,11 @@ class ActivationWindow(QDialog):
         self._load_saved_login()
 
     def _cred_file(self) -> Path:
+        # 打包后 __file__ 指向编译路径，凭据必须落在 exe 旁的 data 目录，
+        # 否则「记住密码」失效（加壳版实测读不到凭据）。
+        from .config import DATA_DIR, is_frozen
+        if is_frozen():
+            return DATA_DIR / ".kauth_cred"
         return Path(__file__).parent / ".kauth_cred"
 
     def _load_saved_login(self):
