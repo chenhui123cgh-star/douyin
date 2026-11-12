@@ -24,6 +24,19 @@ SKIP_DIRS = {"data"}
 # 未加壳版和加壳工程只用于重新加壳，不进分发包。
 SKIP_FILES = {"run_app_orig.exe", "run_app_orig.exe.vmp"}
 
+# 版本标记：launcher 用它对比「已解压版本」和「新 exe 版本」，
+# 版本变了才重新解压，否则升级后客户端会一直跑旧代码。
+VERSION_MARKER = ".release_version"
+
+
+def _app_version() -> str:
+    try:
+        sys.path.insert(0, str(ROOT / "src"))
+        from dyops.config import AppConfig
+        return str(AppConfig().app_version or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
 
 def pack_payload() -> int:
     count = 0
@@ -38,6 +51,8 @@ def pack_payload() -> int:
                 arc = name if rel == "." else os.path.join(rel, name)
                 archive.write(path, arc)
                 count += 1
+        # 版本标记随包：launcher 解压后它落在 app 目录，下次对比用。
+        archive.writestr(VERSION_MARKER, _app_version())
     return count
 
 
