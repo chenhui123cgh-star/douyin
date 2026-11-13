@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import socket
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -529,6 +530,67 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 progress("会话结构诊断未写入，目标仍未发送")
         return SendOutcome("failed", reason)
 
+    @staticmethod
+    def _probe_network(host: str, port: int = 443) -> dict:
+        """独立于浏览器的网络探测，用来区分「浏览器/页面问题」和「本机网络问题」。"""
+        out: dict = {}
+        try:
+            started = time.monotonic()
+            socket.getaddrinfo(host, port)
+            out["dns_ms"] = int((time.monotonic() - started) * 1000)
+        except Exception as error:  # noqa: BLE001 - 探测失败本身就是结论
+            out["dns_error"] = "{}: {}".format(type(error).__name__, str(error)[:60])
+        try:
+            started = time.monotonic()
+            probe = socket.create_connection((host, port), timeout=3)
+            probe.close()
+            out["tcp443_ms"] = int((time.monotonic() - started) * 1000)
+        except Exception as error:  # noqa: BLE001
+            out["tcp443_error"] = "{}: {}".format(type(error).__name__, str(error)[:60])
+        return out
+
+    def _goto_diagnostics(self, page, url: str, error: BaseException, elapsed: float) -> dict:
+        """goto 失败时的现场快照。
+
+        只收集不会二次阻塞的信息：页面 URL / 浏览器连接状态 / 独立 DNS+TCP 探测。
+        刻意不调 page.title() / page.evaluate()——页面卡住时它们会再挂一遍超时。
+        """
+        diag = {
+            "url": url[:200],
+            "error": "{}: {}".format(type(error).__name__, str(error)[:160]),
+            "elapsed_s": round(elapsed, 1),
+            "timeout_ms": self.timeout_ms,
+        }
+        try:
+            diag["cur_url"] = page.url[:200]
+        except Exception as exc:  # noqa: BLE001
+            diag["cur_url"] = "unavailable:{}".format(type(exc).__name__)
+        try:
+            browser = page.context.browser
+            diag["browser_connected"] = bool(browser.is_connected()) if browser else None
+        except Exception:  # noqa: BLE001
+            diag["browser_connected"] = None
+        host = urlsplit(url).hostname or "www.douyin.com"
+        diag.update(self._probe_network(host))
+        return diag
+
+    def _record_goto_failure(self, page, url: str, error: BaseException, elapsed: float, progress) -> None:
+        """把 goto 失败的现场打进日志并落盘（界面日志会被刷掉，文件才能事后取回）。"""
+        diag = self._goto_diagnostics(page, url, error, elapsed)
+        progress("[私信诊断] 打开页面失败：{}".format(
+            " | ".join("{}={}".format(key, value) for key, value in diag.items())
+        ))
+        if self.origin != DOUYIN_ORIGIN:
+            return
+        try:
+            directory = Path(self.service.config.database_path).parent / "diagnostics"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / ("private-message-goto-" + uuid4().hex[:12] + ".json")
+            path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
+            progress("[私信诊断] 现场已保存：{}".format(path))
+        except Exception:  # noqa: BLE001 - 诊断写不进去也不能影响主流程
+            pass
+
     def _prepare_dialog(self, page, stop, pause, progress):
         """One UI-only reopen for the observed list-only IM initialization race.
 
@@ -640,7 +702,17 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             page.on("response", observe_profile)
             try:
                 path = "/user/" if target.get("sec_uid") else "/user/profile/"
-                page.goto(self.origin + path + quote(identifier, safe=""), wait_until="commit", timeout=self.timeout_ms)
+                profile_url = self.origin + path + quote(identifier, safe="")
+                goto_started = time.monotonic()
+                try:
+                    page.goto(profile_url, wait_until="commit", timeout=self.timeout_ms)
+                except Exception as goto_error:
+                    # 记录现场再抛：上层会转成 failed 并等待重试，这里只负责留证据。
+                    self._record_goto_failure(
+                        page, profile_url, goto_error,
+                        time.monotonic() - goto_started, progress,
+                    )
+                    raise
                 # commit 只代表开始收到响应；抖音是 SPA，整页替换期间任何定位器调用
                 # 都可能撞上已销毁的 execution context。先等文档可交互再判断。
                 self._wait_document_ready(page, stop, pause)
