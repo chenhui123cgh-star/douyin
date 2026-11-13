@@ -699,13 +699,30 @@ class CommentCollectionPage(QWidget):
             self.private_message_requested.emit(list(self._visible_rows))
         elif action is push_new:
             # 「本次采集新增」= rowid 大于本轮开始游标的评论（资料回填不产生新 rowid）。
-            rows = (
+            changed = (
                 self._database.list_comments_changed_since(self._batch_start_rowid)
                 if self._database is not None and self._batch_start_rowid is not None
                 else []
             )
+            # 只推表格里当前显示出来的（与筛选结果取交集），避免绕过「配置筛选」。
+            visible_keys = {
+                (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+                for row in self._visible_rows
+            }
+            rows = [
+                row for row in changed
+                if (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+                in visible_keys
+            ]
             if not rows:
-                show_floating_toast(self, "本次采集还没有新增评论，先采集一轮再推送", "warning")
+                if changed:
+                    show_floating_toast(
+                        self,
+                        "本次采集新增 {} 条，但都被筛选条件过滤掉了".format(len(changed)),
+                        "warning",
+                    )
+                else:
+                    show_floating_toast(self, "本次采集还没有新增评论，先采集一轮再推送", "warning")
             else:
                 self.private_message_requested.emit(rows)
         elif action is select_all:
