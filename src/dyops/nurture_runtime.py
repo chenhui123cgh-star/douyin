@@ -233,7 +233,7 @@ class NurtureRunner:
                                       detail="block:{}".format(blocks))
                             progress("[{}] {}，先休息再继续".format(account_name, reason))
                             counters["live_streak"] = 0
-                            self.pause.wait(self.rng.uniform(60, 120), stop_event)
+                            self._wait_with_ticket(self.rng.uniform(60, 120), stop_event)
                             opened = self._open_source(
                                 account_id, account_name, mode, keywords, keyword_cursor,
                                 stop_event, progress, dead_keywords,
@@ -384,7 +384,7 @@ class NurtureRunner:
                     progress("[{}] 已刷 {} 条，休息 {:.0f} 分钟".format(
                         account_name, counters["videos"], minutes))
                     self._log(account_id, account_name, "rest", "休息 {:.0f} 分钟".format(minutes))
-                    self.pause.wait(minutes * 60, stop_event)
+                    self._wait_with_ticket(minutes * 60, stop_event)
                 else:
                     # 每条之间 0.8~1.8 秒随机停顿（参考实现同款抖动）
                     self.pause.wait(self.rng.uniform(0.8, 1.8), stop_event)
@@ -416,6 +416,21 @@ class NurtureRunner:
         error = self.ticket_check()
         if error:
             raise MessageCancelled(error)
+
+    def _wait_with_ticket(self, seconds: float, stop_event) -> None:
+        """分段等待并续期票据。
+
+        养号里的「撞直播休息 1-2 分钟」「刷够 N 条休息 10-20 分钟」都是长等待，
+        只在检查点验票据会把票据整段等过期，任务被迫停止。这里每 15 秒续一次。
+        """
+        remaining = float(seconds)
+        while remaining > 0:
+            step = min(remaining, 15.0)
+            self.pause.wait(step, stop_event)
+            remaining -= step
+            if stop_event.is_set():
+                return
+            self._check_ticket()
 
     def _reserve_quota(self, account_id, account_name, config, progress) -> bool:
         """占一个「养号一次」的配额位；返回 False 表示本次跳过。

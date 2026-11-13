@@ -74,6 +74,13 @@ class VideoTicketLease:
         with self._lock:
             now = self._clock()
             if now >= self._expires_at:
+                # 长间隔（发送间隔/账号间隔动辄 100 秒以上）会把续期窗口整段错过，
+                # 一到点就判「已过期」等于把能续上的任务误杀。这里先补一次续期，
+                # 服务器真拒绝（success=False）仍然按过期处理，不会放宽授权。
+                response = self._fetch()
+                if response.get("success"):
+                    self._set_lease(int(response["lease_seconds"]))
+                    return None
                 return "{}授权票据已过期，任务已暂停；已有结果已保留。".format(self._label)
             if now < self._refresh_at or now < self._retry_at:
                 return None

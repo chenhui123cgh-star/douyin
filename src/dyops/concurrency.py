@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable, Dict, Iterable, List
+from typing import Callable, Dict, Iterable, List, Optional
 
 # 汇总时 state 的优先级：越靠后越"差"，合并取最差的，避免"部分失败"被写成完成
 # live_skipped / skipped 表示「这轮没做成但不是故障」，排在 completed 之后。
@@ -67,11 +67,17 @@ def run_in_channels(
     channels: int,
     stop_event: threading.Event,
     progress: Callable[[str], None] | None = None,
+    join_timeout: Optional[float] = CHANNEL_JOIN_TIMEOUT,
 ) -> Dict[str, object]:
     """按 channels 条通道并行跑 jobs；每条通道用自己的 runner（内含独立浏览器）。
 
     make_runner() 返回的对象需要有 `run(jobs, stop_event, progress)` 方法，
     并且自己在内部负责开启/关闭浏览器（项目里的 Runner 都是 `with self.transport:`）。
+
+    join_timeout：等待通道结束的总时长上限。
+    - 采集类短任务用默认 1800 秒，卡死时能收尾；
+    - 自动回复/养号是常驻长跑任务，必须传 None：不限总时长，靠 stop_event 停止，
+      否则跑满 30 分钟就会被当成「卡死」强行放弃（实测 14:48 两条通道就是这么被砍的）。
     """
     jobs = list(jobs)
     if not jobs:
@@ -108,10 +114,21 @@ def run_in_channels(
     for thread in threads:
         # 通道线程无限等待会让「停止」失效：某通道浏览器卡死时整个任务挂住。
         # 超时后放弃等待并把该通道记成异常，至少让任务能收尾。
-        thread.join(timeout=CHANNEL_JOIN_TIMEOUT)
+        if join_timeout is None:
+            # 长跑任务：不限总时长；用户点停止后给 30 秒收尾窗口，仍不退才记异常。
+            while thread.is_alive():
+                thread.join(timeout=1.0)
+                if stop_event.is_set():
+                    thread.join(timeout=30)
+                    break
+        else:
+            thread.join(timeout=join_timeout)
         if thread.is_alive():
             with lock:
-                errors.append("{}：超过 {} 秒未结束，已放弃等待".format(thread.name, CHANNEL_JOIN_TIMEOUT))
+                errors.append("{}：超过 {} 秒未结束，已放弃等待".format(
+                    thread.name,
+                    "停止后 30" if join_timeout is None else join_timeout,
+                ))
 
     if errors and progress:
         for line in errors:

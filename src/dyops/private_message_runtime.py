@@ -173,7 +173,20 @@ class PrivateMessageRunner:
                     if index < len(entries) - 1:
                         seconds = self.rng.uniform(config["interval_min"], config["interval_max"])
                         progress("发送间隔：等待 {:.1f} 秒（可暂停或停止）".format(seconds))
-                        self.pause.wait(seconds, stop_event)
+                        # 等待期间分段续期票据：间隔常有 100 秒以上，只在「下一条发送前」
+                        # 才 check 会把票据整段等过期，任务被迫暂停（实测 14:44 那次）。
+                        lease_error = None
+                        remaining = float(seconds)
+                        while remaining > 0 and not lease_error:
+                            step = min(remaining, 15.0)
+                            self.pause.wait(step, stop_event)
+                            remaining -= step
+                            if self.ticket_check:
+                                lease_error = self.ticket_check()
+                        if lease_error:
+                            final_state, reason = "stopped", lease_error
+                            progress("发送授权已停止后续私信：{}".format(lease_error))
+                            break
         except MessageCancelled as error:
             final_state, reason = "stopped", str(error)
         except QuotaStalled as error:

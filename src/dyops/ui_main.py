@@ -1225,9 +1225,10 @@ class MainWindow(QMainWindow):
                     return {"state": "failed", "reason": ticket_error}
                 ticket_check = self._message_ticket_lease.check
             # 并行：每个账号分到一条通道，各开自己的浏览器同时跑；通道数=1 时等价串行。
+            # 自动回复是常驻监控，join_timeout=None 表示不限总时长，靠停止按钮退出。
             return run_in_channels(
                 valid_jobs, lambda: make_runner(ticket_check),
-                auto_reply_channels, stop_event, progress,
+                auto_reply_channels, stop_event, progress, join_timeout=None,
             )
 
         first = valid_jobs[0]["config"]
@@ -1365,9 +1366,10 @@ class MainWindow(QMainWindow):
                         "live_skipped": 0, "state": "failed",
                     }
                 ticket_check = self._nurture_ticket_lease.check
+            # 养号同样是长跑任务：不限总时长，靠停止按钮退出。
             return run_in_channels(
                 valid_jobs, lambda: make_runner(ticket_check),
-                nurture_channels, stop_event, progress,
+                nurture_channels, stop_event, progress, join_timeout=None,
             )
 
         startup_summary = (

@@ -71,6 +71,21 @@ class AutoReplyRunner:
             stop_event.set()
             raise MessageCancelled(ticket_error)
 
+    def _wait_with_ticket(self, seconds: float, stop_event) -> None:
+        """分段等待并续期票据。
+
+        账号间隔/轮次间隔常有 100 秒以上，只在「检查下一个账号前」验一次票据，
+        会让票据整段等过期，任务被迫停止。这里每 15 秒续一次。
+        """
+        remaining = float(seconds)
+        while remaining > 0:
+            step = min(remaining, 15.0)
+            self.pause.wait(step, stop_event)
+            remaining -= step
+            if stop_event.is_set():
+                return
+            self._check_message_ticket(stop_event)
+
     # ------------------------------------------------------------------ 主循环
 
     def run(self, jobs: List[Dict[str, object]], stop_event, progress) -> Dict[str, object]:
@@ -122,7 +137,7 @@ class AutoReplyRunner:
                         # 参考实现是「查完一个账号等 N 秒再查下一个」，这里保留少量抖动。
                         wait = interval + self.rng.uniform(0.0, 2.0)
                         progress("账号间隔：等待 {:.0f} 秒后检查下一个账号".format(wait))
-                        self.pause.wait(wait, stop_event)
+                        self._wait_with_ticket(wait, stop_event)
                     counts["rounds"] += 1
                     if halted and len(halted) >= len(jobs):
                         progress("所有监控账号都需要人工处理，自动回复已暂停运行")
@@ -132,7 +147,7 @@ class AutoReplyRunner:
                     if stop_event.is_set():
                         break
                     progress("本轮监控完成，{:.0f} 秒后开始下一轮".format(self._cycle_wait(jobs)))
-                    self.pause.wait(self._cycle_wait(jobs), stop_event)
+                    self._wait_with_ticket(self._cycle_wait(jobs), stop_event)
         except MessageCancelled as error:
             progress("自动回复已停止：{}".format(error))
             counts["state"] = "stopped"
