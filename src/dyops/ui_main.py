@@ -306,6 +306,11 @@ class MainWindow(QMainWindow):
         self.worker: Optional[BrowserTaskThread] = None
         self._success_handler: Optional[Callable[[object], None]] = None
         self._active_surface: Optional[QWidget] = None
+        # 自动回复独立槽位：允许和主任务（采集/私信）同时跑，状态必须分开，
+        # 否则两边的进度与结果会互相串到对方页面。自动养号仍然独占，启动时同时检查两个槽。
+        self.auto_reply_worker: Optional[BrowserTaskThread] = None
+        self._auto_reply_success_handler: Optional[Callable[[object], None]] = None
+        self._auto_reply_surface: Optional[QWidget] = None
         self._pending_video_restart: Optional[str] = None
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
@@ -613,7 +618,9 @@ class MainWindow(QMainWindow):
         self.private_message_page.stop_requested.connect(self.stop_current_task)
         self.auto_reply_page.start_requested.connect(self.start_auto_reply_task)
         self.auto_reply_page.pause_requested.connect(self.pause_auto_reply_task)
-        self.auto_reply_page.stop_requested.connect(self.stop_current_task)
+        self.auto_reply_page.stop_requested.connect(
+            lambda: self.stop_current_task("auto_reply")
+        )
         self.auto_reply_page.refresh_requested.connect(self.refresh_auto_reply_page)
         self.nurture_page.start_requested.connect(self.start_nurture_task)
         self.nurture_page.pause_requested.connect(self.pause_nurture_task)
@@ -1137,8 +1144,11 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.refresh_records()
 
     def _reject_busy(self, page, label: str) -> None:
-        """浏览器任务同一时间只能跑一个：拦下来并把原因说清楚。"""
-        message = "{} 无法启动：已有任务在运行（采集 / 私信任务 / 自动回复 / 自动养号 同一时间只能跑一个），请先停止它".format(label)
+        """任务无法启动：把占用者说清楚（自动回复独立并行，自动养号独占）。"""
+        message = (
+            "{} 无法启动：已有任务在运行（采集 / 私信任务 / 自动养号 同一时间只能跑一个；"
+            "自动回复可与它们并行，但自动养号必须独占），请先停止它"
+        ).format(label)
         try:
             page.operation_status.setText(message)
             page.operation_status.setVisible(True)
@@ -1152,7 +1162,8 @@ class MainWindow(QMainWindow):
         """启动私信自动回复监控：账号池 + 每账号配置 → 浏览器扫描与回复循环。"""
         if not isinstance(payload, dict):
             return
-        if self.worker and self.worker.isRunning():
+        # 自动回复走独立槽位：主任务（采集/私信）在跑时也允许启动，两边并行。
+        if self.auto_reply_worker and self.auto_reply_worker.isRunning():
             self._reject_busy(self.auto_reply_page, "自动回复")
             return
         account_ids = [str(value) for value in (payload.get("account_ids") or [])]
@@ -1235,12 +1246,17 @@ class MainWindow(QMainWindow):
             self.auto_reply_page.apply_run_result,
             "正在启动浏览器扫描私信会话…",
             surface=self.auto_reply_page,
+            slot="auto_reply",
         )
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写，才不会被冲掉。
         self.auto_reply_page.append_collection_log(startup_summary)
 
     def pause_auto_reply_task(self) -> None:
-        if not self.worker or not self.worker.isRunning() or not self._auto_reply_pause:
+        if (
+            not self.auto_reply_worker
+            or not self.auto_reply_worker.isRunning()
+            or not self._auto_reply_pause
+        ):
             self.auto_reply_page.operation_status.setText("当前没有运行中的自动回复")
             self.auto_reply_page.operation_status.setVisible(True)
             return
@@ -1279,7 +1295,10 @@ class MainWindow(QMainWindow):
     def start_nurture_task(self, payload: object) -> None:
         if not isinstance(payload, dict):
             return
-        if self.worker and self.worker.isRunning():
+        # 自动养号独占：主任务和自动回复都不允许在跑（养号要长时间占用浏览器做浏览行为）。
+        if (self.worker and self.worker.isRunning()) or (
+            self.auto_reply_worker and self.auto_reply_worker.isRunning()
+        ):
             self._reject_busy(self.nurture_page, "自动养号")
             return
         account_ids = [str(value) for value in (payload.get("account_ids") or [])]
@@ -2568,7 +2587,21 @@ class MainWindow(QMainWindow):
             except Exception:
                 continue
 
-    def stop_current_task(self) -> None:
+    def stop_current_task(self, slot: str = "main") -> None:
+        if slot == "auto_reply":
+            worker = self.auto_reply_worker
+            surface = self._auto_reply_surface or self.auto_reply_page
+            if not worker or not worker.isRunning():
+                return
+            worker.request_stop()
+            mark = getattr(surface, "mark_stopping", None)
+            if callable(mark):
+                mark()
+            append_log = getattr(surface, "append_collection_log", None)
+            if callable(append_log):
+                append_log("正在停止自动回复，请稍候...")
+            self.statusBar().showMessage("正在停止自动回复...")
+            return
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             if self._active_surface is self.private_message_page:
@@ -2633,6 +2666,7 @@ class MainWindow(QMainWindow):
         success_handler: Callable[[object], None],
         initial_message: str,
         surface: Optional[QWidget] = None,
+        slot: str = "main",
     ) -> None:
         # 第二道校验：启动时那次登录判断之外，任务真正要跑之前再核一次会话。
         # 只补一处跳转不足以让任务跑起来。打包产物里校验对象缺失一律按未授权处理。
@@ -2645,10 +2679,11 @@ class MainWindow(QMainWindow):
             if not allowed:
                 self._show_warning("无法启动任务", reason)
                 return
-        if self.worker and self.worker.isRunning():
+        running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
+        if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
             return
-        self._launch_worker(task, success_handler, initial_message, surface)
+        self._launch_worker(task, success_handler, initial_message, surface, slot)
 
     def _launch_worker(
         self,
@@ -2656,79 +2691,99 @@ class MainWindow(QMainWindow):
         success_handler: Callable[[object], None],
         initial_message: str,
         surface: Optional[QWidget] = None,
+        slot: str = "main",
     ) -> None:
-        if self.worker and self.worker.isRunning():
+        running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
+        if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
             return
-        self._success_handler = success_handler
-        self._active_surface = surface or self.accounts_page
-        self.worker = BrowserTaskThread(task, self)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.succeeded.connect(self._on_success)
-        self.worker.failed.connect(self._on_failure)
-        self.worker.cancelled.connect(self._on_cancelled)
-        self.worker.finished.connect(self._on_worker_finished)
-        self._active_surface.set_busy(True, initial_message)
-        if self._active_surface in (self.video_page, self.comment_page):
-            self._active_surface.begin_collection_logs(initial_message)
+        if slot == "auto_reply":
+            self._auto_reply_success_handler = success_handler
+            self._auto_reply_surface = surface or self.auto_reply_page
+            active_surface = self._auto_reply_surface
+        else:
+            self._success_handler = success_handler
+            self._active_surface = surface or self.accounts_page
+            active_surface = self._active_surface
+        worker = BrowserTaskThread(task, self)
+        if slot == "auto_reply":
+            self.auto_reply_worker = worker
+        else:
+            self.worker = worker
+        # 信号带上槽位：两个任务同时跑时，进度/结果必须只落到各自的页面。
+        worker.progress.connect(lambda message, s=slot: self._on_progress(message, s))
+        worker.succeeded.connect(lambda result, s=slot: self._on_success(result, s))
+        worker.failed.connect(lambda message, s=slot: self._on_failure(message, s))
+        worker.cancelled.connect(lambda message, s=slot: self._on_cancelled(message, s))
+        worker.finished.connect(lambda s=slot: self._on_worker_finished(s))
+        active_surface.set_busy(True, initial_message)
+        if active_surface in (self.video_page, self.comment_page):
+            active_surface.begin_collection_logs(initial_message)
         self.statusBar().showMessage(initial_message)
-        self.worker.start()
+        worker.start()
 
-    def _on_progress(self, message: str) -> None:
-        if self._active_surface:
-            if self._active_surface in (self.video_page, self.comment_page):
-                if self._active_surface is self.video_page:
+    def _on_progress(self, message: str, slot: str = "main") -> None:
+        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        if surface:
+            if surface in (self.video_page, self.comment_page):
+                if surface is self.video_page:
                     self.video_page.set_operation_message(message)
-                self._active_surface.append_collection_log(message)
-            elif self._active_surface is self.private_message_page:
+                surface.append_collection_log(message)
+            elif surface is self.private_message_page:
                 self.private_message_page.reload_progress(message)
-            elif self._active_surface in (self.auto_reply_page, self.nurture_page):
-                self._active_surface.append_collection_log(message)
+            elif surface in (self.auto_reply_page, self.nurture_page):
+                surface.append_collection_log(message)
             else:
-                self._active_surface.operation_status.setText(message)
-                self._active_surface.operation_status.setVisible(True)
+                surface.operation_status.setText(message)
+                surface.operation_status.setVisible(True)
         self.statusBar().showMessage(message)
 
-    def _on_success(self, result: object) -> None:
+    def _on_success(self, result: object, slot: str = "main") -> None:
+        handler = (
+            self._auto_reply_success_handler if slot == "auto_reply" else self._success_handler
+        )
+        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
         try:
-            if self._success_handler:
-                self._success_handler(result)
+            if handler:
+                handler(result)
         except Exception as error:
             self._show_warning("保存失败", str(error).splitlines()[0][:300])
-        if self._active_surface is self.private_message_page:
+        if surface is self.private_message_page:
             self._notify_private_task_finished(result)
 
-    def _on_failure(self, message: str) -> None:
-        if self._active_surface:
-            if self._active_surface in (self.video_page, self.comment_page):
-                if self._active_surface is self.video_page:
+    def _on_failure(self, message: str, slot: str = "main") -> None:
+        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        if surface:
+            if surface in (self.video_page, self.comment_page):
+                if surface is self.video_page:
                     self.video_page.set_operation_message("操作失败")
-                self._active_surface.append_collection_log("操作失败：{}".format(message))
-            elif self._active_surface is self.private_message_page:
+                surface.append_collection_log("操作失败：{}".format(message))
+            elif surface is self.private_message_page:
                 self.private_message_page.reload_progress("操作失败：" + message)
                 self._task_finished_notice("私信任务中断", message[:150])
-            elif self._active_surface in (self.auto_reply_page, self.nurture_page):
-                self._active_surface.append_collection_log("操作失败：" + message)
-                self._active_surface.set_busy(False)
+            elif surface in (self.auto_reply_page, self.nurture_page):
+                surface.append_collection_log("操作失败：" + message)
+                surface.set_busy(False)
             else:
-                self._active_surface.operation_status.setText("操作失败")
-                self._active_surface.operation_status.setVisible(True)
+                surface.operation_status.setText("操作失败")
+                surface.operation_status.setVisible(True)
         self._show_warning("浏览器操作失败", message)
 
-    def _on_cancelled(self, message: str) -> None:
-        if self._active_surface in (self.video_page, self.comment_page):
-            self._active_surface.append_collection_log(message or "操作已停止")
-        elif self._active_surface in (self.auto_reply_page, self.nurture_page):
-            self._active_surface.append_collection_log(message or "操作已停止")
-            self._active_surface.set_busy(False)
-        elif self._active_surface is self.private_message_page:
+    def _on_cancelled(self, message: str, slot: str = "main") -> None:
+        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        if surface in (self.video_page, self.comment_page):
+            surface.append_collection_log(message or "操作已停止")
+        elif surface in (self.auto_reply_page, self.nurture_page):
+            surface.append_collection_log(message or "操作已停止")
+            surface.set_busy(False)
+        elif surface is self.private_message_page:
             # append_task_log 已经是唯一出口，别再调一次会重复写一条。
             self.private_message_page.append_task_log(message or "私信任务已停止")
-        elif self._active_surface is self.accounts_page:
+        elif surface is self.accounts_page:
             # 账号页（登录/校验/验证被取消）：operation_status 给「已取消」反馈，
             # 否则一直停在「等待…」直到 finished 才清空，用户不知道已经停了。
-            self._active_surface.operation_status.setText(message or "操作已取消")
-            self._active_surface.operation_status.setVisible(True)
+            surface.operation_status.setText(message or "操作已取消")
+            surface.operation_status.setVisible(True)
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _notify_private_task_finished(self, result: object) -> None:
@@ -2818,6 +2873,9 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             self.worker.wait(5000)
+        if self.auto_reply_worker and self.auto_reply_worker.isRunning():
+            self.auto_reply_worker.request_stop()
+            self.auto_reply_worker.wait(5000)
         if self._tray_icon is not None:
             self._tray_icon.hide()
         QApplication.quit()
@@ -2838,12 +2896,17 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _on_worker_finished(self) -> None:
+    def _on_worker_finished(self, slot: str = "main") -> None:
         # worker 已结束：停掉停止看门狗，避免它误把下一个任务当「卡死」。
-        if getattr(self, "_stop_watchdog", None) is not None:
+        # 看门狗只针对主任务，自动回复结束不要动它。
+        if slot != "auto_reply" and getattr(self, "_stop_watchdog", None) is not None:
             self._stop_watchdog.stop()
             self._stop_watchdog = None
-        surface = self._active_surface or self.accounts_page
+        surface = (
+            self._auto_reply_surface
+            if slot == "auto_reply"
+            else (self._active_surface or self.accounts_page)
+        )
         # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
         status_widget = getattr(surface, "operation_status", None)
         current_message = status_widget.text() if status_widget is not None else ""
@@ -2852,6 +2915,14 @@ class MainWindow(QMainWindow):
             current_message = ""
             self.statusBar().showMessage("就绪", 3000)
         surface.set_busy(False, current_message)
+        if slot == "auto_reply":
+            # 自动回复槽结束：只清理自己的引用，主任务（可能正在并行跑）不受影响。
+            if self.auto_reply_worker:
+                self.auto_reply_worker.deleteLater()
+            self.auto_reply_worker = None
+            self._auto_reply_success_handler = None
+            self._auto_reply_surface = None
+            return
         if surface is self.private_message_page:
             self.private_message_page.load_targets(preserve_status=True)
             self.private_message_page.refresh_templates()
@@ -2917,6 +2988,12 @@ class MainWindow(QMainWindow):
             self.worker.request_stop()
             if not self.worker.wait(5000):
                 show_floating_toast(self, "Edge 操作仍在结束，请稍后再次关闭窗口。", "warning")
+                event.ignore()
+                return
+        if self.auto_reply_worker and self.auto_reply_worker.isRunning():
+            self.auto_reply_worker.request_stop()
+            if not self.auto_reply_worker.wait(5000):
+                show_floating_toast(self, "自动回复仍在结束，请稍后再次关闭窗口。", "warning")
                 event.ignore()
                 return
         if self._tray_icon is not None:
