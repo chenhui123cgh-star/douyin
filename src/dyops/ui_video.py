@@ -957,6 +957,10 @@ class VideoCollectionPage(QWidget):
         copy_link_action.setEnabled(bool(link))
         menu.addSeparator()
         show_all_columns = menu.addAction("显示全部列")
+        restore_columns_action = menu.addAction("恢复默认列")
+        restore_columns_action.setEnabled(any(
+            not self.result_table.isColumnHidden(column) for column in self._compact_hidden_columns
+        ))
         menu.addSeparator()
         delete_selected_action = menu.addAction("删除选中结果")
         delete_all_action = menu.addAction("删除全部结果")
@@ -978,6 +982,10 @@ class VideoCollectionPage(QWidget):
         elif chosen == show_all_columns:
             for column in range(self.result_table.columnCount()):
                 self.result_table.setColumnHidden(column, False)
+        elif chosen == restore_columns_action:
+            # 回到默认：只隐藏低频列，常用列照旧显示。
+            for column in range(self.result_table.columnCount()):
+                self.result_table.setColumnHidden(column, column in self._compact_hidden_columns)
         elif chosen == push_all_action:
             self.push_all_requested.emit(self.visible_result_ids())
         elif chosen == push_new_action:

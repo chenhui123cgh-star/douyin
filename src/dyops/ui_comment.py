@@ -205,6 +205,16 @@ class CommentCollectionPage(QWidget):
         self.limit_input.setFixedSize(64, 32)
         limit_box.addWidget(self.limit_input)
         controls_layout.addLayout(limit_box)
+        self.signature_option = _TickCheckBox("采集用户简介")
+        # 默认不勾：读简介要为每个评论用户额外请求一次资料接口，是快速模式的主要耗时来源。
+        self.signature_option.setChecked(False)
+        self.signature_option.setToolTip(
+            "勾选后额外请求每个评论用户的资料接口读取公开简介（更慢）；"
+            "不勾则只采评论正文，简介列留空"
+        )
+        controls_layout.addWidget(
+            self.signature_option, 0, Qt.AlignmentFlag.AlignBottom
+        )
         self.replies_option = _TickCheckBox("采集二级评论")
         self.replies_option.setChecked(True)
         self.replies_option.setToolTip("展开评论下的回复并采集已加载的回复记录")
@@ -442,6 +452,8 @@ class CommentCollectionPage(QWidget):
         self._comment_rows: List[Dict[str, object]] = []
         # 表格里当前显示的行（筛选后）；推送/导出都按它来
         self._visible_rows: List[Dict[str, object]] = []
+        # 本次采集开始时的 rowid 游标：右键「推送本次采集新增的」用它取新增评论
+        self._batch_start_rowid = None
         self._queue_rows: List[Dict[str, object]] = []
         # 当前表格里已渲染的评论键，用于采集过程中只追加新行
         self._rendered_keys: set = set()
@@ -661,8 +673,10 @@ class CommentCollectionPage(QWidget):
         style_menu(menu)
         push_selected = menu.addAction("推送选中到私信任务")
         push_all = menu.addAction("推送当前结果到私信任务")
+        push_new = menu.addAction("推送本次采集新增的到私信任务")
         push_selected.setEnabled(bool(self.result_table.selectionModel().selectedRows()))
         push_all.setEnabled(bool(self._visible_rows))
+        push_new.setEnabled(self._batch_start_rowid is not None and self._database is not None)
         menu.addSeparator()
         select_all = menu.addAction("全选")
         delete_selected = menu.addAction("删除选中")
@@ -673,12 +687,27 @@ class CommentCollectionPage(QWidget):
         show_all_columns.setEnabled(any(
             self.result_table.isColumnHidden(column) for column in range(self.result_table.columnCount())
         ))
+        restore_columns = menu.addAction("恢复默认列")
+        restore_columns.setEnabled(any(
+            not self.result_table.isColumnHidden(column) for column in self._compact_hidden_columns
+        ))
         action = menu.exec(self.result_table.viewport().mapToGlobal(position))
         if action is push_selected:
             self.private_message_requested.emit(self._selected_comment_rows())
         elif action is push_all:
             # 「当前结果」= 表格里现在看到的那批（已按筛选过滤），不是全部历史评论。
             self.private_message_requested.emit(list(self._visible_rows))
+        elif action is push_new:
+            # 「本次采集新增」= rowid 大于本轮开始游标的评论（资料回填不产生新 rowid）。
+            rows = (
+                self._database.list_comments_changed_since(self._batch_start_rowid)
+                if self._database is not None and self._batch_start_rowid is not None
+                else []
+            )
+            if not rows:
+                show_floating_toast(self, "本次采集还没有新增评论，先采集一轮再推送", "warning")
+            else:
+                self.private_message_requested.emit(rows)
         elif action is select_all:
             self.result_table.selectAll()
         elif action is delete_selected:
@@ -695,6 +724,9 @@ class CommentCollectionPage(QWidget):
         elif action is show_all_columns:
             for column in range(self.result_table.columnCount()):
                 self.result_table.setColumnHidden(column, False)
+        elif action is restore_columns:
+            for column in range(self.result_table.columnCount()):
+                self.result_table.setColumnHidden(column, column in self._compact_hidden_columns)
 
     def _selected_comment_rows(self) -> List[Dict[str, object]]:
         selected_keys = set()
@@ -976,6 +1008,13 @@ class CommentCollectionPage(QWidget):
 
     def set_database(self, database: Database) -> None:
         self._database = database
+
+    def set_batch_start_rowid(self, rowid) -> None:
+        """记录本轮采集开始时的 rowid 游标（右键「推送本次采集新增的」用它取增量）。"""
+        try:
+            self._batch_start_rowid = int(rowid) if rowid is not None else None
+        except (TypeError, ValueError):
+            self._batch_start_rowid = None
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
