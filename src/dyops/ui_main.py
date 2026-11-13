@@ -1967,8 +1967,8 @@ class MainWindow(QMainWindow):
 
     def resume_video_task(self, task_id: str) -> None:
         video_task = self.database.get_video_task(task_id)
-        if not video_task or video_task.status != "paused":
-            self._show_warning("无法继续", "只有已暂停的采集记录可以继续。")
+        if not video_task or video_task.status not in ("paused", "canceled"):
+            self._show_warning("无法继续", "只有已暂停或已停止的采集记录可以继续。")
             return
         remaining = self.database.list_unfinished_video_keywords(task_id)
         if not remaining:

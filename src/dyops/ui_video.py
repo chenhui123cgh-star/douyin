@@ -916,7 +916,11 @@ class VideoCollectionPage(QWidget):
         clear_action.setEnabled(bool(self._selected_task_ids))
         task_id = self.selected_task_id()
         selected_task = next((task for task in self._tasks if task.id == task_id), None)
-        continue_action.setEnabled(bool(selected_task and selected_task.status == "paused"))
+        # 手动停止的任务状态是 canceled（「已停止」），同样应该能继续跑没采完的关键词；
+        # 只放行 paused 会导致「停一次就只能重新输入关键词重采」。
+        continue_action.setEnabled(bool(
+            selected_task and selected_task.status in ("paused", "canceled")
+        ))
         chosen = menu.exec(self.task_table.viewport().mapToGlobal(position))
         if chosen == select_all_action:
             self.select_all_requested.emit()
