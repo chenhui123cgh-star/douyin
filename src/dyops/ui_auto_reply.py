@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, List
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QMenu,
@@ -350,6 +350,8 @@ class AutoReplyPage(QWidget):
         self.template_combo = QComboBox()
         self.template_combo.setMinimumWidth(220)
         self.template_combo.currentIndexChanged.connect(self._refresh_template_hint)
+        # 原来完全没有保存：每次重启都要重新选话术。选择一变就写 QSettings。
+        self.template_combo.currentIndexChanged.connect(self._remember_template_choice)
         template_box.addWidget(self.template_combo)
         template_row.addLayout(template_box)
         self.template_hint = QLabel("话术取自「私信内容」的模板，一行一条，逐条随机发送。")
@@ -478,7 +480,7 @@ class AutoReplyPage(QWidget):
         if self.database is None:
             return
         templates = self.database.list_private_message_templates()
-        current = self.current_template_id()
+        current = self.current_template_id() or self._remembered_template_id()
         self.template_combo.blockSignals(True)
         self.template_combo.clear()
         self.template_combo.addItem("（未选择模板）", "")
@@ -495,6 +497,26 @@ class AutoReplyPage(QWidget):
             return ""
         data = self.template_combo.currentData()
         return str(data or "")
+
+    def _remembered_template_id(self) -> str:
+        """上次选中的回复话术模板（存在与私信页相同的 QSettings 命名空间）。"""
+        try:
+            return str(
+                QSettings("LocalTools", "DataOperationsConsole").value(
+                    "auto_reply/template_id", ""
+                ) or ""
+            )
+        except Exception:  # noqa: BLE001 - 读不到就当没选过
+            return ""
+
+    def _remember_template_choice(self, _index: int = 0) -> None:
+        """选择变化即持久化，重启后自动带回（此前完全没有保存逻辑）。"""
+        try:
+            QSettings("LocalTools", "DataOperationsConsole").setValue(
+                "auto_reply/template_id", self.current_template_id()
+            )
+        except Exception:  # noqa: BLE001 - 写不进去也不能影响界面
+            pass
 
     def checked_account_ids(self) -> List[str]:
         order = {account.id: index for index, account in enumerate(self._accounts)}
