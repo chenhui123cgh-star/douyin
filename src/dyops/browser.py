@@ -2316,9 +2316,8 @@ class EdgeBrowserService:
                 # the same origin, cookies, and browser fingerprint.
                 detail_page = page
                 try:
-                    progress("正在打开视频页面：{}".format(aweme_id))
                     video_url = "{}/video/{}".format(DOUYIN_ORIGIN, quote(aweme_id, safe=""))
-                    progress("视频链接：{}".format(video_url))
+                    progress("打开视频 {}：{}".format(aweme_id, video_url))
                     if stop_event.is_set():
                         raise BrowserTaskCancelled("任务已取消")
                     page.goto(
@@ -2331,7 +2330,6 @@ class EdgeBrowserService:
                         page_title = page.title().strip()[:100] or "(空)"
                     except PlaywrightError:
                         page_title = "(不可用)"
-                    progress("视频页面已加载：{}；标题：{}".format(page.url[:180], page_title))
                 except PlaywrightTimeoutError:
                     progress("视频页面加载超时：{}；最终地址：{}".format(video_url, page.url[:180]))
                     return CommentCollectionResult("failed", "视频评论页加载超时；视频链接：{}。".format(video_url))
@@ -2358,7 +2356,6 @@ class EdgeBrowserService:
 
                 clicked_comment_entry = activate_comment_section(page)
                 if clicked_comment_entry:
-                    progress("已打开视频评论入口，正在等待评论列表加载...")
                     _wait_interruptible(page, stop_event, 1200)
                 else:
                     progress("页面未找到可点击的评论入口，继续检查是否已自动加载评论。视频链接：{}".format(video_url))
@@ -2470,7 +2467,6 @@ class EdgeBrowserService:
                         return
                     profile_batch = pending_sec_uids[:8]
                     del pending_sec_uids[: len(profile_batch)]
-                    progress("用户简介队列新增 {} 个，正在并行读取...".format(len(profile_batch)))
                     results = fetch_profile_batch(profile_batch)
                     for sec_uid, result in zip(profile_batch, results):
                         if not isinstance(result, dict) or not result.get("ok"):
@@ -2620,7 +2616,6 @@ class EdgeBrowserService:
                         if expanded:
                             reply_clicks += expanded
                             reply_settle_until = time.monotonic() + 4.0
-                            progress("已展开 {} 个二级回复入口，等待回复加载...".format(expanded))
                             _wait_interruptible(page, stop_event, 600)
                     if inserted >= limit and not pending_sec_uids:
                         break
@@ -2735,17 +2730,8 @@ class EdgeBrowserService:
                         ), inserted,
                         duplicate, context.storage_state(),
                     )
-                progress(
-                    "评论列表读取结束：接口收到 {} 条（含二级回复 {} 条），新增 {}，重复 {}。".format(
-                        collector.received_count, collector.reply_count,
-                        inserted, duplicate
-                    )
-                )
-                progress(
-                    "评论接口诊断：响应 {} 个，HTTP {}。".format(
-                        len(collector.http_statuses), collector.http_statuses[-6:] or "无"
-                    )
-                )
+                # 成功路径只留一行结果（由调用方统一打「视频 xxx：新增 a，重复 b」），
+                # 这里不再重复「读取结束」和「接口诊断」，避免每条视频刷七八行。
                 # 超时退出时 inserted 通常没到 limit：文案要写清楚是被时限截断，
                 # 不能只报「完成」让人以为评论就这么多。
                 timed_out = time.monotonic() >= deadline and inserted < limit
