@@ -1138,9 +1138,9 @@ class PrivateMessagePage(QWidget):
         self.target_table.verticalHeader().hide()
         self.target_table.setAlternatingRowColors(True)
         self.target_table.horizontalHeader().setStretchLastSection(False)
-        # 宽度按 1024 宽窗口配平：7 个固定列合计 702px，「来源视频」吃剩余宽度。
-        # 这样 1180 与 1024 两档都不会横向滚动，最右「状态」列也不会被切掉。
-        for column, width in {0: 42, 1: 124, 2: 100, 3: 110, 5: 116, 6: 132, 7: 78}.items():
+        # 宽度按 1024 宽窗口配平：7 个固定列合计 720px，「来源视频」吃剩余宽度。
+        # 序号列给 60px：三位数（第 100 条以后）在 42px 下会被截成「…」。
+        for column, width in {0: 60, 1: 124, 2: 100, 3: 110, 5: 116, 6: 132, 7: 78}.items():
             self.target_table.setColumnWidth(column, width)
         self.target_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         # 「去重键」是内部字段（sec_uid/uid 派生），显示出来只会把状态列挤出视野。
@@ -1954,6 +1954,7 @@ class PrivateMessagePage(QWidget):
         select_all = menu.addAction("全选目标")
         details = menu.addAction("查看选中目标发送记录")
         retry = menu.addAction("重置选中的失败/待人工项")
+        retry_all = menu.addAction("重置全部失败/待人工项")
         confirm_sent = menu.addAction("结果未知：已在平台核实发送，标记已发送")
         delete_selected = menu.addAction("删除选中目标")
         delete_all = menu.addAction("删除全部目标")
@@ -1962,6 +1963,13 @@ class PrivateMessagePage(QWidget):
         details.setEnabled(has_selection)
         retry.setEnabled(
             has_selection and not busy and bool(selected_status & {"发送失败", "待人工处理"})
+        )
+        # 「全部」按整张目标表判断，与当前筛选/选中无关（失败项可能被筛掉了）
+        retry_all.setEnabled(
+            has_rows and not busy and any(
+                str(target.get("status") or "") in ("发送失败", "待人工处理")
+                for target in self._targets
+            )
         )
         confirm_sent.setEnabled(has_selection and not busy and "结果未知" in selected_status)
         delete_selected.setEnabled(has_selection and not busy)
@@ -1973,6 +1981,8 @@ class PrivateMessagePage(QWidget):
             self.show_selected_attempts()
         elif action is retry:
             self.retry_selected_failures()
+        elif action is retry_all:
+            self.retry_all_failures()
         elif action is confirm_sent:
             self.confirm_selected_sent()
         elif action is delete_selected:
@@ -2042,6 +2052,40 @@ class PrivateMessagePage(QWidget):
             self._set_status(str(error))
             return
         self.load_targets()
+
+    def retry_all_failures(self) -> None:
+        """把所有「发送失败/待人工处理」目标一次性重置为待发送。
+
+        与「重置选中」共用同一个数据库入口，只是 key 取整张目标表里的失败项，
+        不依赖当前筛选条件或选中状态——失败项常被状态筛选挡在视野外。
+        """
+        if not self._database or getattr(self, "_busy", False):
+            return
+        keys = [
+            str(target.get("dedup_key") or "")
+            for target in self._targets
+            if str(target.get("status") or "") in ("发送失败", "待人工处理")
+        ]
+        if not keys:
+            self._set_status("当前没有发送失败/待人工处理的目标")
+            return
+        if not show_confirm_dialog(
+            self,
+            "重置全部失败项",
+            "将把全部 {} 个「发送失败/待人工处理」目标重置为待发送。\n\n"
+            "已发送、结果未知项保持不变；请先确认错误原因已处理（账号已恢复、网络已恢复）。".format(
+                len(keys)
+            ),
+            confirm_text="全部重置",
+        ):
+            return
+        try:
+            self._database.reset_failed_private_message_targets(keys)
+        except ValueError as error:
+            self._set_status(str(error))
+            return
+        self.load_targets()
+        self._set_status("已重置 {} 个失败/待人工目标为待发送。".format(len(keys)))
 
     def show_selected_attempts(self) -> None:
         keys = set(self._selected_target_keys())
