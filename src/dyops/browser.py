@@ -826,6 +826,8 @@ class CommentResponseCollector:
         self.http_statuses: List[int] = []
         self.parse_failures = 0
         self.response_urls: List[str] = []
+        # 接口明确返回「这条视频 0 条评论」时置位：这是本来就没评论，不是解析失败
+        self.zero_comment_seen = False
 
     def observe(self, response: Any) -> None:
         path = urlsplit(response.url).path.lower()
@@ -866,6 +868,28 @@ class CommentResponseCollector:
             has_more = payload_has_more(payload)
             if has_more is not None:
                 self.has_more = has_more
+            # 实测（2026-11-14）大量「解析失败」其实是接口明确回了
+            # {"status_code":0,"comments":null,"total":0,"has_more":0}——
+            # 这条视频本来就没有评论，不该报成解析失败。
+            if isinstance(payload, dict):
+                total = payload.get("total")
+                if total == 0 or (payload.get("comments") is None and self.has_more is False):
+                    self.zero_comment_seen = True
+
+
+def _page_looks_skeleton(page: Any) -> bool:
+    """页面还是空壳（写着「视频数据加载中」或正文极短）= 抖音没渲染完，不是没评论区。
+
+    实测（2026-11-14）有些视频页 body 只有 113 字符、内容里明写「视频数据加载中」，
+    评论接口一次都没发出。那种情况多等几轮往往就恢复了。
+    """
+    try:
+        body = page.locator("body").inner_text(timeout=1500)
+    except Exception:  # noqa: BLE001 - 读不到正文就当不是空壳，维持原判
+        return False
+    if "视频数据加载中" in body:
+        return True
+    return len(body.strip()) < 200
 
 
 def payload_has_more(payload: Any) -> Optional[bool]:
@@ -2359,6 +2383,7 @@ class EdgeBrowserService:
                         )
 
                 inserted = duplicate = no_growth = reply_clicks = 0
+                skeleton_rounds = 0
                 # The reference collector queues public profile lookups while
                 # comment pages are still being read.  Keep the queue inside
                 # this task (there is no separate "complete profile" action)
@@ -2612,6 +2637,15 @@ class EdgeBrowserService:
                     # （会话失效 / 视频不可访问 / 被重定向到无评论区页面）。
                     # 这种情况不必等满 6 轮再叠加时限，尽早结束，别让用户看着像卡死。
                     if not collector.response_seen and no_growth >= 3:
+                        # 空壳页（页面写着「视频数据加载中」或正文极短）说明抖音还没
+                        # 渲染出来，不是"没有评论区"；再给最多 3 轮机会，别把慢加载判成失败。
+                        if skeleton_rounds < 3 and _page_looks_skeleton(page):
+                            skeleton_rounds += 1
+                            progress(
+                                "视频页仍是空壳（视频数据加载中），继续等待第 {} 次".format(skeleton_rounds)
+                            )
+                            _wait_interruptible(page, stop_event, 1500)
+                            continue
                         break
                     if no_growth >= 6:
                         break
@@ -2679,6 +2713,15 @@ class EdgeBrowserService:
                         inserted, duplicate, context.storage_state(),
                     )
                 if not collector.received_count:
+                    if collector.zero_comment_seen:
+                        # 接口回了 total=0：视频本身没有评论，按成功结束（0 条），
+                        # 不再进失败队列让人误以为代码有 bug。
+                        progress("视频 {}：接口返回 0 条评论，该视频暂无评论，按完成处理。".format(aweme_id))
+                        return CommentCollectionResult(
+                            "success",
+                            "该视频暂无评论（评论接口返回 0 条）。",
+                            inserted, duplicate, context.storage_state(),
+                        )
                     progress(
                         "评论接口诊断：响应已到达但记录数为 0，解析失败 {} 次；响应地址 {}。".format(
                             collector.parse_failures,
