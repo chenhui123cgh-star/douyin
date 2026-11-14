@@ -25,6 +25,9 @@ STATE_LABELS = {
     "pending": "待发送", "preparing": "准备发送", "dispatching": "发送中",
     "sent": "已发送", "failed": "发送失败", "unknown": "结果未知",
     "needs_human": "待人工处理",
+    # 目标侧终态：不是「我们发失败了」，而是这个目标永远发不了，不参与自动重试。
+    "gone": "目标已注销",
+    "private": "私密用户",
 }
 # Local conservative bound (UTF-16 units), not a promise about platform limits.
 MESSAGE_LIMIT = 1000
@@ -308,7 +311,7 @@ class PrivateMessageRunner:
                     "浏览器操作异常：{}".format(str(error).splitlines()[0][:240]),
                     halt=dispatched,
                 )
-            if outcome.state not in ("sent", "failed", "unknown", "needs_human"):
+            if outcome.state not in ("sent", "failed", "unknown", "needs_human", "gone", "private"):
                 outcome = SendOutcome("unknown" if dispatched else "failed", "发送器返回了未识别状态", halt=True)
             if outcome.state == "failed" and not dispatched and attempt_no <= retry_times:
                 # 退回待发送 → 等一会儿 → 重新走一遍同样的流程

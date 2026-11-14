@@ -591,6 +591,44 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         except Exception:  # noqa: BLE001 - 诊断写不进去也不能影响主流程
             pass
 
+    def _classify_unreachable(self, page) -> SendOutcome:
+        """私信按钮找不到时做分类，**只在有明确证据时**判目标侧终态。
+
+        实测（2026-11-14）抖音被限速/降级时会返回只剩导航栏的空壳页
+        （body 只有 104~114 字符），此时既没有「用户不存在」也没有「未开放私信」。
+        那种情况下判成终态会把一个正常用户永久标成「已注销」，彻底发不了；
+        所以空壳先等一下让页面渲染，仍拿不到证据就返回 failed 交给重试。
+        """
+        body = ""
+        for wait_ms in (0, 1500):
+            if wait_ms:
+                try:
+                    page.wait_for_timeout(wait_ms)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                body = page.locator("body").inner_text(timeout=2000)
+            except Exception:  # noqa: BLE001
+                body = ""
+            if len(body) >= 150:
+                break
+        if "用户不存在" in body or "账号已注销" in body or "该用户不存在" in body:
+            return SendOutcome("gone", "目标账号已注销（页面显示「用户不存在」），无法发送")
+        for marker in ("未开放私信", "私密账号", "仅互关", "关注后才能"):
+            if marker in body:
+                return SendOutcome(
+                    "private", "对方已关闭私信或为私密账号（{}），无法发送".format(marker)
+                )
+        if len(body) >= 150:
+            # 页面渲染完整（有用户资料/作品）却确实没有私信按钮 → 对方关闭了私信。
+            return SendOutcome(
+                "private", "对方主页没有「私信」按钮（已关闭私信或私密账号），无法发送"
+            )
+        # 空壳/未渲染完（多半是限速降级）：按可重试失败处理，不判终态。
+        return SendOutcome(
+            "failed", "目标未开放私信或未找到私信按钮（页面可能未加载完整，可重试）"
+        )
+
     def _prepare_dialog(self, page, stop, pause, progress):
         """One UI-only reopen for the observed list-only IM initialization race.
 
@@ -729,7 +767,11 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 page.remove_listener("response", observe_profile)
             buttons = page.get_by_role("button", name=sel("pm.entry_label"), exact=True)
             if not self._poll(page, lambda: self._visible(buttons), stop, pause):
-                return SendOutcome("failed", "目标未开放私信或未找到私信按钮")
+                # 找不到私信按钮 = 目标侧终态（账号注销 / 关闭私信）。
+                # 返回专用状态而不是 failed：failed 会被自动重试重新排队，白耗配额和时间。
+                unreachable = self._classify_unreachable(page)
+                progress("目标不可达：{}".format(unreachable.error))
+                return unreachable
             self._one(buttons, "私信按钮").click()
             dialogs = page.locator(sel("pm.dialog"))
             if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):

@@ -1112,7 +1112,7 @@ class PrivateMessagePage(QWidget):
         filter_row.addWidget(self.target_search)
         self.target_status_filter = QComboBox()
         self.target_status_filter.addItem("全部状态", "")
-        for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败", "结果未知", "待人工处理"):
+        for status in ("待发送", "已分配（未发送）", "已发送", "未分配（超出上限）", "发送失败", "结果未知", "待人工处理", "目标已注销", "私密用户"):
             self.target_status_filter.addItem(status, status)
         self.target_status_filter.setFixedWidth(150)
         # 固定高度：跟同行的「配置参数/立即启动/暂停」按钮（36）对齐。QComboBox
