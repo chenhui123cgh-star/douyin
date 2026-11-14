@@ -87,6 +87,47 @@ def _find_payload_exe() -> str:
     return ""
 
 
+def _app_running() -> bool:
+    """app 目录里的主程序是否正在运行（升级时不能打断用户正在跑的任务）。"""
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq run_app.exe", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return "run_app.exe" in (out.stdout or "")
+    except Exception:  # noqa: BLE001 - 查不到就当没在跑
+        return False
+
+
+def _kill_orphan_browsers() -> None:
+    """清理 app 目录下的孤儿 chrome 进程。
+
+    上一版退出后 Playwright 的 chrome 子进程可能残留，占着 chrome.dll 让新版
+    解压报 Permission denied（实测会卡成「双击没反应」）。按路径精确匹配，
+    不误杀用户自己的浏览器。
+    """
+    try:
+        subprocess.run(
+            ["wmic", "process", "where",
+             "ExecutablePath like '%AppData%\\抖鲸私信助手\\app\\%'", "delete"],
+            capture_output=True, timeout=25,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        _log("orphan browsers cleaned")
+    except Exception as error:  # noqa: BLE001 - wmic 不可用也不阻塞启动
+        _log("orphan cleanup skipped: {}".format(error))
+
+
+def _alert(title: str, message: str) -> None:
+    """noconsole 启动器也要让用户看到提示，否则「双击没反应」无从排查。"""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> int:
     try:
         _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
@@ -99,7 +140,28 @@ def main() -> int:
             need_extract = _payload_version(payload_exe) != _installed_version()
         if need_extract:
             _log("extract needed (first=%s)" % (not os.path.exists(target)))
-            _extract()
+            # 旧版还在跑：不覆盖、不杀进程（杀进程会打断正在发的私信/采集）
+            if _app_running():
+                _log("refused: run_app.exe still running")
+                _alert(
+                    "程序正在运行",
+                    "检测到旧版本还在运行。\n\n"
+                    "请先用托盘菜单「退出程序」完全退出，再双击本文件更新。\n\n"
+                    "你的账号数据、发送记录都不会丢失。",
+                )
+                return 2
+            _kill_orphan_browsers()
+            try:
+                _extract()
+            except Exception as error:  # noqa: BLE001 - 失败要让人看得见
+                _log("extract failed: {}".format(error))
+                _alert(
+                    "更新失败",
+                    "文件被占用，无法写入新版本。\n\n"
+                    "请在任务管理器里确认没有 run_app.exe / chrome.exe 在跑后重试。\n\n"
+                    "详细日志：%TEMP%\\dyops_launcher.log",
+                )
+                return 3
         if not os.path.exists(target):
             _log("missing target after extract")
             return 1
