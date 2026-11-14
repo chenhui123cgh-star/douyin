@@ -168,9 +168,10 @@ class AccountsPage(QWidget):
         op_layout.addWidget(self.operation_status)
         panel_head.addWidget(self._op_badge)
         panel_layout.addLayout(panel_head)
-        self.table = QTableWidget(0, 9)
+        # 10 列：序号提到最前面（账号多了以后按序号定位更方便）
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
-            ["账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "备注", "启用"]
+            ["序号", "账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "备注", "启用"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -179,18 +180,19 @@ class AccountsPage(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(36)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
-        header.resizeSection(0, 120)
-        header.resizeSection(1, 90)
-        header.resizeSection(2, 110)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)   # 序号
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)        # 账号名称
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)        # UID
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)        # SecUID
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)   # 账号类型
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)   # 会话状态
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)   # 最后校验
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)   # 代理
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)            # 备注
+        header.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)   # 启用
+        header.resizeSection(1, 120)
+        header.resizeSection(2, 90)
+        header.resizeSection(3, 110)
         self.table.itemSelectionChanged.connect(self._sync_action_state)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.cellDoubleClicked.connect(self._handle_cell_double_click)
@@ -331,12 +333,12 @@ class AccountsPage(QWidget):
         for row, account in enumerate(self._accounts):
             if row >= self.table.rowCount():
                 break
-            status_item = self.table.item(row, 4)
+            status_item = self.table.item(row, 5)
             if status_item is not None:
                 status_item.setForeground(status_color(account.session_status))
             if not account.enabled:
-                name_item = self.table.item(row, 0)
-                enabled_item = self.table.item(row, 8)
+                name_item = self.table.item(row, 1)
+                enabled_item = self.table.item(row, 9)
                 if name_item is not None:
                     name_item.setForeground(muted)
                 if enabled_item is not None:
@@ -400,8 +402,11 @@ class AccountsPage(QWidget):
                 status_item.setFont(font)
             checked_item = QTableWidgetItem(self._format_time(account.last_checked_at))
             note_item = QTableWidgetItem(account.note)
+            seq_item = QTableWidgetItem(str(row + 1))
+            seq_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             for column, item in enumerate(
                 (
+                    seq_item,
                     name_item,
                     uid_item,
                     sec_uid_item,
@@ -435,8 +440,8 @@ class AccountsPage(QWidget):
                 lambda _i=False, aid=account.id, name=full_name, c=proxy_combo:
                     self._on_proxy_changed(aid, name, c)
             )
-            self.table.setCellWidget(row, 6, proxy_combo)
-            self.table.setItem(row, 7, note_item)
+            self.table.setCellWidget(row, 7, proxy_combo)
+            self.table.setItem(row, 8, note_item)
             # 列8：启用开关（默认启用）。停用的账号不参与私信轮询与采集。
             enabled_item = QTableWidgetItem("启用" if account.enabled else "已停用")
             enabled_item.setFlags(
@@ -452,7 +457,7 @@ class AccountsPage(QWidget):
                 muted = QColor(theme.color("muted"))
                 name_item.setForeground(muted)
                 enabled_item.setForeground(muted)
-            self.table.setItem(row, 8, enabled_item)
+            self.table.setItem(row, 9, enabled_item)
             if account.id == selected_id:
                 row_to_select = row
         if row_to_select >= 0:
@@ -464,7 +469,7 @@ class AccountsPage(QWidget):
     def set_proxy_options(self, options: List[str]) -> None:
         self._proxy_options = list(options)
         for row in range(self.table.rowCount()):
-            combo = self.table.cellWidget(row, 6)
+            combo = self.table.cellWidget(row, 7)
             if isinstance(combo, QComboBox):
                 current = combo.currentData()
                 combo.blockSignals(True)
@@ -537,7 +542,7 @@ class AccountsPage(QWidget):
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         """Only the 启用 column writes back; repopulation sets _loading first."""
-        if self._loading or item.column() != 8:
+        if self._loading or item.column() != 9:
             return
         account_id = item.data(Qt.ItemDataRole.UserRole)
         if not account_id:
@@ -572,7 +577,7 @@ class AccountsPage(QWidget):
         row = self.table.currentRow()
         if row < 0:
             return None
-        item = self.table.item(row, 0)
+        item = self.table.item(row, 1)
         return str(item.data(Qt.ItemDataRole.UserRole)) if item else None
 
     def _request_login(self) -> None:
@@ -619,13 +624,13 @@ class AccountsPage(QWidget):
             self.delete_requested.emit(account_id)
 
     def _handle_cell_double_click(self, row: int, column: int) -> None:
-        if column == 7 and row >= 0:
+        if column == 8 and row >= 0:
             self.table.selectRow(row)
             self._request_note_edit()
 
     def _handle_cell_clicked(self, row: int, column: int) -> None:
         """点击状态列：若该账号处于失效/待人工，触发打开验证窗口。"""
-        if column != 4 or row < 0:
+        if column != 5 or row < 0:
             return
         item = self.table.item(row, column)
         if item is None:

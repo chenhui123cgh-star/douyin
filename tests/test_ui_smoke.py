@@ -1114,12 +1114,13 @@ class AccountEnableToggleTests(unittest.TestCase):
         seen = []
         page.enabled_changed.connect(lambda aid, state: seen.append((aid, state)))
         page.set_accounts([self._record("a1", "甲", True), self._record("a2", "乙", False)])
-        self.assertEqual(page.table.item(0, 8).checkState(), Qt.CheckState.Checked)
-        self.assertEqual(page.table.item(1, 8).checkState(), Qt.CheckState.Unchecked)
+        # 序号列插到最前面后，启用列从 8 变成 9
+        self.assertEqual(page.table.item(0, 9).checkState(), Qt.CheckState.Checked)
+        self.assertEqual(page.table.item(1, 9).checkState(), Qt.CheckState.Unchecked)
         # 载入表格不能当成用户操作，否则每次刷新都会写库。
         self.assertEqual(seen, [])
 
-        page.table.item(1, 8).setCheckState(Qt.CheckState.Checked)
+        page.table.item(1, 9).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(seen, [("a2", True)])
 
     def test_enable_all_signal_still_exposed(self) -> None:

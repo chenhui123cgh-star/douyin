@@ -1157,9 +1157,12 @@ class PrivateMessagePage(QWidget):
         self.pager_ok = PillBadge("成功 0", "ok")
         self.pager_bad = PillBadge("失败 0", "bad")
         self.pager_warn = PillBadge("待人工 0", "warn")
+        # 目标侧终态单独一个徽章：这类目标永远发不了，和「失败」分开统计更清楚
+        self.pager_unreachable = PillBadge("不可达 0", "neutral")
         pager_row.addWidget(self.pager_ok)
         pager_row.addWidget(self.pager_bad)
         pager_row.addWidget(self.pager_warn)
+        pager_row.addWidget(self.pager_unreachable)
         target_layout.addLayout(pager_row)
         root.addWidget(target_panel, 1)
 
@@ -1620,17 +1623,30 @@ class PrivateMessagePage(QWidget):
                     (str(row.get("error_message") or "") + "\n消息ID：" + str(row.get("message_id") or "")).strip()
                     if column == 7 else value
                 )
+                if column == 7:
+                    # 状态列着色：已发送/失败/已注销/私密 一眼分得出来
+                    tone = {
+                        "已发送": "#16a34a",
+                        "发送失败": "#dc2626",
+                        "目标已注销": "#9333ea",
+                        "私密用户": "#f59e0b",
+                        "结果未知": "#0ea5e9",
+                        "待人工处理": "#d97706",
+                    }.get(str(value))
+                    if tone:
+                        item.setForeground(QColor(tone))
                 self.target_table.setItem(sequence - 1, column, item)
         shown = len(self._visible_targets)
         visible_note = "" if shown == len(self._targets) else "（显示 {}）".format(shown)
         self.target_count_label.setText(
-            "{} 个目标{}  ·  待发送 {}  ·  已分配 {}  ·  已发送 {}  ·  失败 {}  ·  待核实 {}".format(
+            "{} 个目标{}  ·  待发送 {}  ·  已分配 {}  ·  已发送 {}  ·  失败 {}  ·  待核实 {}  ·  不可达 {}".format(
                 len(self._targets), visible_note,
                 status_counts.get("待发送", 0),
                 status_counts.get("已分配（未发送）", 0),
                 status_counts.get("已发送", 0),
                 status_counts.get("发送失败", 0) + status_counts.get("失败", 0),
                 status_counts.get("结果未知", 0) + status_counts.get("待人工处理", 0),
+                status_counts.get("目标已注销", 0) + status_counts.get("私密用户", 0),
             )
         )
         self.task_pill.set_text(
@@ -1654,6 +1670,9 @@ class PrivateMessagePage(QWidget):
                 status_counts.get("结果未知", 0) + status_counts.get("待人工处理", 0)
             )
         )
+        unreachable = status_counts.get("目标已注销", 0) + status_counts.get("私密用户", 0)
+        self.pager_unreachable.set_text("不可达 {}".format(unreachable))
+        self.pager_unreachable.setVisible(bool(unreachable))
 
     @staticmethod
     def _unknown_template_placeholders(lines: Sequence[str]) -> List[str]:
