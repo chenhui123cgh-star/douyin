@@ -174,7 +174,11 @@ class PrivateMessageRunner:
                     if outcome.halt or outcome.state in ("unknown", "needs_human"):
                         final_state, reason = "attention", outcome.error
                         break
-                    consecutive_failures = 0 if outcome.state == "sent" else consecutive_failures + 1
+                    # 熔断按「累计失败」判定（变量名沿用 consecutive_failures）：
+                    # 实测会「超时-成功-超时」交替，「连续」判定每次成功就归零，
+                    # 用户配了 3 次熔断也从来没休息过。gone/private 不算我们的失败。
+                    if outcome.state in ("failed", "unknown", "needs_human"):
+                        consecutive_failures += 1
                     # 连续 3 条「打开目标页超时」= 抖音服务端没响应（诊断显示 DNS/TCP 都正常），
                     # 继续跑只会一条条超时；直接停下并说明原因，让用户换网络/降频/换 IP。
                     is_goto_timeout = (
@@ -207,7 +211,7 @@ class PrivateMessageRunner:
                         break
                     if (breaker_failures and consecutive_failures >= breaker_failures
                             and index < len(entries) - 1):
-                        progress("已连续 {} 次未成功，自动暂停 {:.0f} 分钟后继续（可随时停止）".format(
+                        progress("已累计 {} 次失败，自动暂停 {:.0f} 分钟后继续（可随时停止）".format(
                             consecutive_failures, breaker_pause / 60))
                         self.pause.wait(breaker_pause, stop_event)
                         consecutive_failures = 0
