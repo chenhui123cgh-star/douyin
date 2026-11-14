@@ -105,18 +105,35 @@ def _kill_orphan_browsers() -> None:
 
     上一版退出后 Playwright 的 chrome 子进程可能残留，占着 chrome.dll 让新版
     解压报 Permission denied（实测会卡成「双击没反应」）。按路径精确匹配，
-    不误杀用户自己的浏览器。
+    不误杀用户自己的浏览器。优先 wmic；Windows 11 已移除 wmic（实测 WinError 2），
+    退回 PowerShell 按可执行文件路径过滤。
     """
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        subprocess.run(
+        result = subprocess.run(
             ["wmic", "process", "where",
              "ExecutablePath like '%AppData%\\抖鲸私信助手\\app\\%'", "delete"],
-            capture_output=True, timeout=25,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True, timeout=25, creationflags=flag,
         )
-        _log("orphan browsers cleaned")
-    except Exception as error:  # noqa: BLE001 - wmic 不可用也不阻塞启动
-        _log("orphan cleanup skipped: {}".format(error))
+        if result.returncode == 0:
+            _log("orphan browsers cleaned (wmic)")
+            return
+        _log("wmic returned {}".format(result.returncode))
+    except Exception as error:  # noqa: BLE001 - wmic 缺失就换 PowerShell
+        _log("wmic unavailable: {}".format(error))
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+        "Where-Object { $_.ExecutablePath -like '*\\app\\runtime\\browser\\*' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, timeout=40, creationflags=flag,
+        )
+        _log("orphan browsers cleaned (powershell)")
+    except Exception as error:  # noqa: BLE001 - 仍失败就交给解压失败的提示兜底
+        _log("orphan cleanup failed: {}".format(error))
 
 
 def _alert(title: str, message: str) -> None:
