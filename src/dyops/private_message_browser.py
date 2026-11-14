@@ -699,6 +699,20 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             self._active_gate = None
             self._attempt = None
 
+    def reset_session(self, account_id: str) -> None:
+        """关掉该账号缓存的浏览器会话，下次发送时重建。
+
+        goto 连续超时时，页面/连接可能已经卡死（实测 cur_url 一直停在同一个
+        地址不动）；不重建的话重试还在同一个死页面上，必然再次超时。
+        """
+        self._verified_accounts.discard(account_id)
+        session = self._contexts.pop(account_id, None)
+        if session:
+            try:
+                session[0].close()
+            except Exception:  # noqa: BLE001 - 关闭失败也要清掉引用
+                pass
+
     def _replace_verified_session(self, account_id, storage):
         self._verified_accounts.discard(account_id)
         session = self._contexts.pop(account_id, None)

@@ -111,7 +111,12 @@ class PrivateMessageRunner:
                 time.sleep(self.DB_RETRY_DELAY * (attempt + 1))
 
     def run(self, run_id, stop_event, progress):
-        counts = {"sent": 0, "failed": 0, "unknown": 0, "needs_human": 0}
+        # gone/private 是目标侧终态，必须一起计数：缺键会让 counts[state] 抛 KeyError，
+        # 一次「用户不存在」就能把整轮任务打断（实测 15 条被连累成 cancelled）。
+        counts = {
+            "sent": 0, "failed": 0, "unknown": 0, "needs_human": 0,
+            "gone": 0, "private": 0,
+        }
         reason = ""
         final_state = "completed"
         run = self.database.get_private_message_run(run_id)
@@ -127,6 +132,10 @@ class PrivateMessageRunner:
         # 上限 0 表示不限。这里只读配置，真正的占用在每次发送前。
         quota = window_from_config(config, DEFAULT_PRIVATE_MESSAGE_WINDOW)
         consecutive_failures = 0
+        # goto 超时单独计数：熔断默认关闭时，连续「目标页打不开」如果也不管，
+        # 只会一条条轮流超时（实测每条卡 45 秒），白耗时间。
+        goto_timeout_streak = 0
+        goto_timeouts_total = 0
         try:
             with self.transport:
                 for index, entry in enumerate(entries):
@@ -147,7 +156,7 @@ class PrivateMessageRunner:
                     if outcome is None:
                         continue
                     self._write(self.database.finish_private_message_attempt, entry["id"], outcome)
-                    counts[outcome.state] += 1
+                    counts[outcome.state] = counts.get(outcome.state, 0) + 1
                     progress("{}：{}{}".format(
                         label,
                         STATE_LABELS[outcome.state], "，" + outcome.error if outcome.error else "",
@@ -166,6 +175,36 @@ class PrivateMessageRunner:
                         final_state, reason = "attention", outcome.error
                         break
                     consecutive_failures = 0 if outcome.state == "sent" else consecutive_failures + 1
+                    # 连续 3 条「打开目标页超时」= 抖音服务端没响应（诊断显示 DNS/TCP 都正常），
+                    # 继续跑只会一条条超时；直接停下并说明原因，让用户换网络/降频/换 IP。
+                    is_goto_timeout = (
+                        outcome.state == "failed"
+                        and "goto" in (outcome.error or "")
+                        and "Timeout" in (outcome.error or "")
+                    )
+                    if is_goto_timeout:
+                        goto_timeout_streak += 1
+                        goto_timeouts_total += 1
+                    else:
+                        goto_timeout_streak = 0
+                    # 累计 4 次（不必连续）：实测会「超时-成功-超时」交替，
+                    # 只看连续次数永远不会触发，任务就一直一条条卡 45 秒。
+                    if goto_timeouts_total >= 4:
+                        final_state = "attention"
+                        reason = (
+                            "本轮已有 {} 条目标页打开超时（DNS/TCP 均正常，抖音 15 秒未响应），"
+                            "疑似服务端限速；请稍后重试或更换网络/IP".format(goto_timeouts_total)
+                        )
+                        progress("已暂停：{}".format(reason))
+                        break
+                    if goto_timeout_streak >= 3:
+                        final_state = "attention"
+                        reason = (
+                            "连续 {} 条目标页打开超时（DNS/TCP 均正常，抖音 15 秒未响应），"
+                            "疑似服务端限速；请稍后重试或更换网络/IP".format(goto_timeout_streak)
+                        )
+                        progress("已暂停：{}".format(reason))
+                        break
                     if (breaker_failures and consecutive_failures >= breaker_failures
                             and index < len(entries) - 1):
                         progress("已连续 {} 次未成功，自动暂停 {:.0f} 分钟后继续（可随时停止）".format(
@@ -220,9 +259,12 @@ class PrivateMessageRunner:
                 progress("任务状态写入失败：{}；重启后请检查该轮运行记录".format(
                     str(error).splitlines()[0][:160]))
         if final_state == "completed" and not any(counts[key] for key in ("failed", "unknown", "needs_human")):
-            progress("私信任务完成：{} 条消息均收到确认回执。".format(counts["sent"]))
+            progress("私信任务完成：成功发送 {} 条。".format(counts["sent"]))
         else:
-            progress("私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}。{reason}".format(reason=reason, **counts))
+            progress(
+                "私信任务结束：已发送 {sent}，失败 {failed}，结果未知 {unknown}，待人工 {needs_human}，"
+                "目标已注销 {gone}，私密用户 {private}。{reason}".format(reason=reason, **counts)
+            )
         return dict(counts, state=final_state, reason=reason)
 
     def _await_quota(self, account_id, quota, stop_event, progress, label):
@@ -313,9 +355,24 @@ class PrivateMessageRunner:
                 )
             if outcome.state not in ("sent", "failed", "unknown", "needs_human", "gone", "private"):
                 outcome = SendOutcome("unknown" if dispatched else "failed", "发送器返回了未识别状态", halt=True)
-            if outcome.state == "failed" and not dispatched and attempt_no <= retry_times:
+            is_goto_timeout = (
+                outcome.state == "failed"
+                and "goto" in (outcome.error or "")
+                and "Timeout" in (outcome.error or "")
+            )
+            # goto 超时至少重试一次：实测是抖音服务端把连接挂起，重建会话后新连接
+            # 往往就能通。用户没配「失败重试」时也要给这一次机会，否则一条超时就废掉。
+            retry_limit = max(retry_times, 1) if is_goto_timeout else retry_times
+            if outcome.state == "failed" and not dispatched and attempt_no <= retry_limit:
                 # 退回待发送 → 等一会儿 → 重新走一遍同样的流程
                 self._write(self.database.release_private_message_attempt, entry["id"])
+                # 浏览器页面/连接可能已卡死：重试前重建会话，否则还在同一个死页面上
+                reset = getattr(self.transport, "reset_session", None)
+                if callable(reset):
+                    try:
+                        reset(snapshot.get("sender_account_id"))
+                    except Exception:  # noqa: BLE001 - 重建失败不影响重试
+                        pass
                 progress("{}：第 {} 次尝试失败（{}），{:.0f} 秒后自动重试".format(
                     label, attempt_no, outcome.error or "未说明原因", retry_delay))
                 self.pause.wait(retry_delay, stop_event)
