@@ -1073,12 +1073,20 @@ class MainWindow(QMainWindow):
                 config.get("interval_min"), config.get("interval_max"),
             )
         )
-        self._start_worker(
+        started = self._start_worker(
             task,
             self.private_message_page.apply_run_result,
             "正在启动无头浏览器私信发送...",
             surface=self.private_message_page,
         )
+        if not started:
+            # 任务没能真正启动（授权未就绪 / 已有任务在跑）：run 已经落库成 running 了。
+            # 不关掉它，之后每次启动都会报「已有私信任务运行中」；而 recover 只回收
+            # owner_pid 已死的 run，_process_alive 对「本进程 pid」恒返回 True，
+            # 所以这一行永远清不掉，用户只能重启程序。这里当场回滚。
+            self.database.close_private_message_run(run_id, "failed", "任务未能启动")
+            self._private_pause = None
+            self.private_message_page.append_task_log("私信任务未能启动，已清理本轮运行记录。")
 
     def _apply_log_retention(self, limit: int, trim: bool = True) -> None:
         """把「日志保留条数」应用到各页面日志面板；trim=True 时顺手裁剪数据库历史。"""
@@ -1811,7 +1819,11 @@ class MainWindow(QMainWindow):
                 if result.status != "success":
                     final_status = result.status
                     break
-            if failed_videos:
+            # 只有还没被更强结论覆盖时才降级成 failed：needs_human / expired 必须
+            # 原样传出去，否则 apply_result 不会开验证事件、也不会把账号状态写成
+            # 待人工处理（实测 20:11 那次：5 个视频失败 + 1 个视频验证 → 仍报 failed，
+            # 于是账号一直显示有效、验证窗口也不弹）。
+            if failed_videos and final_status == "success":
                 final_status = "failed"
             return CommentCollectionResult(
                 final_status,
@@ -2682,23 +2694,25 @@ class MainWindow(QMainWindow):
         initial_message: str,
         surface: Optional[QWidget] = None,
         slot: str = "main",
-    ) -> None:
+    ) -> bool:
         # 第二道校验：启动时那次登录判断之外，任务真正要跑之前再核一次会话。
         # 只补一处跳转不足以让任务跑起来。打包产物里校验对象缺失一律按未授权处理。
+        # 返回 False 表示任务没真正启动：调用方必须回滚自己已经落库的 running 状态，
+        # 否则 owner_pid 是本进程的 run 永远回收不了（_process_alive 对同 pid 恒 True）。
         if self._access is None:
             if is_frozen():
                 self._show_warning("无法启动任务", "授权校验未就绪，请重新登录后再试。")
-                return
+                return False
         else:
             allowed, reason = self._access.allow()
             if not allowed:
                 self._show_warning("无法启动任务", reason)
-                return
+                return False
         running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
         if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
-            return
-        self._launch_worker(task, success_handler, initial_message, surface, slot)
+            return False
+        return self._launch_worker(task, success_handler, initial_message, surface, slot)
 
     def _launch_worker(
         self,
@@ -2707,11 +2721,11 @@ class MainWindow(QMainWindow):
         initial_message: str,
         surface: Optional[QWidget] = None,
         slot: str = "main",
-    ) -> None:
+    ) -> bool:
         running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
         if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
-            return
+            return False
         if slot == "auto_reply":
             self._auto_reply_success_handler = success_handler
             self._auto_reply_surface = surface or self.auto_reply_page
@@ -2736,6 +2750,7 @@ class MainWindow(QMainWindow):
             active_surface.begin_collection_logs(initial_message)
         self.statusBar().showMessage(initial_message)
         worker.start()
+        return True
 
     def _on_progress(self, message: str, slot: str = "main") -> None:
         surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface

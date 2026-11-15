@@ -1123,6 +1123,25 @@ class AccountEnableToggleTests(unittest.TestCase):
         page.table.item(1, 9).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(seen, [("a2", True)])
 
+    def test_refresh_theme_handles_disabled_account(self) -> None:
+        """停用账号会走进 setForeground 分支：这里曾把 str 色值直接喂给
+        QTableWidgetItem.setForeground（只收 QColor/QBrush），抛 TypeError。
+        而 refresh_theme 在 MainWindow.__init__ 里被调用 —— 库里只要有一个
+        停用账号，程序启动就崩，且状态存在 SQLite 里用户无法自愈。"""
+        page = AccountsPage()
+        page.set_accounts([self._record("a1", "甲", False)])
+        page.refresh_theme()          # 修复前这里抛 TypeError
+
+    def test_context_menu_reads_account_id_from_name_column(self) -> None:
+        """序号列插到最前面后，账号 ID 仍在第 1 列（账号名称列）。
+        右键菜单的校验/重登/重置环境/复制 Cookie/删除所选都靠它取 account_id，
+        取错列（取第 0 列序号）会让这五项静默失效、连提示都没有。"""
+        page = AccountsPage()
+        page.set_accounts([self._record("a1", "甲", True)])
+        self.assertIsNone(page.table.item(0, 0).data(Qt.ItemDataRole.UserRole))
+        self.assertEqual(page.table.item(0, 1).data(Qt.ItemDataRole.UserRole), "a1")
+        self.assertEqual(page.table.item(0, 1).text(), "甲")
+
     def test_enable_all_signal_still_exposed(self) -> None:
         # 「全部启用/全部停用」按钮已移入右键菜单（2026-10-30），信号本身保留，
         # 右键菜单直接 emit；这里只验证信号仍暴露、能被外部连接。

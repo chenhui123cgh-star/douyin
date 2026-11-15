@@ -340,9 +340,9 @@ class AccountsPage(QWidget):
                 name_item = self.table.item(row, 1)
                 enabled_item = self.table.item(row, 9)
                 if name_item is not None:
-                    name_item.setForeground(muted)
+                    name_item.setForeground(QColor(muted))
                 if enabled_item is not None:
-                    enabled_item.setForeground(muted)
+                    enabled_item.setForeground(QColor(muted))
 
     def _fill_rows(self, accounts: List[AccountRecord], selected_id: Optional[str]) -> None:
         valid_count = sum(
@@ -692,7 +692,7 @@ class AccountsPage(QWidget):
 
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
         if chosen == act_validate and len(rows) == 1:
-            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            account_id = self.table.item(rows[0], 1).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self.validate_requested.emit(str(account_id))
         elif chosen == act_validate_all:
@@ -702,22 +702,22 @@ class AccountsPage(QWidget):
         elif chosen == act_disable_all:
             self.enable_all_requested.emit(False)
         elif chosen == act_relogin and len(rows) == 1:
-            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            account_id = self.table.item(rows[0], 1).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self._request_cookie_relogin(str(account_id))
         elif chosen == act_reset_env and len(rows) == 1:
-            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            account_id = self.table.item(rows[0], 1).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self.reset_env_requested.emit(str(account_id))
         elif chosen in (act_copy_essential, act_copy_cookie) and len(rows) == 1:
-            account_id = self.table.item(rows[0], 0).data(Qt.ItemDataRole.UserRole)
+            account_id = self.table.item(rows[0], 1).data(Qt.ItemDataRole.UserRole)
             if account_id:
                 self.cookie_copy_requested.emit(
                     str(account_id),
                     "essential" if chosen == act_copy_essential else "all",
                 )
         elif chosen == act_delete and rows:
-            names = [self.table.item(r, 0).text() for r in rows]
+            names = [self.table.item(r, 1).text() for r in rows]
             if show_confirm_dialog(
                 self,
                 "删除所选账号",
@@ -728,9 +728,9 @@ class AccountsPage(QWidget):
             ):
                 # 批量已确认：走独立信号，避免再触发单账号 delete_account 的二次确认
                 account_ids = [
-                    str(self.table.item(r, 0).data(Qt.ItemDataRole.UserRole))
+                    str(self.table.item(r, 1).data(Qt.ItemDataRole.UserRole))
                     for r in rows
-                    if self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+                    if self.table.item(r, 1).data(Qt.ItemDataRole.UserRole)
                 ]
                 if account_ids:
                     self.delete_selected_confirmed.emit(account_ids)

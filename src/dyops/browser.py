@@ -2363,6 +2363,25 @@ class EdgeBrowserService:
                     # 再等一小会儿仍然没有，就说明这个页面没有评论区，
                     # 直接结束，不要把用户晾在「无限等待」里。
                     _wait_interruptible(page, stop_event, 1500)
+                    # 但空壳页（正文只剩导航栏 / 写着「视频数据加载中」）是抖音还没渲染完，
+                    # 不是「没有评论区」：重载后最多再等 3 轮，避免把慢加载判成失败。
+                    # 实测 43 条 failed 报「没有评论入口」，抓页面 body 只有 113 字、
+                    # 内容写着「视频数据加载中」，而当时只等了 1.5 秒就放弃了。
+                    for skeleton_round in range(1, 4):
+                        if collector.response_seen or not _page_looks_skeleton(page):
+                            break
+                        progress(
+                            "视频页仍是空壳（视频数据加载中），重新加载后继续等待（第 {} 次）".format(
+                                skeleton_round
+                            )
+                        )
+                        try:
+                            page.reload(wait_until="domcontentloaded", timeout=15000)
+                        except (PlaywrightError, PlaywrightTimeoutError):
+                            break
+                        _wait_interruptible(page, stop_event, 2000)
+                        if activate_comment_section(page):
+                            _wait_interruptible(page, stop_event, 1200)
                     if not collector.response_seen:
                         progress("未找到评论入口且评论接口未发出，提前结束本次采集。")
                         if page_shows_logged_out(page) or page_looks_like_login_wall(page):
