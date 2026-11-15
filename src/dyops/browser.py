@@ -2761,6 +2761,19 @@ class EdgeBrowserService:
                             profile_fetch_success, profile_updated
                         )
                     )
+                if timed_out:
+                    # 被采集时长上限截断时不能记 success：success 会落成队列 completed，
+                    # 而 completed 不在 list_pending_comment_video_ids 里，剩余评论再也
+                    # 采不回来（界面上只会闪过一行「达到采集时长上限」）。paused 在待采
+                    # 列表里，下一轮会接着采。
+                    return CommentCollectionResult(
+                        "paused",
+                        "评论采集未完成：新增 {} 条，重复 {} 条（达到采集时长上限 {} 秒，"
+                        "目标 {} 条，可继续采集）。".format(
+                            inserted, duplicate, int(comment_timeout), limit
+                        ),
+                        inserted, duplicate, context.storage_state(),
+                    )
                 return CommentCollectionResult(
                     "success",
                     "评论采集完成：新增 {} 条，重复 {} 条，识别二级回复 {} 条。{}{}".format(
@@ -2769,7 +2782,7 @@ class EdgeBrowserService:
                         collector.reply_count,
                         "已展开入口 {} 次。".format(reply_clicks)
                         if include_replies else "二级回复采集未启用。",
-                        "（达到采集时长上限，目标 {} 条）".format(limit) if timed_out else "",
+                        "",
                     ),
                     inserted,
                     duplicate,

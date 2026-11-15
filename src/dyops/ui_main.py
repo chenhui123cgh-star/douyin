@@ -1817,9 +1817,16 @@ class MainWindow(QMainWindow):
                 status = {
                     "success": "completed", "needs_human": "paused",
                     "canceled": "paused", "failed": "failed",
+                    # 采集被时长上限截断时返回 paused：必须真的落成 paused，
+                    # 否则会退化成 failed（.get 的默认值），或者被当成 completed 之后
+                    # 再也进不了待采列表。
+                    "paused": "paused",
                 }.get(result.status, "failed")
+                # paused 也要写原因：截断续采和「需要验证」都落成 paused，
+                # 不带 error_message 就分不清这一条为什么暂停。
                 self.database.update_comment_queue_status(
-                    aweme_id, status, result.message if status == "failed" else ""
+                    aweme_id, status,
+                    result.message if status in ("failed", "paused") else "",
                 )
                 messages.append("{}：{}".format(aweme_id, result.message))
                 progress("视频 {}：{}".format(aweme_id, result.message))

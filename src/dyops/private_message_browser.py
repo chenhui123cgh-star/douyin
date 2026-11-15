@@ -239,12 +239,15 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self.manual_view_factory = manual_view_factory
         # A captcha on one secondary action blocks only that action: DM delivery
         # is the primary job and must keep running.
+        # 一轮任务里可以换多个发送账号（build_send_plan 按 sender_account_id 分配），
+        # 所以阻断必须按 (账号, 动作) 区分：否则 A 账号被抖音拒了之后，轮到 B 账号时
+        # 关注/点赞会被静默跳过，outcome.actions 里还写着「已处理」。
         self._blocked_actions = {}
         # Douyin answers a restricted follow with HTTP 403 + a captcha image and
         # no visible challenge, so a single refusal is not proof the account is
         # blocked forever: retry once after a cooldown before giving up.
         self.follow_cooldown_seconds = follow_cooldown_seconds or (45.0, 75.0)
-        self._follow_cooldown_used = False
+        self._follow_cooldown_used = set()
         self._manual_prompts = 0
         # 回执为成功后再观察面板多久（平台挂「重新发送」比 HTTP 回执晚几百毫秒到 2 秒）。
         # 0 表示不做二次确认（测试里用）。
@@ -1532,15 +1535,16 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 progress("验证已处理，重试一次关注")
                 continue
             if verdict == "limited":
-                if round_index == 0 and not self._follow_cooldown_used:
-                    self._follow_cooldown_used = True
+                account_key = str(getattr(account, "id", "") or "")
+                if round_index == 0 and account_key not in self._follow_cooldown_used:
+                    self._follow_cooldown_used.add(account_key)
                     delay = self.rng.uniform(*self.follow_cooldown_seconds)
                     if delay > 0:
                         progress("关注被抖音拒绝（{}，页面未出现验证码框），冷却 {:.0f} 秒后重试一次".format(
                             detail or "403", delay))
                         pause.wait(delay, stop)
                     continue
-                self._blocked_actions["follow"] = "抖音拒绝关注（{}）".format(detail or "未说明原因")
+                self._blocked_actions[(account_key, "follow")] = "抖音拒绝关注（{}）".format(detail or "未说明原因")
                 progress(
                     "关注没成功：抖音拒绝了关注请求（{}）；本次运行不再尝试关注，"
                     "私信与点赞收藏照常".format(detail or "未说明原因")
@@ -1570,8 +1574,11 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if not probability or self.rng.random() * 100 >= probability:
                 outcome.actions[action] = "未抽中"
                 continue
-            if action in self._blocked_actions:
-                outcome.actions[action] = "跳过：{}".format(self._blocked_actions[action])
+            account_key = str(getattr(account, "id", "") or "")
+            if (account_key, action) in self._blocked_actions:
+                outcome.actions[action] = "跳过：{}".format(
+                    self._blocked_actions[(account_key, action)]
+                )
                 continue
             try:
                 pause.checkpoint(stop, lambda: page.wait_for_timeout(50))
@@ -1641,7 +1648,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                         outcome.actions[action] = verdict
                         if verdict == "触发验证（验证码），未执行":
                             # Block this action only; the run keeps sending DMs.
-                            self._blocked_actions[action] = "本次运行已触发抖音验证，后续跳过"
+                            self._blocked_actions[(account_key, action)] = "本次运行已触发抖音验证，后续跳过"
                             progress("附加动作 {} 触发抖音验证，本次运行不再尝试该动作".format(action))
                     elif self._control_changed(control, state, counter, action):
                         outcome.actions[action] = "已完成"
