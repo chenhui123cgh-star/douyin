@@ -1179,6 +1179,12 @@ class MainWindow(QMainWindow):
         if self.auto_reply_worker and self.auto_reply_worker.isRunning():
             self._reject_busy(self.auto_reply_page, "自动回复")
             return
+        # 但自动养号是独占的（它要长时间占用浏览器做浏览行为）：养号走主槽，
+        # 用 _active_surface 精确判断当前主任务是不是养号，而不是一刀切禁止并行。
+        if (self.worker and self.worker.isRunning()
+                and self._active_surface is self.nurture_page):
+            self._reject_busy(self.auto_reply_page, "自动回复")
+            return
         account_ids = [str(value) for value in (payload.get("account_ids") or [])]
         configs = payload.get("configs") or {}
         if not account_ids:
@@ -2609,12 +2615,21 @@ class MainWindow(QMainWindow):
             if not state:
                 continue
             try:
-                if self.database.get_account(account_id) is None:
+                account = self.database.get_account(account_id)
+                if account is None:
                     continue
+                # 只更新登录态，不要把运行期刚标出的 needs_human / expired 洗白：
+                # auto_reply_runtime 撞验证码时已经把账号写成 needs_human 并开了
+                # verification_incident，这里无条件写 VALID 会让死会话继续被派单，
+                # 界面上「待人工处理」也会凭空变回「有效」。
+                try:
+                    status = SessionStatus(str(account.session_status or ""))
+                except ValueError:
+                    status = SessionStatus.VALID
                 self.database.update_session(
                     account_id,
                     self.credentials.encrypt_json(state),
-                    SessionStatus.VALID,
+                    status,
                 )
             except Exception:
                 continue

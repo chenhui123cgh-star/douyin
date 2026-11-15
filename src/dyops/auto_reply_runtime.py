@@ -331,7 +331,7 @@ class AutoReplyRunner:
                 replied_texts[name] = str(reply_text or "")
                 try:
                     self.database.remember_auto_reply_conversation(
-                        account_id, name, peer_name=name,
+                        account_id, conversation_key, peer_name=name,
                         conversation_id=str(item.get("conversation_id") or ""),
                         fingerprint=fingerprint, replied=True, unread=unread,
                         replied_fingerprint=fingerprint,

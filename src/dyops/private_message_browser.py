@@ -440,7 +440,10 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         try:
             for path in self.IDENTITY_PAGES:
                 if stop.is_set():
-                    break
+                    # 停止统一走 MessageCancelled：break 出去会按「身份未核实」返回
+                    # needs_human，把一条其实没发出的目标写成「待人工处理」，
+                    # 运行记录也会被标成 attention 而不是 stopped。
+                    raise MessageCancelled("私信任务已停止")
                 try:
                     page.goto(self.origin + path, wait_until="commit", timeout=self.timeout_ms)
                 except Exception:
@@ -1151,7 +1154,15 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if candidates:
                 break
             reason = self._recent_post_reason(page)
-            if reason != "主页未渲染完成，无法定位作品":
+            # 只有「主页容器本身都不存在」（真的没渲染出来）才值得 reload 一次；
+            # 「有容器但没作品」重试也没用。原来比较的是「主页未渲染完成，无法定位作品」，
+            # 而 _recent_post_reason 从来不返回这句话 —— 整个 reload 分支是死代码，
+            # 首屏没渲染时点赞/收藏会被直接跳过并记成「主页没加载出来」。
+            try:
+                painted = page.locator(sel("pm.post_list")).count() > 0
+            except Exception:  # noqa: BLE001 - 读不到就按已渲染处理，不再 reload
+                painted = True
+            if painted:
                 break
         if not candidates:
             return None, "", reason
