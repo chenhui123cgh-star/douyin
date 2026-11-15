@@ -191,6 +191,11 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                     "页面要求验证（自动验证未通过），请在账号管理中人工处理后重试",
                     halt=True, session_status="needs_human",
                 )
+            # 人工验证成功后 _rebuild_context 已经关掉旧 context 并建了新 page；
+            # 继续用旧 page 会报「Target page, context or browser has been closed」。
+            rebuilt = self._contexts.get(account.id)
+            if rebuilt:
+                context, page = rebuilt
         if self._login_visible(page):
             return (context, page), SendOutcome(
                 "needs_human", "登录已失效，请重新登录", halt=True, session_status="expired",
@@ -388,6 +393,11 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                     raise VerificationRequired(
                         "页面要求验证（自动验证未通过），已暂停自动回复"
                     )
+                # 人工验证后旧 context/page 已被重建：换回新句柄再扫，
+                # 否则 page.evaluate 会撞「Target page closed」并被吞成"扫描失败"。
+                rebuilt = self._page_of(account.id)
+                if rebuilt is not None:
+                    page = rebuilt
             if self._login_visible(page):
                 raise VerificationRequired("登录已失效，请重新登录")
             raw = page.evaluate(_build_scan_script(limit))
@@ -781,12 +791,21 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             self._check_gate(page)
 
             before = self.read_last_messages(account_id, stop, pause)
-            before_self = int(before.get("self_count") or 0) if before.get("ok") else 0
+            if not before.get("ok"):
+                # 基线读不到就无法判断「这条是不是刚发出去的」：以前把 before_self 当 0，
+                # 会话里任意一条历史气泡都会被下面第一分支判成本次发送成功（假 sent，
+                # 而 sent 不再重发，客户永远收不到）。这里放弃页面发送，交给 send_text
+                # 退回协议直发 —— 协议直发有真实 HTTP 回执，不靠气泡猜。
+                return SendOutcome(
+                    "failed",
+                    "发送前读取会话失败（{}），本次未通过页面发送".format(
+                        str(before.get("error") or "原因未知")[:80]
+                    ),
+                )
+            before_self = int(before.get("self_count") or 0)
             # 发送前「最后一条自己发的文本」：话术是模板，同一个客户连发两条时
             # 上一条回复的内容和这次一模一样，只看文本会被旧气泡骗成「已发出」。
-            before_last_self = (
-                normalize_message(before.get("last_self") or "") if before.get("ok") else ""
-            )
+            before_last_self = normalize_message(before.get("last_self") or "")
 
             editor.click()
             try:
@@ -813,6 +832,10 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                         "needs_human", "发送前出现验证（自动验证未通过），已暂停自动回复",
                         halt=True, session_status="needs_human",
                     )
+                # 人工验证后旧 page 与旧 editor 都已随 context 一起销毁，
+                # 继续用死句柄会抛 Target closed。这里放弃页面发送，
+                # 交给 send_text 退回协议直发（有真实 HTTP 回执，不靠气泡猜）。
+                return SendOutcome("failed", "验证通过但页面已重建，本次改用协议直发")
             if self._login_visible(page):
                 return SendOutcome("needs_human", "登录已失效，请重新登录", halt=True, session_status="expired")
 

@@ -1698,7 +1698,10 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         # 身份完全取不到（推荐流把 id/src/文案都藏起来）时的兜底：切换后画面上
         # 仍有可播放的视频，就认为切过去了。宁可偶发重复看一条，也不要因为
         # 「判定不出换了没有」连续失败 3 次把整轮养号终止。
-        if not before and self.has_playable_video(account_id):
+        # 「身份完全取不到」在字典语义下是「4 个字段全空」，不是「字典为空」：
+        # _video_identity 只要有会话就返回 4 键字典，所以 `not before` 恒为 False，
+        # 这条兜底以前从来没生效过（推荐流把 id/src/文案都藏起来时必然走到这里）。
+        if not any(before.values()) and self.has_playable_video(account_id):
             return True
         # 网格/弹窗形态：关掉当前播放器，点下一张卡片
         self._dismiss_dialogs(page)

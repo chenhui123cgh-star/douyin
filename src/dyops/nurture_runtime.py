@@ -329,7 +329,18 @@ class NurtureRunner:
                 # 整轮养号被误判失败（真机：18 条视频、12 分钟，只因三次零星回滑就结束）。
                 counters["repeat_reopen"] = 0
                 last_signature = signature
-                counters["videos"] += 1
+                if signature:
+                    counters["videos"] += 1
+                elif not counters.get("unsigned_warned"):
+                    # 推荐流把 id/src/文案都藏起来时签名是空串：此时无法判断是不是新的
+                    # 一条，以前照样 +1，同一条会被反复累加（实测日志里连着 9 条同样的
+                    # 文案）。宁可少计，也不往库里写假数据，并把这个原因提示一次。
+                    counters["unsigned_warned"] = 1
+                    progress(
+                        "[{}] 当前页面取不到视频身份，无法判断是否为新视频，条数会偏少".format(
+                            account_name
+                        )
+                    )
                 counters["live_streak"] = 0
                 counters["reopen_streak"] = 0
                 watch_seconds = self.rng.uniform(watch_min, watch_max)

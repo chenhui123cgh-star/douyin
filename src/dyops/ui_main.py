@@ -315,6 +315,10 @@ class MainWindow(QMainWindow):
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
         self._private_pause = None
+        # 当前私信 run 的 id：停止看门狗强杀 worker 时 runner 的 finally 不会执行，
+        # 需要靠它把 run 从 running 补写成终态（owner_pid 是本进程时，recover 恒判
+        # 活着、回收不了，此后每次启动都会报「已有私信任务运行中」）。
+        self._current_private_run_id: Optional[str] = None
         self._auto_reply_pause = None
         self._nurture_pause = None
         self._private_verification_dialog = None
@@ -1030,6 +1034,7 @@ class MainWindow(QMainWindow):
         try:
             run_id = self.database.create_private_message_run(plan, config)
             self._private_pause = PauseControl()
+            self._current_private_run_id = run_id
         except Exception as error:
             message = str(error).splitlines()[0][:300]
             self.private_message_page.append_task_log("启动失败：{}".format(message))
@@ -2659,15 +2664,22 @@ class MainWindow(QMainWindow):
         if worker is None or not worker.isRunning():
             return
         # 30 秒还停不下来，说明 worker 卡在某个不响应 stop 的底层调用里。
-        # 先 terminate，但必须等线程真正结束再 deleteLater —— QThread 在运行中
-        # 被销毁会让 Qt 直接 abort（之前 terminate 后立刻走 _on_worker_finished
-        # → deleteLater，就是这个崩溃）。
+        # 先给 3 秒自然退出：绝大多数卡顿会在这段时间内因为底层调用自带超时返回，
+        # 就不必走到 terminate。QThread.terminate() 在 Windows 上是 TerminateThread，
+        # 被杀的线程可能正持 GIL、或在 SQLite 写事务里 —— 会导致整个进程永久阻塞
+        # 或留下半提交数据，所以只把它当最后手段。
+        # terminate 之后必须等线程真正结束再 deleteLater：QThread 在运行中被销毁
+        # 会让 Qt 直接 abort（之前 terminate 后立刻走 _on_worker_finished 就崩过）。
         try:
-            worker.terminate()
-            worker.wait(2000)
+            if not worker.wait(3000):
+                worker.terminate()
+                worker.wait(2000)
         except Exception:
             pass
-        self.statusBar().showMessage("任务未能正常停止，已强制结束", 8000)
+        # 强杀路径下 runner 的 finally 不会执行：把可能残留的运行态就地补写终态，
+        # 否则私信 run 会永远停在 running，而 recover 对「本进程 pid」恒判活着。
+        self._close_abandoned_run_state()
+        self.statusBar().showMessage("任务未能正常停止，已强制结束并清理运行记录", 8000)
         surface = self._active_surface
         append_log = getattr(surface, "append_collection_log", None) if surface is not None else None
         if callable(append_log):
@@ -2681,6 +2693,26 @@ class MainWindow(QMainWindow):
             # 看门狗自身任何异常都不能让界面卡在「正在停止」。
             self.worker = None
             self._active_surface = None
+
+    def _close_abandoned_run_state(self) -> None:
+        """强杀 worker 后补写它本该在 finally 里落的终态。
+
+        私信 runner 的唯一终态写入点是 PrivateMessageRunner.run 的 finally；
+        停止看门狗走 terminate 时那个 finally 不会执行，run 会永远停在 running。
+        而 recover_private_message_runs 只回收 owner_pid 已死的 run，
+        _process_alive 对「本进程 pid」恒返回 True —— 这一行永远清不掉，
+        此后每次启动私信都会报「已有私信任务运行中」，用户只能重启。
+        """
+        run_id = getattr(self, "_current_private_run_id", None)
+        if not run_id:
+            return
+        self._current_private_run_id = None
+        try:
+            self.database.close_private_message_run(
+                run_id, "interrupted", "任务被强制结束后清理；已提交项为结果未知"
+            )
+        except Exception:  # noqa: BLE001 - 清理失败也不能影响界面恢复
+            pass
 
     def _suggest_keywords(self, industry: str) -> List[str]:
         """视频采集页「推荐关键词」：读设置里的 DeepSeek 配置并发起请求。"""
@@ -2962,6 +2994,7 @@ class MainWindow(QMainWindow):
             self.worker.deleteLater()
         self.worker = None
         self._private_pause = None
+        self._current_private_run_id = None
         self._success_handler = None
         self._active_surface = None
         restart_task_id = self._pending_video_restart
