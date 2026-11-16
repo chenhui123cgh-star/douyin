@@ -751,7 +751,6 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
             return SendOutcome("failed", "协议请求异常：{}".format(str(error).splitlines()[0][:160]))
         raw = response.body()
         parsed = im_protocol.parse_send(raw)
-        status_text = str(parsed.get("status_text") or "").strip()
         message_id = str(parsed.get("message_id") or "")
         # 成功判定收紧为「HTTP 200 + 业务码 0 + 有明确 message_id」。
         # 之前 `status_text in ("OK","ok","")` 把「状态串为空」也算成功，配合

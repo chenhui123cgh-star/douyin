@@ -1076,13 +1076,6 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             return ""
         return str(info.get("id") or "")
 
-    def _video_signature(self, account_id: str) -> str:
-        """当前作品的稳定标识：aweme id → 视频源 → 作品描述+作者。
-
-        推荐流里 URL 不带 modal_id，video 的 src 在无头环境常是空/blob，
-        所以再加一道「作品描述 + 作者名」的兜底签名——不然签名恒为空，
-        next_video 永远判定「没换条」，养号会卡在第一条并报「切不到下一条」。
-        """
     def _video_identity(self, account_id: str) -> Dict[str, str]:
         """当前这条视频的身份：媒体源 / 作品描述 / 作者。
 
@@ -1134,7 +1127,12 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         return "unknown"
 
     def _video_signature(self, account_id: str) -> str:
-        """当前作品的稳定标识（给日志看）：aweme id → 视频源 → 作品描述+作者。"""
+        """当前作品的稳定标识（给日志看）：aweme id → 视频源 → 作品描述+作者。
+
+        推荐流里 URL 不带 modal_id、video 的 src 在无头环境常是空/blob，
+        所以再用「作品描述 + 作者名」兜底；否则签名恒为空，next_video 会一直
+        判「没换条」，养号卡在第一条并报「切不到下一条」。
+        """
         identity = self._video_identity(account_id)
         if identity.get("id"):
             return "id:" + identity["id"]
