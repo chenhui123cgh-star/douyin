@@ -1051,8 +1051,9 @@ class CommentCollectionPage(QWidget):
         self.stop_button.setText("停止")
         self.stop_button.setEnabled(True)
         self.refresh_button.setEnabled(not busy)
-        if message:
-            self._set_operation_status(message)
+        # 运行期提示只进日志面板（_start_worker 里已经 begin_collection_logs 写一条）。
+        # operation_status 挂在「采集参数」卡里，镜像进去就成了「参数区里冒日志」；
+        # 它只留给表单校验这类短提示（_set_operation_status）。
 
     def _request_stop(self) -> None:
         """点击停止：先进入“停止中”状态并禁用按钮，避免重复点击看起来没反应。"""

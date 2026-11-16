@@ -554,6 +554,30 @@ QFrame#collectionControls {
     font-size: 11px;
 }
 
+#guideNav {
+    background: transparent;
+    border: none;
+    outline: none;
+}
+
+#guideNav::item {
+    color: #334b67;
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-bottom: 2px;
+}
+
+#guideNav::item:hover {
+    background: rgba(37, 99, 235, 0.07);
+    color: #0c1e38;
+}
+
+#guideNav::item:selected {
+    background: rgba(37, 99, 235, 0.13);
+    color: #2f6fed;
+    font-weight: 600;
+}
+
 /* ============ Task parameter summary grid ============ */
 
 #summaryCell {

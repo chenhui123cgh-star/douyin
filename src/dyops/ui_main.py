@@ -1951,7 +1951,8 @@ class MainWindow(QMainWindow):
                 self.database.resolve_verification_incidents(account.id)
             self.refresh_accounts()
             self.refresh_comment_page()
-            self.comment_page.operation_status.setText(value.message)
+            # 结果汇总只进日志面板：operation_status 在「采集参数」卡里，
+            # 写进去会让参数区冒出一行日志（用户已反馈）。
             self.comment_page.append_collection_log(value.message)
             self.statusBar().showMessage(value.message, 10000)
 

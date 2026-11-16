@@ -566,9 +566,8 @@ class AutoReplyPage(QWidget):
         )
         self.status_badge.set_text("运行中" if busy else "未运行")
         self.status_badge.set_tone("ok" if busy else "neutral")
-        if message:
-            self.operation_status.setText(message)
-            self.operation_status.setVisible(True)
+        # 运行信息只进日志面板：operation_status 挂在参数卡里，镜像一份就会在
+        # 「参数」区域冒出日志行；运行态已经由上面的 status_badge 表达。
         if busy:
             self.begin_collection_logs(message or "自动回复已启动")
 

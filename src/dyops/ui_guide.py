@@ -1,18 +1,30 @@
-"""使用教程页：把「先做什么、怎么配、注意什么」压成几张卡片，不写长文。"""
+"""使用教程页：左侧选小节、右侧看内容，一屏只看一节，不再是一长条。"""
 from __future__ import annotations
 
 from typing import List, Sequence, Tuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QListWidget, QScrollArea, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from .ui_common import card_head
 
 
 class GuidePage(QWidget):
-    """新手引导：按实际操作顺序排卡片，每张卡只列「做什么 / 注意什么」。"""
+    """新手引导：左边是主题列表，右边只显示选中的那一节。"""
+
+    SECTIONS = (
+        "① 开始前",
+        "② AI 推荐关键词",
+        "③ 采集流程",
+        "④ 私信发送",
+        "⑤ 自动回复",
+        "⑥ 自动养号",
+        "推荐参数",
+        "常见问题",
+    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -25,101 +37,145 @@ class GuidePage(QWidget):
         title = QLabel("使用教程")
         title.setObjectName("pageTitle")
         head.addWidget(title)
-        subtitle = QLabel("按顺序做，每步 1-2 分钟；带 ⚠ 的是必须注意的")
+        subtitle = QLabel("左边选一节，右边看内容；带 ⚠ 的是必须注意的")
         subtitle.setObjectName("pageSubtitle")
         head.addWidget(subtitle)
         head.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         head.addStretch(1)
         root.addLayout(head)
 
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        area.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 6, 0)
-        body_layout.setSpacing(10)
+        body = QHBoxLayout()
+        body.setSpacing(14)
 
-        body_layout.addWidget(self._steps_card(
-            "① 开始前（必做）", "login",
-            [
-                "1. 账号管理 → 「登录账号」，扫码或粘贴 Cookie 登录抖音",
+        self.nav = QListWidget()
+        self.nav.setObjectName("guideNav")
+        self.nav.setFixedWidth(152)
+        self.nav.setFrameShape(QFrame.Shape.NoFrame)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        for name in self.SECTIONS:
+            self.nav.addItem(name)
+        body.addWidget(self.nav, 0)
+
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        root.addLayout(body, 1)
+
+        self.stack.addWidget(self._page([
+            self._steps_card("开始前（必做）", "login", [
+                "1. 账号管理 →「登录账号」，扫码或粘贴 Cookie 登录抖音",
                 "2. 登录后点「校验」确认会话有效；侧边栏账号管理的红角标归零就对了",
                 "3. 多个账号时，右键每个账号单独配代理（同一个 IP 挂多个号容易被关联）",
-                "⚠ 账号一旦被标成「待人工处理」，采集/私信都会跳过它，先去处理再跑任务",
-            ],
-        ))
+                "⚠ 账号被标成「待人工处理」后，采集/私信都会跳过它，先处理再跑任务",
+            ]),
+        ]))
 
-        body_layout.addWidget(self._steps_card(
-            "② 采集：视频 → 评论", "collect",
-            [
+        self.stack.addWidget(self._page([
+            self._steps_card("在系统设置里配 DeepSeek", "chart", [
+                "1. 系统设置 → 往下滚到「AI 关键词推荐（DeepSeek）」",
+                "2. API Key：填 sk-... 开头的密钥（留空表示不改已保存的 Key）",
+                "3. 接口地址：默认 https://api.deepseek.com，用官方就照默认",
+                "4. 模型：默认 deepseek-chat；想换就点「获取模型」拉列表再选",
+                "5. 默认提示词：写清你的行业和客户，例：国际机票，客户是海外华人、留学生、商务出行",
+            ]),
+            self._steps_card("回到视频采集页用", "collect", [
+                "1. 视频采集页 →「推荐关键词」→ 等几秒弹出推荐结果",
+                "2. 逐条删改，确认后点「填入关键词」",
+                "3. 再设采集上限 → 启动",
+                "⚠ 不配 AI 也能用：手动每行填一个关键词，采集照常",
+                "⚠ Key 用 Windows DPAPI 加密存在 data/ai_key.bin，不写进数据库明文",
+            ]),
+        ]))
+
+        self.stack.addWidget(self._page([
+            self._steps_card("视频 → 评论，两步走", "filter", [
                 "1. 视频采集：填关键词 → 选账号 → 设采集上限 → 启动",
                 "2. 采完在「视频结果」里勾选 → 右键「推送选中的到评论采集」",
                 "3. 评论采集：设采集上限 → 启动",
                 "⚠ 没有评论的视频会自动跳过，不算失败",
-                "⚠ 视频太大被「时长上限」截断时会记成暂停，下次启动会接着采，不会丢",
-            ],
-        ))
+                "⚠ 视频太大被「时长上限」截断时记成暂停，下次启动接着采，不会丢",
+            ]),
+            self._steps_card("「配置筛选」有讲究", "alert", [
+                "1. 点「配置筛选」可按 时间/性别/日期/IP属地/有无手机号/包含词/排除词 缩小结果",
+                "2. 填完点「应用」；筛选条件会记住，重开程序还在",
+                "3. 手机号补采（全量模式）只补「筛选后」的评论用户，筛了国外就不会补国内",
+                "⚠ 筛完表格是空的，说明这批数据里没有匹配项，不是程序坏了",
+            ]),
+        ]))
 
-        body_layout.addWidget(self._steps_card(
-            "③ 私信发送", "send",
-            [
+        self.stack.addWidget(self._page([
+            self._steps_card("私信发送", "send", [
                 "1. 评论采集结果里勾选用户 → 右键「推送本次采集新增的到私信任务」",
                 "2. 私信内容：新建模板，一行一条话术",
                 "3. 私信任务：选模板 → 调发送间隔 → 立即启动",
-                "⚠ 发送前会二次核对目标身份，对不上就不发（防止发错人）",
+                "⚠ 发送前会二次核对目标身份，对不上不发（防止发错人）",
                 "⚠ 间隔太短会触发抖音限速，表现为「打开目标页超时」",
-            ],
-        ))
+            ]),
+            self._steps_card("目标状态怎么看", "list", [
+                "待发送 → 还没轮到；已发送 → 成功",
+                "发送失败 / 结果未知 → 可重置后重试（结果未知别急着重发，先人工核实）",
+                "待人工处理 → 需要你去过验证；目标已注销 / 私密用户 → 发不了，删掉即可",
+            ]),
+        ]))
 
-        body_layout.addWidget(self._steps_card(
-            "④ 自动回复", "reply",
-            [
+        self.stack.addWidget(self._page([
+            self._steps_card("自动回复", "reply", [
                 "1. 话术来自「私信内容」里的模板，先去那边建好",
                 "2. 自动回复：勾选要监控的账号 → 设轮询间隔 → 启动",
                 "3. 可以和采集/私信同时跑（用不同账号）",
                 "⚠ 同一个客户回复超过设定次数后会跳过，避免刷屏",
-            ],
-        ))
+            ]),
+        ]))
 
-        body_layout.addWidget(self._steps_card(
-            "⑤ 自动养号", "nurture",
-            [
+        self.stack.addWidget(self._page([
+            self._steps_card("自动养号", "nurture", [
                 "1. 必须先停掉采集 / 私信 / 自动回复（养号要独占浏览器）",
                 "2. 勾选账号 → 设刷视频条数 → 启动",
                 "3. 它会模拟浏览、点赞、看评论、看主页",
-                "⚠ 养号期间点停止会马上退出，不会卡住",
-            ],
-        ))
+                "⚠ 点赞数是真实点上的数量；取不到视频身份时不计数，所以数字会偏保守",
+            ]),
+        ]))
 
-        body_layout.addWidget(self._table_card(
-            "推荐参数", "参数",
-            [
+        self.stack.addWidget(self._page([
+            self._table_card("推荐参数", "参数", [
                 ("私信发送间隔", "90 - 200 秒", "低于 60 秒容易撞验证码"),
-                ("失败熔断", "连续失败 3 次 → 休息 10 分钟", "默认值就够，别关"),
+                ("失败熔断", "连续失败 3 次休息 10 分钟", "默认值就够，别关"),
                 ("视频采集上限", "100 - 300 条", "一次别超 500，容易被限速"),
                 ("评论采集上限", "500 - 2000 条", "超出时长上限会截断，可续采"),
                 ("自动回复间隔", "60 - 120 秒", "太短会触发风控"),
                 ("养号视频数量", "30 - 60 条", "再多收益不大"),
-            ],
-        ))
+            ]),
+        ]))
 
-        body_layout.addWidget(self._steps_card(
-            "常见问题", "alert",
-            [
-                "验证码：自动验证 3 次不过会停下来并弹窗，你过完验证后会**自动继续采集**",
-                "提示「已有私信任务运行中」：去私信任务页点停止；如果那里没有运行中的任务，重启程序",
-                "关键词采集一直报「会话失效」：账号管理 → 右键「重置该账号浏览器环境」，再重采",
-                "私信一直「目标页打开超时」：间隔调长（150-300 秒），或换网络/代理",
-                "账号显示「待人工处理」：在账号管理点「重新验证」，过完验证状态自动恢复",
-            ],
-        ))
+        self.stack.addWidget(self._page([
+            self._steps_card("常见问题", "alert", [
+                "验证码：自动验证 3 次不过会停下并弹窗，过完验证后会自动继续采集",
+                "提示「已有私信任务运行中」：去私信任务页点停止；那里没有运行中的任务就重启程序",
+                "关键词采集一直报「会话失效」：账号管理 → 右键「重置该账号浏览器环境」后重采",
+                "私信一直「目标页打开超时」：间隔调长到 150-300 秒，或换网络/代理",
+                "账号显示「待人工处理」：账号管理点「重新验证」，过完验证状态自动恢复",
+                "侧边栏菜单上的红色数字：鼠标停上去会说明具体是哪几项待处理",
+            ]),
+        ]))
 
-        body_layout.addStretch(1)
-        area.setWidget(body)
-        root.addWidget(area, 1)
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
 
     # ------------------------------------------------------------------ 组件
+
+    def _page(self, cards: Sequence[QWidget]) -> QScrollArea:
+        """把若干卡片竖着放进一个可滚动区域（右侧只显示一节，内容多时自己滚）。"""
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(10)
+        for card in cards:
+            layout.addWidget(card)
+        layout.addStretch(1)
+        area.setWidget(inner)
+        return area
 
     def _card_frame(self, title: str, kind: str) -> Tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
