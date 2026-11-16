@@ -2588,7 +2588,13 @@ class MainWindow(QMainWindow):
 
         self._start_worker(task, apply_batch, "正在依次校验全部账号...")
 
-    def start_verification(self, account_id: str) -> None:
+    def start_verification(self, account_id: str, resume_collection: bool = False) -> None:
+        """打开可见浏览器让操作员过验证。
+
+        resume_collection=True 表示这次验证是「评论采集中撞到验证码」触发的：
+        过完验证就自动接着采（和视频采集一致）。操作员自己在账号管理里点
+        「重新验证」时是 False，不能替他擅自开始采集。
+        """
         account = self.database.get_account(account_id)
         if not account:
             self._show_warning("账号不存在", "请刷新列表后重试。")
@@ -2610,9 +2616,22 @@ class MainWindow(QMainWindow):
             )
             self.database.resolve_verification_incidents(account_id)
             self.refresh_accounts()
-            message = "验证完成，账号会话已恢复。"
+            # 和视频采集保持一致：验证通过就自动接着采，不用手动再点一次「开始」。
+            # 队列里没采完的视频是 paused（截断）或还在 pending，
+            # list_pending_comment_video_ids 会把它们一起带上，所以重新开始只采剩下的。
+            try:
+                limit = int(self.comment_page.limit_input.text().strip())
+            except (AttributeError, ValueError):
+                limit = 0
+            message = (
+                "验证完成，正在自动继续采集..."
+                if resume_collection and limit >= 1
+                else "验证完成，账号会话已恢复。"
+            )
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 8000)
+            if resume_collection and limit >= 1:
+                QTimer.singleShot(0, lambda: self.start_comment_collection(limit))
 
         try:
             original_status = SessionStatus(str(account.session_status or ""))
@@ -3091,7 +3110,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(
                 0,
                 lambda account_id=comment_verification_account: self.start_verification(
-                    account_id
+                    account_id, resume_collection=True
                 ),
             )
             return
