@@ -1851,6 +1851,12 @@ class MainWindow(QMainWindow):
                     failed_videos += 1
                     progress("当前视频失败，继续处理队列中的下一个视频。")
                     continue
+                if result.status == "paused":
+                    # paused 只有一个来源：被采集时长上限截断（needs_human 是「验证」，
+                    # 两者是不同的 status）。这不是账号问题，必须继续处理队列里的下一个
+                    # 视频 —— 否则一条大视频被截断就把整轮采集停掉。
+                    progress("当前视频被采集时长上限截断，继续处理下一个视频。")
+                    continue
                 if result.status != "success":
                     final_status = result.status
                     break
