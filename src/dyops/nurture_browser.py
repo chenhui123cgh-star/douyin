@@ -1333,14 +1333,20 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         for attempt in range(3):
             point = self._find_action_point(page, keywords)
             if not point:
-                # 视口内找不到（比如网格页）：退回快捷键 + 元素状态对比
+                # 视口内找不到（比如网格页/弹层还没渲染完）：退回快捷键，
+                # 但必须和主路径一样比较「按下去之前 / 之后」的状态 —— 原来只看
+                # _state_of() 是否非空，只要页面上存在任意一个可见的点赞按钮就
+                # return True，于是根本没点上也会被记成一次点赞（历史数据里 54 个赞
+                # 有多少是这么来的已经说不清）。
                 if attempt == 0:
+                    state_before = self._state_of(page, selectors)
                     try:
                         page.keyboard.press(key)
                         page.wait_for_timeout(1200)
                     except PlaywrightError:
                         return False
-                    if self._state_of(page, selectors):
+                    state_after = self._state_of(page, selectors)
+                    if state_after and state_after != state_before:
                         return True
                 return False
             if point.get("state") and "no-" not in str(point["state"]):

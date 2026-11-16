@@ -79,6 +79,15 @@ class FakeNurtureTransport:
     def current_video_id(self, account_id):
         return "v{}".format(self._video_seq)
 
+    def video_signature(self, account_id):
+        """真实浏览器有这个接口（id → src → 文案 依次退化）。
+
+        fake 之前没有它，runtime 里 getattr(..., lambda: "") 就永远拿到空串，
+        导致「签名为空不计数」这条规则在测试里变成死循环（videos 永不增加）。
+        这里按 current_video_id 返回，和真实环境的行为保持一致。
+        """
+        return "id:v{}".format(self._video_seq)
+
     def current_video_desc(self, account_id):
         return "测试作品"
 
@@ -288,8 +297,12 @@ class NurtureRunnerTests(unittest.TestCase):
         })
         self.assertEqual(summary["videos"], 5)
         self.assertEqual(summary["state"], "completed")
-        # 两个关键词来回换，说明「刷完」被当成换源信号处理了
-        self.assertEqual(transport.searched, ["宠物", "美食", "宠物"])
+        # 两个关键词来回换，说明「刷完」被当成换源信号处理了。
+        # 注意：每个关键词现在只贡献 1 条（open 出来的那一条）。原因是从
+        # FakeNurtureTransport 补上 video_signature 之后，「滑不动」会得到和上一条
+        # 相同的签名、被判成重复而不再计数 —— 旧期望（3 次搜索）是按「签名取不到
+        # （空串）绕过去重、于是滑不动也被算成新视频」的虚高行为写的。
+        self.assertEqual(transport.searched, ["宠物", "美食", "宠物", "美食", "宠物"])
         runs = self.database.list_nurture_runs()
         self.assertIn("上限", runs[0]["reason"])
 

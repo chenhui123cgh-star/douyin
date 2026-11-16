@@ -331,16 +331,26 @@ class NurtureRunner:
                 last_signature = signature
                 if signature:
                     counters["videos"] += 1
-                elif not counters.get("unsigned_warned"):
-                    # 推荐流把 id/src/文案都藏起来时签名是空串：此时无法判断是不是新的
-                    # 一条，以前照样 +1，同一条会被反复累加（实测日志里连着 9 条同样的
-                    # 文案）。宁可少计，也不往库里写假数据，并把这个原因提示一次。
-                    counters["unsigned_warned"] = 1
-                    progress(
-                        "[{}] 当前页面取不到视频身份，无法判断是否为新视频，条数会偏少".format(
-                            account_name
+                    counters["unsigned_streak"] = 0
+                else:
+                    # 推荐流把 id/src/文案都藏起来时签名是空串：无法判断是不是新的
+                    # 一条，以前照样 +1，同一条会被反复累加（实测日志里连着 9 条同样
+                    # 的文案）。这里不写库，但必须留一条退出路径 —— 循环靠 videos
+                    # 收口，连续取不到身份时 videos 永远不增加，不结束就是死循环。
+                    counters["unsigned_streak"] = int(counters.get("unsigned_streak") or 0) + 1
+                    if not counters.get("unsigned_warned"):
+                        counters["unsigned_warned"] = 1
+                        progress(
+                            "[{}] 当前页面取不到视频身份，无法判断是否为新视频，条数会偏少".format(
+                                account_name
+                            )
                         )
-                    )
+                    if counters["unsigned_streak"] >= 5:
+                        reason = "连续 5 条都取不到视频身份（页面可能没渲染出作品），本轮结束"
+                        state = "failed"
+                        self._log(account_id, account_name, "error", reason)
+                        progress("[{}] {}，养号结束".format(account_name, reason))
+                        break
                 counters["live_streak"] = 0
                 counters["reopen_streak"] = 0
                 watch_seconds = self.rng.uniform(watch_min, watch_max)
