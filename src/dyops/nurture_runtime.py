@@ -142,7 +142,24 @@ class NurtureRunner:
         if not self._reserve_quota(account_id, account_name, config, progress):
             return dict(counters, state="skipped")
 
-        session = self.transport.ensure_session(account, storage, stop_event, self.pause, progress)
+        try:
+            session = self.transport.ensure_session(
+                account, storage, stop_event, self.pause, progress
+            )
+        except MessageCancelled:
+            raise
+        except Exception as error:  # noqa: BLE001 - 单账号失败不能拖垮整条通道
+            # ensure_session 里除了 goto 之外都没有兜底（_new_context / new_page /
+            # add_init_script / context.cookies 页面一关就抛）。以前它在 try 之外，
+            # 一次 Playwright 报错就冲出 _run_account，让整条通道的 bucket 一起判
+            # failed：该通道剩余账号一个都不跑、没有 nurture_runs 记录、界面只留
+            # 一句「通道异常」。
+            detail = (
+                str(error).splitlines()[0][:160] if str(error) else error.__class__.__name__
+            )
+            progress("[{}] 打开浏览器失败：{}".format(account_name, detail))
+            self._log(account_id, account_name, "error", detail)
+            return dict(counters, state="failed")
         if not session.get("ok"):
             progress("[{}] {}".format(account_name, session.get("error") or "登录态不可用"))
             self._log(account_id, account_name, "error", str(session.get("error") or ""))
@@ -418,6 +435,17 @@ class NurtureRunner:
             progress("[{}] 养号异常：{}".format(account_name, detail))
             self._log(account_id, account_name, "error", detail)
         finally:
+            # 账号跑完就释放它的浏览器上下文：以前只有「登录失效」那条路径会调
+            # close_account，一条通道串行 N 个账号就会留 N 个仍在解码视频的 headless
+            # context，多通道时按「通道数 × 账号数」叠加，把机器拖慢、goto/页面操作
+            # 更容易超时。close_account 会把 storage_state 存进 saved_states，
+            # 不影响收尾时 _persist_transport_states 写回登录态。
+            close = getattr(self.transport, "close_account", None)
+            if callable(close):
+                try:
+                    close(account_id)
+                except Exception:  # noqa: BLE001 - 关不掉也不能影响写库与日志
+                    pass
             try:
                 self.database.finish_nurture_run(run_id, state, reason, counters)
             except Exception:

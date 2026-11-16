@@ -1560,10 +1560,14 @@ class EdgeBrowserService:
             )
             return False
         except Exception as error:  # 自动验证不得影响原有流程
+            # 异常消息可能为空（Exception() / 某些 onnx 库抛的裸异常），
+            # "".splitlines()[0] 会 IndexError，而这个 IndexError 是在 except 里抛的，
+            # 会把原始错误顶掉、直接冲出 _try_auto_solve，破坏「自动验证失败就转人工」
+            # 的承诺（上层看到的是一条 IndexError，验证流程也没进人工等待）。
+            message = str(error).splitlines()
+            detail = message[0][:200] if message else error.__class__.__name__
             progress(
-                "自动验证异常（{}）：{}；已转为人工验证。".format(
-                    scene, str(error).splitlines()[0][:200]
-                )
+                "自动验证异常（{}）：{}；已转为人工验证。".format(scene, detail)
             )
             return False
 
@@ -2295,6 +2299,9 @@ class EdgeBrowserService:
         progress("正在启动无头浏览器并打开视频评论页...")
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
+            # 在 try 之前初始化：下面的 except 分支要用它把「取消前已经采到的数量」
+            # 带回给调用方（循环体里还会再重置一次，这里只保证变量一定存在）。
+            inserted = duplicate = 0
             try:
                 # 用采集账号自己的设备档案：同一个号在「采集」和「私信」里必须是同一台电脑
                 context = self._new_context(browser, storage_state, account_id=account_id)
@@ -2788,6 +2795,15 @@ class EdgeBrowserService:
                     duplicate,
                     context.storage_state(),
                 )
+            except BrowserTaskCancelled:
+                # 取消几乎都发生在 _wait_interruptible / fetch_profile_batch 里，
+                # 它们直接 raise 会绕过循环顶部的 canceled_result()：已采到的
+                # inserted/duplicate 被丢掉，汇总变成「新增 0 条」，跟库里实际
+                # 写进去的行数对不上（数据没丢，但计数是假的）。
+                return CommentCollectionResult(
+                    "canceled", "评论采集已停止，已保存的数据不会丢失。",
+                    inserted, duplicate, None,
+                )
             finally:
                 if browser.is_connected():
                     browser.close()
@@ -2800,6 +2816,7 @@ class EdgeBrowserService:
         progress: ProgressCallback,
         on_phone: Callable[[str, str], int],
         on_result: Optional[Callable[[str, str, str], None]] = None,
+        account_id: Optional[str] = None,
     ) -> PhoneCollectionResult:
         """Resolve phones for existing comment users without recollecting comments."""
         edge_path = self.require_edge()
@@ -2819,7 +2836,10 @@ class EdgeBrowserService:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**self.launch_options(edge_path, True))
             try:
-                context = self._new_context(browser, storage_state)
+                # 带上 account_id：否则会走 profile_manager 的 "default" 设备档案，
+                # 同一账号在「评论采集」和「手机号补采」里变成两台不同的机器
+                # （视口/DPR/UA-CH 全不同），这种指纹前后矛盾很容易触发验证码。
+                context = self._new_context(browser, storage_state, account_id=account_id)
 
                 def read_profile(sec_uid: str) -> Tuple[str, int, bool, bool]:
                     api_status = 0
@@ -2902,14 +2922,13 @@ class EdgeBrowserService:
                         if on_result:
                             on_result(sec_uid, "failed", "资料接口全部请求失败")
                         progress("用户 {}：资料接口全部请求失败，未识别到手机号。".format(sec_uid))
-                    elif api_status >= 400:
-                        failures += 1
-                        if on_result:
-                            on_result(sec_uid, "failed", "HTTP {}".format(api_status))
-                        progress("用户 {}：资料接口 HTTP {}，未识别到手机号。".format(
-                            sec_uid, api_status
-                        ))
                     else:
+                        # 只要有任意一个接口成功（any_ok），就说明「资料读到了」，
+                        # 没手机号是对方没写 —— 记 empty（终态）。
+                        # 原来这里还多判一个 `api_status >= 400`：而 api_status 是
+                        # 循环里**最后一个**接口的状态（通常是 imdesktop.douyin.com
+                        # 的客户端接口，桌面 UA 打它经常 404），于是「资料读到了、
+                        # 只是没手机号」被记成 failed，永远留在重试队列里反复请求。
                         if on_result:
                             on_result(sec_uid, "empty", "")
                         progress("用户 {}：资料中没有手机号。{}".format(

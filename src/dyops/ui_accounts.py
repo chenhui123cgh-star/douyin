@@ -330,19 +330,26 @@ class AccountsPage(QWidget):
         self._pager_pending.refresh_theme()
         self._pager_expired.refresh_theme()
         self._update_pool()
-        for row, account in enumerate(self._accounts):
-            if row >= self.table.rowCount():
-                break
-            status_item = self.table.item(row, 5)
-            if status_item is not None:
-                status_item.setForeground(status_color(account.session_status))
-            if not account.enabled:
-                name_item = self.table.item(row, 1)
-                enabled_item = self.table.item(row, 9)
-                if name_item is not None:
-                    name_item.setForeground(QColor(muted))
-                if enabled_item is not None:
-                    enabled_item.setForeground(QColor(muted))
+        # 给 item 调 setForeground 会经 Qt 的 dataChanged 触发 itemChanged，而
+        # _on_item_changed 只挡 self._loading 和非「启用」列 —— 换一次肤就会对每个
+        # 停用账号写一次库、并重建整张账号表，而且重建发生在本循环内部（行号会错）。
+        self.table.blockSignals(True)
+        try:
+            for row, account in enumerate(self._accounts):
+                if row >= self.table.rowCount():
+                    break
+                status_item = self.table.item(row, 5)
+                if status_item is not None:
+                    status_item.setForeground(status_color(account.session_status))
+                if not account.enabled:
+                    name_item = self.table.item(row, 1)
+                    enabled_item = self.table.item(row, 9)
+                    if name_item is not None:
+                        name_item.setForeground(QColor(muted))
+                    if enabled_item is not None:
+                        enabled_item.setForeground(QColor(muted))
+        finally:
+            self.table.blockSignals(False)
 
     def _fill_rows(self, accounts: List[AccountRecord], selected_id: Optional[str]) -> None:
         valid_count = sum(

@@ -2026,7 +2026,14 @@ class PrivateMessagePage(QWidget):
             if index < len(self._visible_targets)
         ]
         if self._database and keys:
-            self._database.delete_private_message_targets(keys)
+            try:
+                self._database.delete_private_message_targets(keys)
+            except ValueError as error:
+                # 有任务在跑时 DB 会拒绝：和重置/确认那几处一样给出明确原因，
+                # 否则用户点完确认后什么都没发生，也不知道为什么。
+                self._set_status(str(error))
+                show_floating_toast(self, str(error), "warning")
+                return
         key_set = set(keys)
         self._targets = [
             target for target in self._targets

@@ -510,10 +510,11 @@ class MainWindow(QMainWindow):
             if page is not None:
                 page.setProperty("pageRoot", True)
 
-        # 页面都建好后再把「日志保留条数」套到各页面日志面板
-        self._apply_log_retention(
-            int(database.get_setting("log_retain_limit", "2000") or 2000), trim=False
-        )
+        # 页面都建好后再把「日志保留条数」套到各页面日志面板。
+        # 这里不要在外面 int()：设置值被写脏（旧版本写入 / 手动改库 / 同步盘弄坏）
+        # 就会在 MainWindow.__init__ 里抛 ValueError，整个程序起不来，
+        # 连「设置坏了请重置」的提示都给不出 —— 交给 _apply_log_retention 内部兜底。
+        self._apply_log_retention(None, trim=False)
 
         sidebar_layout.addStretch(1)
 
@@ -1093,10 +1094,19 @@ class MainWindow(QMainWindow):
             self._private_pause = None
             self.private_message_page.append_task_log("私信任务未能启动，已清理本轮运行记录。")
 
-    def _apply_log_retention(self, limit: int, trim: bool = True) -> None:
-        """把「日志保留条数」应用到各页面日志面板；trim=True 时顺手裁剪数据库历史。"""
+    def _apply_log_retention(self, limit: Optional[int] = None, trim: bool = True) -> None:
+        """把「日志保留条数」应用到各页面日志面板；trim=True 时顺手裁剪数据库历史。
+
+        limit=None 表示从设置里读。设置值被写脏（旧版本写入 / 手动改库）时兜底 2000，
+        绝不让界面因为一个日志条数起不来。
+        """
         try:
-            keep = max(100, int(limit))
+            raw = (
+                limit
+                if limit is not None
+                else self.database.get_setting("log_retain_limit", "2000")
+            )
+            keep = max(100, int(raw))
         except (TypeError, ValueError):
             keep = 2000
         for page in (
@@ -1554,7 +1564,11 @@ class MainWindow(QMainWindow):
             if not choice:
                 return
             deleted = self.database.delete_comments(selected)
-        self.comment_page.refresh_comments()
+        # 必须走 refresh_comment_page：它会重置 _comment_cursor_rowid。
+        # 清空后新插入的 rowid 会从 1 重新开始，而 delete_comments 只调
+        # refresh_comments() 的话游标还停在清空前的最大值，之后这一轮采集的
+        # 增量刷新一条都取不到（界面整轮看着没采到，数据其实一直在涨）。
+        self.refresh_comment_page()
         self.comment_page.operation_status.setText("已删除 {} 条评论数据。".format(deleted))
 
     @staticmethod
@@ -1787,6 +1801,9 @@ class MainWindow(QMainWindow):
                                 stop_event=stop,
                                 progress=progress,
                                 on_phone=save_full_phone,
+                                # 必须带账号 ID：否则补采手机号时用的是 "default"
+                                # 设备档案，同一账号在评论采集和补采里变成两台不同机器。
+                                account_id=account.id,
                                 on_result=lambda sec_uid, status, error: self.database.mark_phone_attempt(
                                     sec_uid, status, error
                                 ),

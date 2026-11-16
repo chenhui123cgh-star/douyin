@@ -98,8 +98,14 @@ class AutoReplyRunner:
                 self.pause.wait(0.8, stop_event)
                 # 单会话「本轮最多 N 次」按整次运行计价：只在启动时清零。
                 # 每轮循环都清会让上限永远不生效（每轮 reply_count 都是 0）。
+                # 但只能清本通道负责的账号：run_in_channels 每条通道各建一个 runner，
+                # 传空参是清全表 —— 后起步的通道会把先起步通道已经累加的回复数
+                # 一并抹掉，单会话上限就变成「看谁先启动浏览器」，不可复现。
                 try:
-                    self.database.reset_auto_reply_conversation_counters()
+                    for job in jobs:
+                        account_id = str(job.get("account_id") or "")
+                        if account_id:
+                            self.database.reset_auto_reply_conversation_counters(account_id)
                 except Exception:
                     pass
                 while not stop_event.is_set():
@@ -456,6 +462,7 @@ class AutoReplyRunner:
 
         card_text = ""
         card_error = ""
+        card_halted = False
         ticket_stop_reason = ""
         if int(config.get("send_card") or 0) and (config.get("card_title") or config.get("card_url")):
             # 引导文案：正文 + 可选补充（空行不需要多余空格）
@@ -477,6 +484,15 @@ class AutoReplyRunner:
                     else:
                         card_error = "引导文案发送失败：{}".format(card.error or "未说明原因")
                         progress("　└ " + card_error)
+                        # 正文失败时会按 session_status / halt 处理账号与整轮，引导文案
+                        # 以前把这两个字段整个丢掉：风控或掉登录发生在第二条消息上时，
+                        # 账号 session_status 仍是 valid，下一轮继续挨个发、每条都失败。
+                        if card.session_status:
+                            self._mark_account_attention(
+                                account_id, card.error, card.session_status
+                            )
+                        if card.halt:
+                            card_halted = True
 
         self.database.record_auto_reply(
             account_id, account_name, name, last_peer or snippet, reply_text,
@@ -487,6 +503,10 @@ class AutoReplyRunner:
         if ticket_stop_reason:
             stop_event.set()
             raise MessageCancelled(ticket_stop_reason)
+        if card_halted:
+            # 引导文案这一步被判为需要停下（风控/掉登录）：和正文一样返回 HALTED，
+            # 让调用方 break 并置 stats["halt"]，而不是继续挨个会话发。
+            return REPLY_STATE_HALTED, reply_text
         return REPLY_STATE_SENT, reply_text
 
     def _pick_line(self, lines: List[str]) -> str:
