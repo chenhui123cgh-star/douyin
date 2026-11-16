@@ -2130,12 +2130,19 @@ class MainWindow(QMainWindow):
             self.video_page.append_collection_log(value.message)
             self.statusBar().showMessage(value.message, 10000)
 
-        self._start_worker(
+        started = self._start_worker(
             task,
             apply_result,
             "正在启动浏览器并打开搜索页...；视频结果仅属于本次采集记录，历史数据可在采集记录中切换查看。",
             surface=self.video_page,
         )
+        if not started:
+            # 和私信同样的坑：mark_video_task_running 已经把这条落库成 running，
+            # 但 worker 没起来（授权未就绪 / 已有任务在跑）。不补终态的话，
+            # resume_video_task 只放行 paused / canceled —— 这条记录既不能继续
+            # 也不能重采，只能删掉重建。用 canceled 是为了让它还能被「继续」。
+            self.database.finish_video_task(task_id, "canceled", "任务未能启动，可再次点击继续")
+            self.refresh_video_page(task_id)
 
     def start_video_verification(self, task_id: str) -> None:
         if self.worker and self.worker.isRunning():
@@ -2584,10 +2591,24 @@ class MainWindow(QMainWindow):
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 8000)
 
+        try:
+            original_status = SessionStatus(str(account.session_status or ""))
+        except ValueError:
+            original_status = SessionStatus.VALID
         self.database.set_session_status(account_id, SessionStatus.NEEDS_HUMAN)
         self.database.open_verification_incident(account_id, "操作员打开验证窗口")
         self.refresh_accounts()
-        self._start_worker(task, save_existing, "等待人工验证...")
+        started = self._start_worker(task, save_existing, "等待人工验证...")
+        if not started:
+            # 验证窗口没能打开（授权未就绪 / 已有任务在跑）：把刚写进去的
+            # NEEDS_HUMAN 和 incident 回滚，否则账号会被标成「待人工处理」却
+            # 没有任何窗口可操作，用户只能莫名其妙地再点一次「重新验证」。
+            try:
+                self.database.set_session_status(account_id, original_status)
+                self.database.resolve_verification_incidents(account_id)
+            except Exception:  # noqa: BLE001 - 回滚失败也不能把异常抛给界面
+                pass
+            self.refresh_accounts()
 
     def _parallel_channels(self, kind: str) -> int:
         """读设置决定并行通道数；0 表示「按本机配置推荐」。
