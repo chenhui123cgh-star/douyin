@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import os
 from pathlib import Path
 import sys
@@ -175,11 +176,19 @@ class RefreshCoalescingTests(unittest.TestCase):
 
             for _ in range(40):
                 window.video_record_saved.emit("task-1")
-            QTest.qWait(900)
+            # 防抖是 QTimer 单次触发：全量跑时机器负载高，固定 900ms 偶尔不够
+            # （这条用例因此在全量里偶发失败、单独跑必过）。改成轮询等待最多 3 秒，
+            # 一旦拿到结果立刻退出 —— 断言仍然是「必须恰好合并成 1 次」，没有放宽。
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not calls:
+                QTest.qWait(50)
 
             self.assertEqual(
                 len(calls), 1, "40 次保存应合并成 1 次重建，实际 {} 次".format(len(calls))
             )
+            # 再多等一会儿，确认没有第二次重建（合并要真的只触发一次）
+            QTest.qWait(300)
+            self.assertEqual(len(calls), 1, "合并后不应再触发额外重建")
 
     def test_saves_while_page_hidden_only_mark_dirty(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

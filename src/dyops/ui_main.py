@@ -1796,7 +1796,17 @@ class MainWindow(QMainWindow):
                     # pages have produced SecUIDs.  Reuse the same reference,
                     # desktop and public-page fallbacks as the standalone
                     # phone collector, while updating this video's rows.
-                    comment_rows = self.database.list_comments(aweme_id)
+                    # 手机号补采跟随「评论采集」页当前的筛选条件：用户在界面上筛了
+                    # 「只看德国」，就不该把国内评论的号码也补进来。
+                    # 以前这里直接拿 list_comments(aweme_id) 全量去抓，于是补回来的号码
+                    # 和界面上的筛选对不上（看着像"筛选没生效"）。
+                    comment_rows = self.comment_page.filter_rows(
+                        self.database.list_comments(aweme_id)
+                    )
+                    if not comment_rows:
+                        progress(
+                            "全量模式：当前筛选条件下没有可补采的评论，跳过手机号读取"
+                        )
                     sec_uids = list(dict.fromkeys(
                         str(row.get("sec_uid") or "").strip()
                         for row in comment_rows

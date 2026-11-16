@@ -764,8 +764,14 @@ class CommentCollectionPage(QWidget):
         self._comment_rows = rows
         self.apply_filters()
 
-    def apply_filters(self) -> None:
-        rows = list(self._comment_rows)
+    def filter_rows(self, rows):
+        """按当前配置的筛选条件过滤一组评论行。
+
+        apply_filters 和「全量模式手机号补采」共用这一套判断：
+        以前补采直接拿 list_comments() 全量去抓手机号，导致界面上筛了「只看德国」，
+        国内评论的手机号照样被补进来。
+        """
+        rows = list(rows)
         now = datetime.now().timestamp()
         time_filter = str(self.time_filter.currentData() or "all")
         if time_filter == "day":
@@ -814,6 +820,10 @@ class CommentCollectionPage(QWidget):
             rows = [row for row in rows if contains in str(row.get("content") or "").casefold()]
         if excludes:
             rows = [row for row in rows if excludes not in str(row.get("content") or "").casefold()]
+        return rows
+
+    def apply_filters(self) -> None:
+        rows = self.filter_rows(self._comment_rows)
         self._rendered_keys = set()
         self._row_index_by_key = {}
         # 表格当前可见的行（= 筛选后的结果）。右键「推送当前结果」和导出都以它为准，
