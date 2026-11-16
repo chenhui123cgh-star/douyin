@@ -1615,3 +1615,49 @@ def show_confirm_dialog(
     return dialog.result_role() in ("accept", "destructive")
 
 
+class NavButton(QPushButton):
+    """侧边栏导航按钮，右上角可以挂一个红色数字角标（待处理事项数）。
+
+    为什么不用 setText("账号管理 (3)")：数字跟文字一起会被主题色、对齐方式影响，
+    选中态下对比度也不够；画一个独立的圆角红底白字更醒目，而且不占布局空间
+    （不需要把按钮和 label 包进额外容器，nav_buttons 里仍然是纯 QPushButton）。
+    """
+
+    _BADGE_BG = "#e5484d"
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._badge = 0
+
+    def set_badge(self, count: int) -> None:
+        count = max(0, int(count or 0))
+        if count == self._badge:
+            return
+        self._badge = count
+        self.update()
+
+    def badge(self) -> int:
+        return self._badge
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().paintEvent(event)
+        if not self._badge:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        text = "99+" if self._badge > 99 else str(self._badge)
+        font = QFont(painter.font())
+        font.setBold(True)
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.5))
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        width = max(16, metrics.horizontalAdvance(text) + 8)
+        height = 16
+        x = self.width() - width - 10
+        y = (self.height() - height) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._BADGE_BG))
+        painter.drawRoundedRect(QRectF(x, y, width, height), 8, 8)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(QRectF(x, y, width, height), Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()

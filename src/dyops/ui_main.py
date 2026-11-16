@@ -61,6 +61,7 @@ from .ui_private_verification import PrivateVerificationDialog
 from .ui_common import (
     ConfirmDialog,
     FramelessTitleBar,
+    NavButton,
     NoticeTicker,
     PlaceholderPage,
     StatusBadgeDelegate,
@@ -492,7 +493,7 @@ class MainWindow(QMainWindow):
                 section = QLabel(section_text)
                 section.setObjectName("navSection")
                 sidebar_layout.addWidget(section)
-            button = QPushButton(label)
+            button = NavButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
             button.setAutoExclusive(True)
@@ -990,6 +991,29 @@ class MainWindow(QMainWindow):
         self.video_page.set_accounts(accounts)
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
+        self._refresh_nav_badges()
+
+    def _refresh_nav_badges(self) -> None:
+        """把各模块「待处理」的数量挂到侧边栏菜单右上角。
+
+        只挂真正需要操作员动手的项：账号（失效 + 待人工）、视频采集（paused 任务）、
+        评论采集（paused/failed 队列）、私信任务（发送失败 + 待人工目标）。
+        自动回复和养号不加：它们的失败记录是历史流水，不是待办，挂上去只会变成噪音。
+        """
+        try:
+            counts = self.database.attention_counts()
+        except Exception:  # noqa: BLE001 - 角标算不出来不能影响主界面
+            return
+        mapping = {
+            "账号管理": counts.get("accounts", 0),
+            "视频采集": counts.get("video", 0),
+            "评论采集": counts.get("comment", 0),
+            "私信任务": counts.get("private_message", 0),
+        }
+        for button in self.nav_buttons:
+            setter = getattr(button, "set_badge", None)
+            if callable(setter):
+                setter(mapping.get(button.text(), 0))
 
     def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
         total = self.database.count_video_tasks()

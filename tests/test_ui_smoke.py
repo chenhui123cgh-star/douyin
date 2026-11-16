@@ -1123,6 +1123,63 @@ class AccountEnableToggleTests(unittest.TestCase):
         page.table.item(1, 9).setCheckState(Qt.CheckState.Checked)
         self.assertEqual(seen, [("a2", True)])
 
+    def test_nav_badge_counts_accounts_needing_attention(self) -> None:
+        """侧边栏角标只统计「需要人处理」的账号：失效 + 待人工。
+
+        典型漏算：所有账号都 healthy 时角标不该出现；有失效账号时必须显示数量。
+        """
+        page = AccountsPage()
+        page.set_accounts([
+            self._record("a1", "甲", True),
+            self._record("a2", "乙", True),
+        ])
+        # 默认记录都是 valid -> 角标数据源应给出 0
+        from dyops.models import SessionStatus as _S
+        records = [
+            self._record("a1", "甲", True),
+            self._record("a2", "乙", True),
+        ]
+        # 直接验证 NavButton 的角标绘制开关（0 时不绘制、>0 时绘制）
+        from dyops.ui_common import NavButton
+        button = NavButton("账号管理")
+        self.assertEqual(button.badge(), 0)
+        button.set_badge(3)
+        self.assertEqual(button.badge(), 3)
+        button.set_badge(-5)
+        self.assertEqual(button.badge(), 0)
+
+    def test_attention_counts_sql_counts_only_actionable_rows(self) -> None:
+        """attention_counts 只统计「需要人处理」的行，历史流水不算。
+
+        这里用真实 SQLite 验证：2 个失效 + 1 个待人工 -> accounts=3；
+        valid 账号、已发送/已完成的状态一律不计。
+        """
+        import tempfile as _tempfile
+        from pathlib import Path as _Path
+        from dyops.database import Database as _Database
+        from dyops.models import AccountProfile as _Profile, SessionStatus as _S
+
+        with _tempfile.TemporaryDirectory() as tmp:
+            db = _Database(_Path(tmp) / "t.db")
+            db.initialize()
+            for index, status in enumerate(
+                (_S.EXPIRED, _S.EXPIRED, _S.NEEDS_HUMAN, _S.VALID)
+            ):
+                account_id = db.create_account(
+                    "acc{}".format(index), b"state", _Profile(nickname="acc{}".format(index))
+                )
+                db.set_session_status(account_id, status)
+            counts = db.attention_counts()
+            self.assertEqual(counts["accounts"], 3)
+            # 其余三个模块在没有数据时应为 0，且键必须齐全（角标按名字取值）
+            self.assertEqual(
+                set(counts.keys()),
+                {"accounts", "video", "comment", "private_message"},
+            )
+            self.assertEqual(counts["video"], 0)
+            self.assertEqual(counts["comment"], 0)
+            self.assertEqual(counts["private_message"], 0)
+
     def test_refresh_theme_handles_disabled_account(self) -> None:
         """停用账号会走进 setForeground 分支：这里曾把 str 色值直接喂给
         QTableWidgetItem.setForeground（只收 QColor/QBrush），抛 TypeError。

@@ -612,6 +612,37 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             "ON comments(aweme_id, create_time DESC)"
         )
 
+    def attention_counts(self) -> Dict[str, int]:
+        """侧边栏角标用：各模块「需要人处理」的数量。
+
+        只统计真正需要操作员动手的：
+        - 账号：失效(expired) + 待人工(needs_human)
+        - 视频任务：paused（可继续跑）
+        - 评论队列：paused（截断/验证）+ failed
+        - 私信目标：发送失败 + 待人工处理
+        自动回复的失败记录、养号的失败次数刻意不算：那是历史流水，不是待办。
+        """
+        with self.connect() as connection:
+            accounts = connection.execute(
+                "SELECT COUNT(*) FROM accounts WHERE session_status IN ('expired','needs_human')"
+            ).fetchone()[0]
+            videos = connection.execute(
+                "SELECT COUNT(*) FROM video_tasks WHERE status='paused'"
+            ).fetchone()[0]
+            comments = connection.execute(
+                "SELECT COUNT(*) FROM comment_queue WHERE status IN ('paused','failed')"
+            ).fetchone()[0]
+            private = connection.execute(
+                "SELECT COUNT(*) FROM private_message_targets "
+                "WHERE status IN ('发送失败','待人工处理')"
+            ).fetchone()[0]
+        return {
+            "accounts": int(accounts or 0),
+            "video": int(videos or 0),
+            "comment": int(comments or 0),
+            "private_message": int(private or 0),
+        }
+
     def list_accounts(self) -> List[AccountRecord]:
         with self.connect() as connection:
             rows = connection.execute(
