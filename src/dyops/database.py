@@ -623,24 +623,35 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
         自动回复的失败记录、养号的失败次数刻意不算：那是历史流水，不是待办。
         """
         with self.connect() as connection:
-            accounts = connection.execute(
-                "SELECT COUNT(*) FROM accounts WHERE session_status IN ('expired','needs_human')"
-            ).fetchone()[0]
+            rows = connection.execute(
+                "SELECT session_status AS k, COUNT(*) AS n FROM accounts "
+                "WHERE session_status IN ('expired','needs_human') GROUP BY session_status"
+            ).fetchall()
+            account_parts = {str(row["k"]): int(row["n"]) for row in rows}
             videos = connection.execute(
                 "SELECT COUNT(*) FROM video_tasks WHERE status='paused'"
             ).fetchone()[0]
-            comments = connection.execute(
-                "SELECT COUNT(*) FROM comment_queue WHERE status IN ('paused','failed')"
-            ).fetchone()[0]
-            private = connection.execute(
-                "SELECT COUNT(*) FROM private_message_targets "
-                "WHERE status IN ('发送失败','待人工处理')"
-            ).fetchone()[0]
+            rows = connection.execute(
+                "SELECT status AS k, COUNT(*) AS n FROM comment_queue "
+                "WHERE status IN ('paused','failed') GROUP BY status"
+            ).fetchall()
+            comment_parts = {str(row["k"]): int(row["n"]) for row in rows}
+            rows = connection.execute(
+                "SELECT status AS k, COUNT(*) AS n FROM private_message_targets "
+                "WHERE status IN ('发送失败','待人工处理') GROUP BY status"
+            ).fetchall()
+            private_parts = {str(row["k"]): int(row["n"]) for row in rows}
         return {
-            "accounts": int(accounts or 0),
+            "accounts": sum(account_parts.values()),
             "video": int(videos or 0),
-            "comment": int(comments or 0),
-            "private_message": int(private or 0),
+            "comment": sum(comment_parts.values()),
+            "private_message": sum(private_parts.values()),
+            "accounts_expired": account_parts.get("expired", 0),
+            "accounts_needs_human": account_parts.get("needs_human", 0),
+            "comment_paused": comment_parts.get("paused", 0),
+            "comment_failed": comment_parts.get("failed", 0),
+            "private_failed": private_parts.get("发送失败", 0),
+            "private_needs_human": private_parts.get("待人工处理", 0),
         }
 
     def list_accounts(self) -> List[AccountRecord]:

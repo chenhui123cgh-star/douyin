@@ -76,6 +76,7 @@ from .ui_common import (
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
+from .ui_guide import GuidePage
 from .ui_nurture import NurturePage
 from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
@@ -467,6 +468,7 @@ class MainWindow(QMainWindow):
         self.auto_reply_page = AutoReplyPage()
         self.auto_reply_page.set_database(database)
         self.nurture_page = NurturePage()
+        self.guide_page = GuidePage()
         self.nurture_page.set_database(database)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
@@ -477,7 +479,8 @@ class MainWindow(QMainWindow):
             ("私信内容", self.private_message_content_page),
             ("自动回复", self.auto_reply_page),
             ("自动养号", self.nurture_page),
-                    ("系统设置", self.settings_page),
+            ("使用教程", self.guide_page),
+            ("系统设置", self.settings_page),
         ]
         # 分组标题按页面名挂靠：这样以后插入/删除页面不用再改索引常量。
         section_before = {
@@ -1010,10 +1013,29 @@ class MainWindow(QMainWindow):
             "评论采集": counts.get("comment", 0),
             "私信任务": counts.get("private_message", 0),
         }
+        hints = {
+            "账号管理": "{} 项待处理：{} 个会话失效、{} 个待人工验证\n点进去处理".format(
+                mapping["账号管理"],
+                counts.get("accounts_expired", 0),
+                counts.get("accounts_needs_human", 0),
+            ),
+            "视频采集": "{} 个采集任务已暂停，点进去可以继续".format(mapping["视频采集"]),
+            "评论采集": "{} 个视频待采（{} 暂停 / {} 失败）".format(
+                mapping["评论采集"],
+                counts.get("comment_paused", 0),
+                counts.get("comment_failed", 0),
+            ),
+            "私信任务": "{} 个目标需处理（{} 发送失败 / {} 待人工）".format(
+                mapping["私信任务"],
+                counts.get("private_failed", 0),
+                counts.get("private_needs_human", 0),
+            ),
+        }
         for button in self.nav_buttons:
             setter = getattr(button, "set_badge", None)
             if callable(setter):
-                setter(mapping.get(button.text(), 0))
+                label = button.text()
+                setter(mapping.get(label, 0), hints.get(label, ""))
 
     def refresh_video_page(self, selected_id: Optional[str] = None) -> None:
         total = self.database.count_video_tasks()

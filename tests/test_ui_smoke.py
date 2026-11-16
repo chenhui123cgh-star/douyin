@@ -539,7 +539,7 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 9)   # 侧边栏移除「任务中心」「数据结果」后为 9
+            self.assertEqual(window.stack.count(), 10)  # 侧边栏移除两项后为 9，新增「使用教程」后为 10
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
@@ -1171,11 +1171,13 @@ class AccountEnableToggleTests(unittest.TestCase):
                 db.set_session_status(account_id, status)
             counts = db.attention_counts()
             self.assertEqual(counts["accounts"], 3)
-            # 其余三个模块在没有数据时应为 0，且键必须齐全（角标按名字取值）
-            self.assertEqual(
-                set(counts.keys()),
-                {"accounts", "video", "comment", "private_message"},
+            # 其余三个模块在没有数据时应为 0；总数键必须齐全（角标按名字取值），
+            # 另外还带细分键（expired / needs_human / paused / failed）供悬浮提示使用。
+            self.assertTrue(
+                {"accounts", "video", "comment", "private_message"}.issubset(counts)
             )
+            self.assertEqual(counts["accounts_expired"], 2)
+            self.assertEqual(counts["accounts_needs_human"], 1)
             self.assertEqual(counts["video"], 0)
             self.assertEqual(counts["comment"], 0)
             self.assertEqual(counts["private_message"], 0)

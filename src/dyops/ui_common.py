@@ -413,6 +413,7 @@ NAVIGATION_ICONS = {
     "自动养号": '<path d="M12 22V12"/><path d="M12 12C12 7 8 4 4 4c0 4 3 8 8 8Z"/><path d="M12 12c0-4 3-7 8-7 0 4-3 7-8 7Z"/><path d="M7 22h10"/>',
     "任务中心": '<path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="m3 17 2 2 4-4"/><path d="M13 18h8"/><path d="M13 12h8"/>',
     "数据结果": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
+    "使用教程": '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
     "系统设置": '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
 }
 
@@ -1628,9 +1629,18 @@ class NavButton(QPushButton):
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self._badge = 0
+        self._hint = ""
 
-    def set_badge(self, count: int) -> None:
+    def set_badge(self, count: int, hint: str = "") -> None:
+        """设置角标数量；hint 是鼠标停留时显示的说明（为空则只显示数量）。"""
         count = max(0, int(count or 0))
+        self._hint = str(hint or "")
+        if count:
+            self.setToolTip(
+                self._hint if self._hint else "{} 项待处理".format(count)
+            )
+        else:
+            self.setToolTip("")
         if count == self._badge:
             return
         self._badge = count

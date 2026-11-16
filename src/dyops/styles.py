@@ -535,6 +535,25 @@ QFrame#collectionControls {
     font-weight: 500;
 }
 
+#guideLine {
+    background: transparent;
+    color: #43536b;
+    font-size: 12px;
+}
+
+#guideValue {
+    background: transparent;
+    color: #2f6fed;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#guideNote {
+    background: transparent;
+    color: #7a8ba3;
+    font-size: 11px;
+}
+
 /* ============ Task parameter summary grid ============ */
 
 #summaryCell {
@@ -1482,4 +1501,3 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
 DEFAULT_THEME = THEME_LIGHT
-
