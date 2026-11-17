@@ -548,15 +548,17 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 10)  # 侧边栏移除两项后为 9，新增「使用教程」后为 10
+            self.assertEqual(window.stack.count(), 11)  # 新增「消息聚合」后为 11
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             self.assertEqual(window.stack.widget(2), window.video_page)
             self.assertEqual(window.stack.widget(3), window.comment_page)
             self.assertEqual(window.stack.widget(4), window.private_message_page)
             self.assertEqual(window.stack.widget(5), window.private_message_content_page)
             # 新增的两个互动运营页：自动回复 / 自动养号
-            self.assertEqual(window.stack.widget(6), window.auto_reply_page)
-            self.assertEqual(window.stack.widget(7), window.nurture_page)
+            # 「消息聚合」插在私信内容之后，后面的页面整体后移一位
+            self.assertEqual(window.stack.widget(6), window.message_center_page)
+            self.assertEqual(window.stack.widget(7), window.auto_reply_page)
+            self.assertEqual(window.stack.widget(8), window.nurture_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
             self.assertIn("私信内容", [button.text() for button in window.nav_buttons])

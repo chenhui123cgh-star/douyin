@@ -77,6 +77,7 @@ from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
 from .ui_guide import GuidePage
+from .ui_message_center import MessageCenterPage
 from .ui_nurture import NurturePage
 from .ui_overview import OverviewPage
 from .ui_private_message import PrivateMessageContentPage, PrivateMessagePage
@@ -469,7 +470,15 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.set_database(database)
         self.nurture_page = NurturePage()
         self.guide_page = GuidePage()
+        self.message_center_page = MessageCenterPage()
         self.nurture_page.set_database(database)
+        self.message_center_page.set_database(database)
+        try:
+            self.message_center_page.set_browser_executable(
+                self.browser_service.browser_executable()
+            )
+        except Exception:  # noqa: BLE001 - 找不到内核时页面自己会提示
+            self.message_center_page.set_browser_executable(None)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
@@ -477,6 +486,7 @@ class MainWindow(QMainWindow):
             ("评论采集", self.comment_page),
             ("私信任务", self.private_message_page),
             ("私信内容", self.private_message_content_page),
+            ("消息聚合", self.message_center_page),
             ("自动回复", self.auto_reply_page),
             ("自动养号", self.nurture_page),
             ("使用教程", self.guide_page),
@@ -3207,6 +3217,11 @@ class MainWindow(QMainWindow):
                 return
         if self._tray_icon is not None:
             self._tray_icon.hide()
+        # 释放消息聚合里嵌入的 Chromium 进程，绝不留孤儿
+        try:
+            self.message_center_page.shutdown()
+        except Exception:  # noqa: BLE001 - 收尾失败也要能退出
+            pass
         event.accept()
 
     def _show_information(self, title: str, message: str) -> None:

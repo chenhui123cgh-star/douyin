@@ -560,6 +560,34 @@ QFrame#collectionControls {
     outline: none;
 }
 
+#mcNav {
+    background: transparent;
+    border: none;
+    outline: none;
+}
+
+#mcNav::item {
+    color: #334b67;
+    border-radius: 8px;
+    padding: 7px 8px;
+    margin-bottom: 2px;
+}
+
+#mcNav::item:hover {
+    background: rgba(37, 99, 235, 0.07);
+}
+
+#mcNav::item:selected {
+    background: rgba(37, 99, 235, 0.13);
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+#mcHost {
+    background: #f2f5f9;
+    border-radius: 10px;
+}
+
 #guideNav::item {
     color: #334b67;
     border-radius: 8px;
