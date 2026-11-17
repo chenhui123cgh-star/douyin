@@ -15,18 +15,11 @@ from PySide6.QtWidgets import (
 
 from . import message_center_notify as notify
 from . import theme as _theme
+from .avatars import AvatarService
 from .models import AccountRecord, SessionStatus
 from .proxy import parse as parse_proxy
 from .message_center_sound import SoundPlayer
 from .ui_common import show_floating_toast
-
-_STATUS_TEXT = {
-    SessionStatus.VALID.value: "可用",
-    SessionStatus.EXPIRED.value: "未登录",
-    SessionStatus.NEEDS_HUMAN.value: "待人工",
-    SessionStatus.UNKNOWN.value: "未知",
-    SessionStatus.ERROR.value: "异常",
-}
 
 _SETTING_POLL = "mc_poll_seconds"
 _SETTING_SOUND = "mc_sound_enabled"
@@ -268,6 +261,12 @@ class MessageCenterSettingsDialog(QDialog):
     def _sync_rows(self) -> None:
         mode = str(self.proxy_combo.currentData() or "account")
         self.proxy_input.setEnabled(mode == "custom")
+        # 跟随账号代理时浏览器只能有一个出口，后台监听多账号做不到
+        self.background_box.setEnabled(mode != "account")
+        self.background_box.setToolTip(
+            "「跟随当前账号」代理时无法后台监听多个账号（浏览器代理是全局的）"
+            if mode == "account" else ""
+        )
         kind = str(self.type_combo.currentData() or "none")
         self.feishu_input.setEnabled(kind == "feishu")
         self.dingtalk_input.setEnabled(kind == "dingtalk")
@@ -335,8 +334,7 @@ class MessageCenterPage(QWidget):
         self._applied_proxy = ""
         self._proxy_desc = ""
         self._unread_by_account: Dict[str, int] = {}
-        self._avatar_root: Optional[Path] = None
-        self._avatar_tried: set = set()
+        self._avatar_service: Optional[AvatarService] = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -422,21 +420,21 @@ class MessageCenterPage(QWidget):
         self._database = database
         try:
             self._chat_profile_root = Path(database.path).parent / "chat-profiles"
-            self._avatar_root = Path(database.path).parent / "avatars"
         except Exception:  # noqa: BLE001
             self._chat_profile_root = None
-            self._avatar_root = None
         self._config = self._load_config()
         self.refresh_accounts()
 
     def set_credentials(self, credentials) -> None:  # noqa: ANN001
         self._credentials = credentials
 
+    def set_avatar_service(self, service) -> None:  # noqa: ANN001
+        self._avatar_service = service
+        if service is not None:
+            service.ready.connect(lambda _account_id: self._rebuild_account_list())
+
     def set_proxy_provider(self, provider) -> None:  # noqa: ANN001
         self._proxy_provider = provider
-
-    def set_browser_executable(self, executable) -> None:  # noqa: ANN001 - 兼容旧调用
-        return
 
     # ------------------------------------------------------------------ 账号
     def _usable_accounts(self) -> List[AccountRecord]:
@@ -495,9 +493,11 @@ class MessageCenterPage(QWidget):
             if keyword and keyword not in name.lower() and keyword not in str(account.id).lower():
                 continue
             shown += 1
+            avatar_path = self._avatar_path(account.id)
+            if not avatar_path and self._avatar_service is not None:
+                self._avatar_service.request(account)
             widget = _AccountRow(
-                name, int(self._unread_by_account.get(account.id, 0)),
-                self._avatar_file(account.id),
+                name, int(self._unread_by_account.get(account.id, 0)), avatar_path
             )
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             item = QListWidgetItem(self.account_list)
@@ -514,45 +514,18 @@ class MessageCenterPage(QWidget):
             else "匹配 {} / 共 {} 个".format(shown, total)
         )
 
-    def _avatar_file(self, account_id: str) -> str:
-        if self._avatar_root is None:
-            return ""
-        path = self._avatar_root / "{}.img".format(account_id)
-        return str(path) if path.exists() else ""
+    def _avatar_path(self, account_id: str) -> str:
+        service = self._avatar_service
+        return service.cached(account_id) if service is not None else ""
 
     def _ensure_avatar(self, account_id: str) -> None:
-        """没有本地头像就取一次：调 /user/profile/other，下载后缓存到 data/avatars。"""
-        if self._avatar_root is None or account_id in self._avatar_tried:
+        """没有本地头像就后台抓一次（不阻塞界面；抓完 AvatarService 发 ready）。"""
+        service = self._avatar_service
+        if service is None or service.cached(account_id):
             return
-        if self._avatar_file(account_id):
-            return
-        view = self._views.get(account_id)
         account = next((item for item in self._accounts if item.id == account_id), None)
-        sec_uid = str(getattr(account, "sec_uid", "") or "") if account else ""
-        if view is None or not sec_uid:
-            return
-        self._avatar_tried.add(account_id)
-        view.fetch_self_avatar(
-            sec_uid, lambda url, account_id=account_id: self._on_avatar_url(account_id, url)
-        )
-
-    def _on_avatar_url(self, account_id: str, url: str) -> None:
-        if not url or self._avatar_root is None:
-            return
-        try:
-            import urllib.request
-
-            self._avatar_root.mkdir(parents=True, exist_ok=True)
-            request = urllib.request.Request(
-                url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.douyin.com/"}
-            )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                payload = response.read()
-            if payload:
-                (self._avatar_root / "{}.img".format(account_id)).write_bytes(payload)
-                self._rebuild_account_list()
-        except Exception:  # noqa: BLE001 - 取头像失败就继续用剪影
-            pass
+        if account is not None:
+            service.request(account)
 
     def _on_account_clicked(self, item: QListWidgetItem) -> None:
         account_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
@@ -928,7 +901,15 @@ class MessageCenterPage(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt
         super().hideEvent(event)
-        self._start_polling()
+        # 只有用户真的开了「后台监听」且不是「跟随账号代理」时才继续轮询，
+        # 否则离开页面就停掉，避免无谓的后台请求。
+        if (
+            self._config.get("background_monitor")
+            and str(self._config.get("proxy_mode") or "account") != "account"
+        ):
+            self._start_polling()
+        else:
+            self._poll_timer.stop()
 
     def _append_footer(self, message: str) -> None:
         self._update_footer(suffix=message)

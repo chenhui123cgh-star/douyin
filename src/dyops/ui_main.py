@@ -73,6 +73,7 @@ from .ui_common import (
     NAVIGATION_ICONS,
     style_menu,
 )
+from .avatars import AvatarService
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
@@ -475,6 +476,10 @@ class MainWindow(QMainWindow):
         self.message_center_page.set_database(database)
         # 内嵌页面靠注入该账号的最新 cookie 拿到登录态
         self.message_center_page.set_credentials(credentials)
+        # 真实头像：账号管理 + 消息聚合共用一套缓存/后台抓取
+        self.avatar_service = AvatarService(database, credentials, self)
+        self.accounts_page.set_avatar_service(self.avatar_service)
+        self.message_center_page.set_avatar_service(self.avatar_service)
         # 聚合页跟随账号代理：用与浏览器服务同一套解析（含代理池/全局代理）
         self.message_center_page.set_proxy_provider(
             lambda account_id="": self.database.resolve_proxy_for_account(account_id)

@@ -58,7 +58,6 @@ class ChatEmbedView(QWebEngineView):
         # PySide6 6.6 的 runJavaScript 只暴露 (script, worldId, object)，回调不触发；
         # 用 document.title 当返回通道（titleChanged 一定发），读完整还原标题。
         self._row_callbacks: List[Callable[[List[Dict[str, object]]], None]] = []
-        self._avatar_callbacks: List[Callable[[str], None]] = []
         self.titleChanged.connect(self._on_title_changed)
 
     # ------------------------------------------------------------------ 加载
@@ -118,34 +117,7 @@ class ChatEmbedView(QWebEngineView):
         self._row_callbacks.append(callback)
         self.page().runJavaScript(_conversation_script())
 
-    def fetch_self_avatar(self, sec_uid: str, callback: Callable[[str], None]) -> None:
-        """取本账号头像地址（真实头像）。拿不到时回调空串。"""
-        if not str(sec_uid or "").strip():
-            callback("")
-            return
-        self._avatar_callbacks.append(callback)
-        script = (
-            "(async () => { try {"
-            " const r = await fetch('/aweme/v1/web/user/profile/other/?sec_user_id='"
-            "   + encodeURIComponent(%SEC%) + '&publish_video_strategy_type=2',"
-            "   {credentials: 'include'});"
-            " const j = await r.json();"
-            " const u = j.user || {};"
-            " const av = u.avatar_larger || u.avatar_thumb || {};"
-            " const url = ((av.url_list || [])[0]) || '';"
-            " document.title = 'MCAVATAR:' + url;"
-            " } catch (e) { document.title = 'MCAVATAR:'; } return 1; })()"
-        ).replace("%SEC%", json.dumps(str(sec_uid)))
-        self.page().runJavaScript(script)
-
     def _on_title_changed(self, title: str) -> None:
-        avatar_prefix = "MCAVATAR:"
-        if str(title or "").startswith(avatar_prefix):
-            url = str(title)[len(avatar_prefix):].strip()
-            callback = self._avatar_callbacks.pop(0) if self._avatar_callbacks else None
-            if callback is not None:
-                callback(url)
-            return
         prefix = "MCROWS:"
         if not str(title or "").startswith(prefix):
             return

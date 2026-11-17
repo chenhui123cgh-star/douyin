@@ -160,6 +160,19 @@ class MessageCenterNotifyTests(unittest.TestCase):
         finally:
             dialog.deleteLater()
 
+    def test_disappeared_conversation_is_dropped_from_state(self):
+        """会话在页面上消失了，未读不能继续累加（否则角标永久虚高）。"""
+        self._feed([
+            {"name": "甲", "snippet": "a", "unread": 3},
+            {"name": "乙", "snippet": "b", "unread": 2},
+        ])
+        self.assertEqual(self.database.message_center_unread_total(), 5)
+
+        self._feed([{"name": "甲", "snippet": "a", "unread": 1}])
+        state = self.database.load_message_center_state(self.account_id)
+        self.assertEqual(sorted(state), ["甲"])
+        self.assertEqual(self.database.message_center_unread_total(), 1)
+
     def test_empty_rows_do_not_wipe_state(self):
         self._feed([{"name": "甲", "snippet": "a", "unread": 1}])
         self._feed([])   # 页面还没加载完

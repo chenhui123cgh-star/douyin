@@ -653,6 +653,17 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             return
         now = utc_now()
         with self.connect() as connection:
+            # 页面上已经不存在的会话必须删掉：否则它们的 unread 会一直累加进
+            # 未读合计（角标永久虚高），也会让「新会话」判定失效。
+            keys = [str(row.get("peer_key") or "").strip() for row in rows]
+            keys = [key for key in keys if key]
+            if keys:
+                placeholders = ",".join("?" for _ in keys)
+                connection.execute(
+                    "DELETE FROM message_center_state WHERE account_id = ? "
+                    "AND peer_key NOT IN ({})".format(placeholders),
+                    [str(account_id)] + keys,
+                )
             for row in rows:
                 key = str(row.get("peer_key") or "").strip()
                 if not key:
