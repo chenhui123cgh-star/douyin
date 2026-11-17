@@ -77,6 +77,28 @@ class CommentFilterTests(unittest.TestCase):
         table = self.page.result_table
         return [table.item(row, 0).text() for row in range(table.rowCount())]
 
+    def test_full_mode_forbids_collecting_signatures(self):
+        """全量模式下「采集用户简介」必须禁用并强制不勾，切回快速模式恢复。
+
+        全量模式自带用户资料 + 手机号接口链路，再额外勾简介会让同一批用户被两条
+        链路重复请求；这是需求明确要求锁死的行为，防止以后被人改回去。
+        """
+        option = self.page.signature_option
+        self.assertTrue(option.isEnabled())
+        option.setChecked(True)
+
+        self.page._full_mode_confirmed = True  # 跳过全量模式的确认弹窗
+        self.page.collection_mode.setCurrentIndex(
+            self.page.collection_mode.findData("full")
+        )
+        self.assertFalse(option.isEnabled(), "全量模式下必须禁用该勾选框")
+        self.assertFalse(option.isChecked(), "全量模式下必须强制不勾")
+
+        self.page.collection_mode.setCurrentIndex(
+            self.page.collection_mode.findData("fast")
+        )
+        self.assertTrue(option.isEnabled(), "切回快速模式后应恢复可勾选")
+
     def test_unfiltered_sees_everything(self):
         self.assertEqual(self.page.result_table.rowCount(), 10)
         self.assertEqual(self.sequence(), [str(i) for i in range(1, 11)])

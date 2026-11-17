@@ -236,6 +236,8 @@ class CommentCollectionPage(QWidget):
         self.collection_mode.currentIndexChanged.connect(self._on_collection_mode_changed)
         mode_box.addWidget(self.collection_mode)
         controls_layout.addLayout(mode_box)
+        # 构造时同步一次：万一采集方式不是默认的快速模式，勾选框也要立刻跟着锁定。
+        self._sync_signature_option_for_mode()
         self.configure_filter_button = QPushButton("配置筛选")
         self.configure_filter_button.setObjectName("secondaryButton")
         self.configure_filter_button.setToolTip("打开评论结果和推送条件配置")
@@ -482,10 +484,33 @@ class CommentCollectionPage(QWidget):
         ):
             widget.textChanged.connect(self.apply_filters)
 
+    def _sync_signature_option_for_mode(self) -> None:
+        """全量模式下「采集用户简介」必须禁用并强制不勾。
+
+        全量模式本身就走用户资料 + 手机号接口链路，再额外勾简介会让同一批用户被
+        两条链路重复请求；按需求：全量模式下一律不允许勾选，切回快速模式再恢复。
+        """
+        is_full = str(self.collection_mode.currentData() or "") == "full"
+        if is_full:
+            self.signature_option.setChecked(False)
+            self.signature_option.setEnabled(False)
+            self.signature_option.setToolTip(
+                "全量模式自带用户资料与手机号接口链路，简介不额外采集（不可勾选）；"
+                "需要按简介筛选请切回快速模式"
+            )
+        else:
+            self.signature_option.setEnabled(True)
+            self.signature_option.setToolTip(
+                "勾选后额外请求每个评论用户的资料接口读取公开简介（更慢）；"
+                "不勾则只采评论正文，简介列留空"
+            )
+
     def _on_collection_mode_changed(self, index: int) -> None:
         if index < 0 or self.collection_mode.itemData(index) != "full":
+            self._sync_signature_option_for_mode()
             return
         if getattr(self, "_full_mode_confirmed", False):
+            self._sync_signature_option_for_mode()
             return
         confirmed = show_confirm_dialog(
             self,
@@ -503,6 +528,7 @@ class CommentCollectionPage(QWidget):
                 self.collection_mode.findData("fast")
             )
             self.collection_mode.blockSignals(False)
+        self._sync_signature_option_for_mode()
 
     def _set_operation_status(self, message: str) -> None:
         """操作提示统一入口：这个标签构造时是隐藏的，只 setText 用户看不到。"""

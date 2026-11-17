@@ -1663,12 +1663,16 @@ class MainWindow(QMainWindow):
             self._show_warning("队列为空", "请先从视频结果推送视频到评论采集。")
             return
         include_replies = self.comment_page.replies_option.isChecked()
-        # 是否额外读取每个评论用户的公开简介（勾选才请求资料接口，默认不勾）
-        fetch_signature = self.comment_page.signature_option.isChecked()
         collection_mode = str(
             self.comment_page.collection_mode.currentData() or "fast"
         )
         full_mode = collection_mode == "full"
+        # 是否额外读取每个评论用户的公开简介（勾选才请求资料接口，默认不勾）。
+        # 全量模式下一律不采：界面上那个勾选框已被禁用，这里再兜一层，
+        # 防止旧状态或程序化改动绕过界面。
+        fetch_signature = (
+            False if full_mode else self.comment_page.signature_option.isChecked()
+        )
         # 记录本轮采集开始时的 rowid 游标：右键「推送本次采集新增的」靠它取增量。
         try:
             self.comment_page.set_batch_start_rowid(self.database.comment_change_marker()[0])
