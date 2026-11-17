@@ -128,12 +128,17 @@ class AvatarServiceTests(unittest.TestCase):
         self.service.request(None)   # 不应抛异常
 
 
-class AccountsPageAvatarTests(unittest.TestCase):
+class UserCellDelegateAvatarTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_account_name_column_shows_cached_avatar(self):
+    def test_delegate_returns_cached_avatar_for_account_id(self):
+        """用户列 delegate：UserRole 里有账号 ID 且有缓存图时，必须返回图片。"""
+        from PySide6.QtGui import QStandardItem, QStandardItemModel
+
+        from dyops.ui_common import UserCellDelegate
+
         with tempfile.TemporaryDirectory() as temp_dir:
             config = AppConfig(database_path=os.path.join(temp_dir, "acc.db"))
             database = Database(config.database_path)
@@ -141,7 +146,6 @@ class AccountsPageAvatarTests(unittest.TestCase):
             account_id = database.create_account(
                 "有头像", b"state", AccountProfile(nickname="有头像")
             )
-            database.set_session_status(account_id, SessionStatus.VALID)
             service = AvatarService(database, CredentialStore())
             path = service.cache_path(account_id)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,13 +153,18 @@ class AccountsPageAvatarTests(unittest.TestCase):
             pixmap.fill(QColor("#0f8a5f"))
             pixmap.save(str(path), "PNG")
 
-            page = AccountsPage()
-            page.set_avatar_service(service)
-            page.set_accounts(list(database.list_accounts()))
-            item = page.table.item(0, 1)
-            self.assertIsNotNone(item)
-            self.assertFalse(item.icon().isNull())
-            page.deleteLater()
+            delegate = UserCellDelegate(avatar_provider=lambda aid: service.pixmap(aid, 20))
+            model = QStandardItemModel(1, 1)
+            item = QStandardItem("有头像")
+            item.setData(account_id, Qt.ItemDataRole.UserRole)
+            model.setItem(0, 0, item)
+
+            self.assertIsNotNone(delegate._avatar_image(model.index(0, 0)))
+
+            # 没有账号 ID（例如别的表）时返回 None → 退回首字头像
+            other = QStandardItem("无ID")
+            model.setItem(0, 0, other)
+            self.assertIsNone(delegate._avatar_image(model.index(0, 0)))
 
 
 if __name__ == "__main__":

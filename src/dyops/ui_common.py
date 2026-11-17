@@ -120,7 +120,33 @@ class StatusBadgeDelegate(QStyledItemDelegate):
 
 
 class UserCellDelegate(QStyledItemDelegate):
-    """把账号/会话用户列画成 B 的圆形首字头像 + 名称，不改单元格文本。"""
+    """把账号/会话用户列画成圆形头像 + 名称，不改单元格文本。
+
+    有真实头像（avatar_provider 按 UserRole 里的账号 ID 返回图片）就画图片，
+    取不到才退回「首字圆形头像」。
+    """
+
+    def __init__(self, parent=None, avatar_provider=None) -> None:
+        super().__init__(parent)
+        self._avatar_provider = avatar_provider
+
+    def set_avatar_provider(self, provider) -> None:
+        self._avatar_provider = provider
+        view = self.parent()
+        viewport = getattr(view, "viewport", None)
+        if callable(viewport):
+            viewport().update()
+
+    def _avatar_image(self, index):
+        if self._avatar_provider is None:
+            return None
+        key = index.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return None
+        try:
+            return self._avatar_provider(str(key))
+        except Exception:  # noqa: BLE001 - 取头像失败就走首字
+            return None
 
     def paint(self, painter, option, index) -> None:  # noqa: N802 (Qt 命名)
         opt = QStyleOptionViewItem(option)
@@ -139,20 +165,27 @@ class UserCellDelegate(QStyledItemDelegate):
         size = 20
         left = opt.rect.left() + 8
         top = opt.rect.top() + (opt.rect.height() - size) // 2
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(_theme.color("accent_soft")))
-        painter.drawEllipse(QRect(left, top, size, size))
-
-        avatar_font = QFont(opt.font)
-        avatar_font.setPixelSize(9)
-        avatar_font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(avatar_font)
-        painter.setPen(QColor(_theme.color("accent")))
-        painter.drawText(
-            QRect(left, top, size, size),
-            Qt.AlignmentFlag.AlignCenter,
-            text[0],
-        )
+        picture = self._avatar_image(index)
+        if picture is not None and not picture.isNull():
+            circle = QPainterPath()
+            circle.addEllipse(left, top, size, size)
+            painter.setClipPath(circle)
+            painter.drawPixmap(left, top, size, size, picture)
+            painter.setClipping(False)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(_theme.color("accent_soft")))
+            painter.drawEllipse(QRect(left, top, size, size))
+            avatar_font = QFont(opt.font)
+            avatar_font.setPixelSize(9)
+            avatar_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(avatar_font)
+            painter.setPen(QColor(_theme.color("accent")))
+            painter.drawText(
+                QRect(left, top, size, size),
+                Qt.AlignmentFlag.AlignCenter,
+                text[0],
+            )
 
         name_font = QFont(opt.font)
         name_font.setPixelSize(11)

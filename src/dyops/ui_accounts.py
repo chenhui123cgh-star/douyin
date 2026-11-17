@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
@@ -13,7 +13,6 @@ from .models import (
 )
 from . import theme
 from . import window_layout
-from .avatars import circular_pixmap
 from .ui_common import (
     STATUS_LABELS,
     CardGlyph,
@@ -172,7 +171,6 @@ class AccountsPage(QWidget):
         # 10 列：序号提到最前面（账号多了以后按序号定位更方便）
         self._avatar_service = None
         self.table = QTableWidget(0, 10)
-        self.table.setIconSize(QSize(24, 24))
         self.table.setHorizontalHeaderLabels(
             ["序号", "账号名称", "UID", "SecUID", "账号类型", "会话状态", "最后校验", "代理", "备注", "启用"]
         )
@@ -385,14 +383,8 @@ class AccountsPage(QWidget):
             full_name = account.nickname or "资料待完善"
             name_item = QTableWidgetItem(full_name)
             name_item.setData(Qt.ItemDataRole.UserRole, account.id)
-            avatar_path = (
-                self._avatar_service.cached(account.id) if self._avatar_service else ""
-            )
-            if avatar_path:
-                avatar_pixmap = circular_pixmap(avatar_path, 24)
-                if avatar_pixmap is not None:
-                    name_item.setIcon(QIcon(avatar_pixmap))
-            elif self._avatar_service is not None:
+            # 头像由 UserCellDelegate 直接画（见 ui_common），这里只负责发起抓取
+            if self._avatar_service is not None:
                 self._avatar_service.request(account)
             uid_item = QTableWidgetItem(self._compact_identifier(account.uid))
             sec_uid_item = QTableWidgetItem(self._compact_identifier(account.sec_uid))
@@ -486,22 +478,10 @@ class AccountsPage(QWidget):
         self._sync_action_state()
 
     def set_avatar_service(self, service) -> None:  # noqa: ANN001
-        """注入头像服务；抓到一个就只刷新那一行的图标，不整表重建。"""
+        """注入头像服务：抓到新头像时重绘表格（头像由 delegate 画）。"""
         self._avatar_service = service
         if service is not None:
-            service.ready.connect(self._on_avatar_ready)
-
-    def _on_avatar_ready(self, account_id: str) -> None:
-        if self._avatar_service is None:
-            return
-        pixmap = self._avatar_service.pixmap(account_id, 24)
-        if pixmap is None:
-            return
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 1)  # 第 1 列 = 账号名称
-            if item and str(item.data(Qt.ItemDataRole.UserRole) or "") == account_id:
-                item.setIcon(QIcon(pixmap))
-                return
+            service.ready.connect(lambda _account_id: self.table.viewport().update())
 
     def set_proxy_options(self, options: List[str]) -> None:
         self._proxy_options = list(options)

@@ -480,6 +480,7 @@ class MainWindow(QMainWindow):
         self.avatar_service = AvatarService(database, credentials, self)
         self.accounts_page.set_avatar_service(self.avatar_service)
         self.message_center_page.set_avatar_service(self.avatar_service)
+        self._wire_avatar_providers()
         # 聚合页跟随账号代理：用与浏览器服务同一套解析（含代理池/全局代理）
         self.message_center_page.set_proxy_provider(
             lambda account_id="": self.database.resolve_proxy_for_account(account_id)
@@ -730,6 +731,29 @@ class MainWindow(QMainWindow):
             ):
                 _CardSheen(widget)
 
+    def _avatar_provider(self):
+        """给用户列 delegate 用：按账号 ID 取真实头像（没有就返回 None → 画首字）。"""
+        service = getattr(self, "avatar_service", None)
+        if service is None:
+            return None
+        return lambda account_id: service.pixmap(account_id, 20)
+
+    def _wire_avatar_providers(self) -> None:
+        """把真实头像接到已经建好的用户列 delegate；抓到新头像时重绘表格。"""
+        provider = self._avatar_provider()
+        if provider is None:
+            return
+        for table in self.findChildren(QTableWidget):
+            for column in range(table.columnCount()):
+                delegate = table.itemDelegateForColumn(column)
+                if isinstance(delegate, UserCellDelegate):
+                    delegate.set_avatar_provider(provider)
+        self.avatar_service.ready.connect(
+            lambda _account_id: [
+                table.viewport().update() for table in self.findChildren(QTableWidget)
+            ]
+        )
+
     def _apply_table_surfaces(self) -> None:
         """表格 viewport 走 B 的 table-wrap 面板色。
 
@@ -776,7 +800,7 @@ class MainWindow(QMainWindow):
                         table.itemDelegateForColumn(column), UserCellDelegate
                     ):
                         table.setItemDelegateForColumn(
-                            column, UserCellDelegate(table)
+                            column, UserCellDelegate(table, avatar_provider=self._avatar_provider())
                         )
 
     def _apply_tab_surfaces(self) -> None:
