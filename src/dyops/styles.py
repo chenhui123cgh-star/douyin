@@ -618,6 +618,28 @@ QFrame#collectionControls {
     font-weight: 700;
 }
 
+#queueStat, #queueStatSuccess, #queueStatInfo, #queueStatDanger {
+    background: transparent;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#queueStat {
+    color: #647b99;
+}
+
+#queueStatSuccess {
+    color: #0f8a5f;
+}
+
+#queueStatInfo {
+    color: #1d4ed8;
+}
+
+#queueStatDanger {
+    color: #c0392b;
+}
+
 #statusBand {
     background: #f6faff;
     border: 1px solid #d8e5f5;

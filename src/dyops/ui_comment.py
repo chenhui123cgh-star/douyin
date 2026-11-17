@@ -4,7 +4,7 @@ from datetime import datetime
 import csv
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 from PySide6.QtCore import QSize, Qt, QSettings, Signal, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
@@ -423,9 +423,27 @@ class CommentCollectionPage(QWidget):
         queue_layout = QVBoxLayout(queue_panel)
         queue_layout.setContentsMargins(9, 8, 9, 8)
         queue_title_row = QHBoxLayout()
-        self.queue_title = QLabel("视频ID列表  |  0")
+        queue_title_row.setSpacing(14)
+        self.queue_title = QLabel("视频ID列表")
         self.queue_title.setObjectName("queueTitle")
         queue_title_row.addWidget(self.queue_title)
+        # 总数 / 已完成 / 未采集 / 失败：四个数字各用一种颜色，扫一眼就能看出进度
+        self.queue_total_label = QLabel("总数 0")
+        self.queue_total_label.setObjectName("queueStat")
+        self.queue_done_label = QLabel("已完成 0")
+        self.queue_done_label.setObjectName("queueStatSuccess")
+        self.queue_done_label.setToolTip("已采集完成的视频数量")
+        self.queue_pending_label = QLabel("未采集 0")
+        self.queue_pending_label.setObjectName("queueStatInfo")
+        self.queue_pending_label.setToolTip("包含待采集、采集中、暂停（被时长上限截断）的视频")
+        self.queue_failed_label = QLabel("失败 0")
+        self.queue_failed_label.setObjectName("queueStatDanger")
+        self.queue_failed_label.setToolTip("采集失败、可以重试的视频数量")
+        for widget in (
+            self.queue_total_label, self.queue_done_label,
+            self.queue_pending_label, self.queue_failed_label,
+        ):
+            queue_title_row.addWidget(widget)
         queue_title_row.addStretch(1)
         queue_layout.addLayout(queue_title_row)
         self.queue_table = QTableWidget(0, 5)
@@ -557,10 +575,29 @@ class CommentCollectionPage(QWidget):
             return
         self.start_requested.emit(limit)
 
+    def _update_queue_stats(self, rows: Sequence[Dict[str, object]]) -> None:
+        """刷新视频ID列表上方的四个计数（总数 / 已完成 / 未采集 / 失败）。
+
+        「未采集」= 总数 - 已完成 - 失败，也就是把待采集、采集中、暂停（被时长上限
+        截断）都算进来，这样三个数字加起来一定等于总数，不会出现对不上的情况。
+        """
+        total = len(rows)
+        done = sum(
+            1 for row in rows if str(row.get("status") or "pending") == "completed"
+        )
+        failed = sum(
+            1 for row in rows if str(row.get("status") or "pending") == "failed"
+        )
+        pending = max(0, total - done - failed)
+        self.queue_total_label.setText("总数 {}".format(total))
+        self.queue_done_label.setText("已完成 {}".format(done))
+        self.queue_pending_label.setText("未采集 {}".format(pending))
+        self.queue_failed_label.setText("失败 {}".format(failed))
+
     def set_queue(self, rows: List[Dict[str, object]]) -> None:
         selected = self.current_video_id()
         self._queue_rows = rows
-        self.queue_title.setText("视频ID列表  |  {}".format(len(rows)))
+        self._update_queue_stats(rows)
         self.queue_table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             aweme_id = str(row.get("aweme_id") or "")

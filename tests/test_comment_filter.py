@@ -77,6 +77,33 @@ class CommentFilterTests(unittest.TestCase):
         table = self.page.result_table
         return [table.item(row, 0).text() for row in range(table.rowCount())]
 
+    def test_queue_stats_counts_by_status(self):
+        """视频ID列表上方四个计数：总数 / 已完成 / 未采集 / 失败。
+
+        「未采集」= 总数 - 已完成 - 失败（含待采集、采集中、暂停），
+        这样三个数字加起来一定等于总数，不会出现对不上。
+        """
+        rows = [
+            {"aweme_id": "v1", "status": "completed"},
+            {"aweme_id": "v2", "status": "completed"},
+            {"aweme_id": "v3", "status": "failed"},
+            {"aweme_id": "v4", "status": "pending"},
+            {"aweme_id": "v5", "status": "paused"},
+            {"aweme_id": "v6", "status": "collecting"},
+        ]
+        self.page.set_queue(rows)
+        self.assertEqual(self.page.queue_title.text(), "视频ID列表")
+        self.assertEqual(self.page.queue_total_label.text(), "总数 6")
+        self.assertEqual(self.page.queue_done_label.text(), "已完成 2")
+        self.assertEqual(self.page.queue_pending_label.text(), "未采集 3")
+        self.assertEqual(self.page.queue_failed_label.text(), "失败 1")
+
+        self.page.set_queue([])
+        self.assertEqual(self.page.queue_total_label.text(), "总数 0")
+        self.assertEqual(self.page.queue_done_label.text(), "已完成 0")
+        self.assertEqual(self.page.queue_pending_label.text(), "未采集 0")
+        self.assertEqual(self.page.queue_failed_label.text(), "失败 0")
+
     def test_full_mode_forbids_collecting_signatures(self):
         """全量模式下「采集用户简介」必须禁用并强制不勾，切回快速模式恢复。
 
