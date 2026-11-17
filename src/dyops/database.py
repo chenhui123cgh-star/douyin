@@ -677,6 +677,15 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 )
             connection.commit()
 
+    def message_center_unread_by_account(self) -> Dict[str, int]:
+        """侧栏/账号条用：每个账号的未读合计。"""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT account_id, COALESCE(SUM(unread), 0) AS n "
+                "FROM message_center_state GROUP BY account_id"
+            ).fetchall()
+        return {str(row["account_id"]): int(row["n"] or 0) for row in rows}
+
     def message_center_unread_total(self) -> int:
         """侧栏角标用：所有账号当前未读合计。"""
         with self.connect() as connection:

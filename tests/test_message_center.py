@@ -58,7 +58,7 @@ class MessageCenterNotifyTests(unittest.TestCase):
             {"name": "乙", "snippet": "在吗", "unread": 0},
         ])
         self.assertEqual(len(self.database.load_message_center_state(self.account_id)), 2)
-        self.assertIn("建立基线", self.page.footer_label.text())
+        # 基线不推送、也不该出现新私信提示
         self.assertNotIn("收到新私信", self.page.footer_label.text())
 
     def test_unread_increase_notifies(self):

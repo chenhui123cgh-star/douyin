@@ -560,27 +560,34 @@ QFrame#collectionControls {
     outline: none;
 }
 
-#mcNav {
-    background: transparent;
-    border: none;
-    outline: none;
-}
-
-#mcNav::item {
-    color: #334b67;
+#mcAccounts::item {
     border-radius: 8px;
-    padding: 7px 8px;
-    margin-bottom: 2px;
+    margin-bottom: 3px;
 }
 
-#mcNav::item:hover {
-    background: rgba(37, 99, 235, 0.07);
+#mcAccounts::item:hover {
+    background: rgba(37, 99, 235, 0.08);
 }
 
-#mcNav::item:selected {
-    background: rgba(37, 99, 235, 0.13);
-    color: #1d4ed8;
-    font-weight: 600;
+#mcAccounts::item:selected {
+    background: rgba(37, 99, 235, 0.16);
+}
+
+#mcAccountName {
+    background: transparent;
+    color: #334b67;
+    font-size: 12.5px;
+}
+
+#mcAccountBadge {
+    background: #dc2626;
+    color: #ffffff;
+    border-radius: 8px;
+    min-width: 16px;
+    max-height: 16px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 0 4px;
 }
 
 #mcHost {

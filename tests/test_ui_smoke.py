@@ -171,7 +171,7 @@ class RefreshCoalescingTests(unittest.TestCase):
             window = self._build_window(temp_dir)
             calls = []
             window.refresh_video_results = lambda task_id=None: calls.append(task_id)
-            window._select_page(2)  # 切到视频采集页
+            window._select_page(window.stack.indexOf(window.video_page))  # 切到视频采集页
             calls.clear()
 
             for _ in range(40):
@@ -210,7 +210,7 @@ class RefreshCoalescingTests(unittest.TestCase):
             window = self._build_window(temp_dir)
             calls = []
             window.refresh_comment_page = lambda: calls.append(1)
-            window._select_page(3)  # 切到评论采集页
+            window._select_page(window.stack.indexOf(window.comment_page))  # 切到评论采集页
             calls.clear()
 
             for _ in range(30):
@@ -550,13 +550,12 @@ class CollectionLogTests(unittest.TestCase):
             )
             self.assertEqual(window.stack.count(), 11)  # 新增「消息聚合」后为 11
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
-            self.assertEqual(window.stack.widget(2), window.video_page)
-            self.assertEqual(window.stack.widget(3), window.comment_page)
-            self.assertEqual(window.stack.widget(4), window.private_message_page)
-            self.assertEqual(window.stack.widget(5), window.private_message_content_page)
-            # 新增的两个互动运营页：自动回复 / 自动养号
-            # 「消息聚合」插在私信内容之后，后面的页面整体后移一位
-            self.assertEqual(window.stack.widget(6), window.message_center_page)
+            # 「消息聚合」放在「账号管理」下面，其后的页面整体后移一位
+            self.assertEqual(window.stack.widget(2), window.message_center_page)
+            self.assertEqual(window.stack.widget(3), window.video_page)
+            self.assertEqual(window.stack.widget(4), window.comment_page)
+            self.assertEqual(window.stack.widget(5), window.private_message_page)
+            self.assertEqual(window.stack.widget(6), window.private_message_content_page)
             self.assertEqual(window.stack.widget(7), window.auto_reply_page)
             self.assertEqual(window.stack.widget(8), window.nurture_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
@@ -981,7 +980,7 @@ class CollectionLogTests(unittest.TestCase):
             window.video_page.tabs.setCurrentIndex(1)
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             window._select_page(0)
-            window._select_page(2)
+            window._select_page(window.stack.indexOf(window.video_page))
             window.video_page.tabs.setCurrentIndex(0)
             window.video_page.tabs.setCurrentIndex(1)
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
@@ -992,7 +991,7 @@ class CollectionLogTests(unittest.TestCase):
                 window.video_page.result_table.item(1, 1).text(), "跨记录继续累计"
             )
             window._select_page(0)
-            window._select_page(2)
+            window._select_page(window.stack.indexOf(window.video_page))
             window.video_page.tabs.setCurrentIndex(1)
             self.assertEqual(window.video_page.result_table.rowCount(), 2)
             self.assertEqual(

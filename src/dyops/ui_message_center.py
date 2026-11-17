@@ -1,14 +1,10 @@
-"""消息聚合页：左侧账号列表 + 右侧内嵌的真实抖音私信页（QtWebEngine）。
-
-支持多账号后台监听（上限可配）与自定义提示音；会话直接在右侧真实页面里点。
-"""
+"""消息聚合页：左侧账号胶囊 + 右侧内嵌的真实抖音私信页（QtWebEngine）。"""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
@@ -16,8 +12,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import message_center_notify as notify
-from . import theme as _theme
-from .chat_embed import ChatEmbedView
 from .message_center_sound import SoundPlayer
 from .models import AccountRecord, SessionStatus
 from .ui_common import show_floating_toast
@@ -39,6 +33,31 @@ _SETTING_DINGTALK = "mc_webhook_url_dingtalk"
 _SETTING_DINGTALK_SECRET = "mc_webhook_secret_dingtalk"
 _SETTING_BACKGROUND = "mc_background_monitor"
 _SETTING_LIMIT = "mc_monitor_limit"
+
+
+class _AccountRow(QWidget):
+    """账号胶囊：名称 + 未读数（0 时不显示）。"""
+
+    def __init__(self, name: str, unread: int, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 5, 8, 5)
+        layout.setSpacing(6)
+        self.name_label = QLabel(name)
+        self.name_label.setObjectName("mcAccountName")
+        layout.addWidget(self.name_label, 1)
+        self.badge = QLabel(str(unread))
+        self.badge.setObjectName("mcAccountBadge")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.setVisible(unread > 0)
+        layout.addWidget(self.badge)
+
+    def set_unread(self, unread: int) -> None:
+        self.badge.setText(str(unread))
+        self.badge.setVisible(unread > 0)
+
+    def set_name(self, name: str) -> None:
+        self.name_label.setText(name)
 
 
 class MessageCenterSettingsDialog(QDialog):
@@ -70,7 +89,6 @@ class MessageCenterSettingsDialog(QDialog):
         self.limit_input.setRange(1, 8)
         self.limit_input.setSuffix(" 个账号")
         self.limit_input.setValue(int(self._config.get("monitor_limit") or 4))
-        self.limit_input.setToolTip("同时在后台监听的账号上限；每个账号约占一个网页的内存")
         form.addRow("监听账号上限", self.limit_input)
 
         self.sound_box = QCheckBox("有新私信时播放提示音")
@@ -80,7 +98,7 @@ class MessageCenterSettingsDialog(QDialog):
         sound_row = QHBoxLayout()
         sound_row.setSpacing(8)
         self.sound_input = QLineEdit(str(self._config.get("sound_file") or ""))
-        self.sound_input.setPlaceholderText("留空则用系统提示音（建议选 .wav 文件）")
+        self.sound_input.setPlaceholderText("留空用系统提示音（建议 .wav）")
         sound_row.addWidget(self.sound_input, 1)
         browse = QPushButton("选择…")
         browse.setObjectName("secondaryButton")
@@ -113,11 +131,8 @@ class MessageCenterSettingsDialog(QDialog):
         form.addRow("钉钉加签密钥", self.secret_input)
         layout.addLayout(form)
 
-        tip = QLabel(
-            "首次打开某账号只建立基线，不会把历史未读当成新消息推；之后只推新出现的会话或未读变大。"
-        )
+        tip = QLabel("首次打开某账号只建立基线，之后只推新会话或未读变大。")
         tip.setObjectName("cardNote")
-        tip.setWordWrap(True)
         layout.addWidget(tip)
 
         buttons = QHBoxLayout()
@@ -159,7 +174,7 @@ class MessageCenterSettingsDialog(QDialog):
         if self._player.preview(path):
             show_floating_toast(self, "正在试听所选提示音", "info")
         else:
-            show_floating_toast(self, "这个文件放不了（建议用 .wav），已播放系统提示音", "warning")
+            show_floating_toast(self, "这个文件放不了（建议 .wav），已播放系统提示音", "warning")
 
     def _test(self) -> None:
         ok, detail = notify.send_test(self.values())
@@ -184,7 +199,7 @@ class MessageCenterSettingsDialog(QDialog):
 
 
 class MessageCenterPage(QWidget):
-    """消息聚合：选账号 -> 右侧显示该账号的真实抖音私信页。"""
+    """消息聚合：左边选账号，右边就是该账号的真实抖音私信页。"""
 
     unread_changed = Signal(int)
 
@@ -193,8 +208,9 @@ class MessageCenterPage(QWidget):
         self._database = None
         self._credentials = None
         self._accounts: List[AccountRecord] = []
-        self._views: Dict[str, ChatEmbedView] = {}
+        self._views: Dict[str, object] = {}
         self._current_id = ""
+        self._rows: Dict[str, _AccountRow] = {}
         self._chat_profile_root: Optional[Path] = None
         self._config: Dict[str, object] = {}
         self._unread_total = 0
@@ -202,107 +218,59 @@ class MessageCenterPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         head = QHBoxLayout()
-        head.setSpacing(10)
+        head.setSpacing(8)
         title = QLabel("消息聚合")
         title.setObjectName("pageTitle")
         head.addWidget(title)
-        subtitle = QLabel("右侧是该账号的真实抖音私信页，可直接回复")
-        subtitle.setObjectName("pageSubtitle")
-        head.addWidget(subtitle)
-        head.setAlignment(subtitle, Qt.AlignmentFlag.AlignBottom)
         head.addStretch(1)
-        root.addLayout(head)
-
-        top_card = QFrame()
-        top_card.setObjectName("card")
-        top_row = QHBoxLayout(top_card)
-        top_row.setContentsMargins(16, 12, 16, 12)
-        top_row.setSpacing(10)
-        label = QLabel("账号")
-        label.setObjectName("fieldLabel")
-        top_row.addWidget(label)
-        self.account_combo = QComboBox()
-        self.account_combo.setMinimumWidth(240)
-        self.account_combo.currentIndexChanged.connect(self._on_combo_changed)
-        top_row.addWidget(self.account_combo)
-        self.status_label = QLabel("请选择账号")
-        self.status_label.setObjectName("mutedLabel")
-        top_row.addWidget(self.status_label)
-        top_row.addStretch(1)
-        self.reload_button = QPushButton("刷新页面")
+        self.reload_button = QPushButton("刷新")
         self.reload_button.setObjectName("secondaryButton")
+        self.reload_button.setToolTip("重新加载该账号的消息页")
         self.reload_button.clicked.connect(self._reload_current)
-        top_row.addWidget(self.reload_button)
+        head.addWidget(self.reload_button)
         self.settings_button = QPushButton("提醒设置")
         self.settings_button.setObjectName("secondaryButton")
         self.settings_button.clicked.connect(self._open_settings)
-        top_row.addWidget(self.settings_button)
-        self.close_button = QPushButton("关闭页面")
-        self.close_button.setObjectName("secondaryButton")
-        self.close_button.clicked.connect(self._close_current)
-        top_row.addWidget(self.close_button)
-        root.addWidget(top_card)
+        head.addWidget(self.settings_button)
+        root.addLayout(head)
 
         body = QHBoxLayout()
-        body.setSpacing(12)
-
-        left_card = QFrame()
-        left_card.setObjectName("card")
-        left_layout = QVBoxLayout(left_card)
-        left_layout.setContentsMargins(12, 12, 12, 12)
-        left_layout.setSpacing(8)
+        body.setSpacing(10)
         self.account_list = QListWidget()
-        self.account_list.setObjectName("mcNav")
+        self.account_list.setObjectName("mcAccounts")
         self.account_list.setFrameShape(QFrame.Shape.NoFrame)
         self.account_list.viewport().setAutoFillBackground(False)
-        self.account_list.setStyleSheet(
-            "QListWidget{background:transparent;border:none;}"
-            "QListWidget::item{padding:6px 8px;border-radius:8px;}"
-        )
-        self.account_list.setFixedWidth(200)
-        self.account_list.currentRowChanged.connect(self._on_row_changed)
-        left_layout.addWidget(self.account_list, 1)
-        self.account_hint = QLabel("")
-        self.account_hint.setObjectName("cardNote")
-        self.account_hint.setWordWrap(True)
-        left_layout.addWidget(self.account_hint)
-        body.addWidget(left_card, 0)
+        self.account_list.setStyleSheet("QListWidget{background:transparent;border:none;}")
+        self.account_list.setFixedWidth(168)
+        self.account_list.itemClicked.connect(self._on_account_clicked)
+        body.addWidget(self.account_list, 0)
 
-        right_card = QFrame()
-        right_card.setObjectName("card")
-        right_layout = QVBoxLayout(right_card)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
         self.host = QWidget()
         self.host.setObjectName("mcHost")
-        self.host.setMinimumSize(380, 320)
+        self.host.setMinimumSize(420, 320)
         host_layout = QVBoxLayout(self.host)
         host_layout.setContentsMargins(0, 0, 0, 0)
-        self.host_hint = QLabel("选择左侧账号后，这里会显示该账号的真实抖音私信页")
+        self.host_hint = QLabel("没有可用账号，先去账号管理登录")
         self.host_hint.setObjectName("cardNote")
         self.host_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         host_layout.addWidget(self.host_hint)
         self.view_stack = QStackedWidget()
         host_layout.addWidget(self.view_stack, 1)
-        right_layout.addWidget(self.host, 1)
-        body.addWidget(right_card, 1)
+        body.addWidget(self.host, 1)
         root.addLayout(body, 1)
 
-        bottom = QHBoxLayout()
-        self.footer_label = QLabel("未启动")
+        self.footer_label = QLabel("")
         self.footer_label.setObjectName("cardNote")
-        bottom.addWidget(self.footer_label)
-        bottom.addStretch(1)
-        root.addLayout(bottom)
+        root.addWidget(self.footer_label)
 
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll_once)
 
     # ------------------------------------------------------------------ 依赖
-    def set_database(self, database) -> None:  # noqa: ANN001 - 与其它页面一致
+    def set_database(self, database) -> None:  # noqa: ANN001
         self._database = database
         try:
             self._chat_profile_root = Path(database.path).parent / "chat-profiles"
@@ -317,7 +285,13 @@ class MessageCenterPage(QWidget):
     def set_browser_executable(self, executable) -> None:  # noqa: ANN001 - 兼容旧调用
         return
 
-    # ------------------------------------------------------------------ 账号
+    # ------------------------------------------------------------------ 账号条
+    def _usable_accounts(self) -> List[AccountRecord]:
+        return [
+            account for account in self._accounts
+            if account.enabled and str(account.session_status) == SessionStatus.VALID.value
+        ]
+
     def refresh_accounts(self) -> None:
         if self._database is None:
             return
@@ -325,36 +299,55 @@ class MessageCenterPage(QWidget):
             self._accounts = list(self._database.list_accounts())
         except Exception:  # noqa: BLE001
             self._accounts = []
-        self.account_combo.blockSignals(True)
-        self.account_list.blockSignals(True)
-        self.account_combo.clear()
-        self.account_list.clear()
-        enabled = 0
-        for account in self._accounts:
-            if not account.enabled:
-                continue
-            enabled += 1
-            status = _STATUS_TEXT.get(str(account.session_status), "未知")
-            name = account.display_name or account.nickname or account.id[:8]
-            self.account_combo.addItem("{}（{}）".format(name, status), account.id)
-            item = QListWidgetItem("{}　{}".format(name, status))
-            item.setData(Qt.ItemDataRole.UserRole, account.id)
-            if str(account.session_status) != SessionStatus.VALID.value:
-                item.setForeground(QColor(_theme.color("muted")))
-            self.account_list.addItem(item)
-        if enabled:
-            self.account_combo.setCurrentIndex(0)
-            self.account_list.setCurrentRow(0)
-            self.status_label.setText("进入本页后自动加载所选账号的消息页")
-        else:
-            self.status_label.setText("没有可用账号")
-        self.account_combo.blockSignals(False)
-        self.account_list.blockSignals(False)
-        self.account_hint.setText(
-            "共 {} 个可用账号（未登录/停用的不显示）".format(enabled)
-            if enabled else "还没有可用账号，请先去账号管理登录"
-        )
+        self._rebuild_account_rows()
         self._emit_unread()
+
+    def _rebuild_account_rows(self) -> None:
+        unread_map = {}
+        if self._database is not None:
+            try:
+                unread_map = self._database.message_center_unread_by_account()
+            except Exception:  # noqa: BLE001
+                unread_map = {}
+        self.account_list.blockSignals(True)
+        self.account_list.clear()
+        self._rows.clear()
+        for account in self._usable_accounts():
+            name = account.display_name or account.nickname or account.id[:8]
+            widget = _AccountRow(name, int(unread_map.get(account.id, 0)))
+            item = QListWidgetItem(self.account_list)
+            item.setData(Qt.ItemDataRole.UserRole, account.id)
+            item.setSizeHint(widget.sizeHint())
+            self.account_list.addItem(item)
+            self.account_list.setItemWidget(item, widget)
+            self._rows[account.id] = widget
+        self.account_list.blockSignals(False)
+        if not self.account_list.count():
+            self.host_hint.setText("没有可用账号，先去账号管理登录")
+
+    def _update_account_badges(self) -> None:
+        if self._database is None:
+            return
+        try:
+            unread_map = self._database.message_center_unread_by_account()
+        except Exception:  # noqa: BLE001
+            return
+        for account_id, widget in self._rows.items():
+            widget.set_unread(int(unread_map.get(account_id, 0)))
+
+    def _on_account_clicked(self, item: QListWidgetItem) -> None:
+        account_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+        if account_id and account_id != self._current_id:
+            self._show_account(account_id)
+
+    def _select_row(self, account_id: str) -> None:
+        for row in range(self.account_list.count()):
+            item = self.account_list.item(row)
+            if item and str(item.data(Qt.ItemDataRole.UserRole) or "") == account_id:
+                self.account_list.blockSignals(True)
+                self.account_list.setCurrentRow(row)
+                self.account_list.blockSignals(False)
+                return
 
     def shutdown(self) -> None:
         self._poll_timer.stop()
@@ -363,39 +356,7 @@ class MessageCenterPage(QWidget):
         self._views.clear()
         self._current_id = ""
 
-    # ------------------------------------------------------------------ 交互
-    def _on_combo_changed(self, index: int) -> None:
-        account_id = str(self.account_combo.itemData(index) or "")
-        if not account_id or account_id == self._current_id:
-            return
-        row = self._row_of(account_id)
-        if row >= 0:
-            self.account_list.blockSignals(True)
-            self.account_list.setCurrentRow(row)
-            self.account_list.blockSignals(False)
-        self._show_account(account_id)
-
-    def _on_row_changed(self, row: int) -> None:
-        if row < 0:
-            return
-        item = self.account_list.item(row)
-        account_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
-        if not account_id or account_id == self._current_id:
-            return
-        index = self.account_combo.findData(account_id)
-        if index >= 0:
-            self.account_combo.blockSignals(True)
-            self.account_combo.setCurrentIndex(index)
-            self.account_combo.blockSignals(False)
-        self._show_account(account_id)
-
-    def _row_of(self, account_id: str) -> int:
-        for row in range(self.account_list.count()):
-            item = self.account_list.item(row)
-            if item and str(item.data(Qt.ItemDataRole.UserRole) or "") == account_id:
-                return row
-        return -1
-
+    # ------------------------------------------------------------------ 页面
     def _show_account(self, account_id: str) -> None:
         self._current_id = account_id
         view = self._ensure_view(account_id)
@@ -403,17 +364,21 @@ class MessageCenterPage(QWidget):
             return
         self.host_hint.hide()
         self.view_stack.setCurrentWidget(view)
-        self._set_status("已打开：{}".format(self._name_of(account_id)))
+        self._select_row(account_id)
         self._sync_monitors()
         self._start_polling()
+        self._update_footer()
 
-    def _ensure_view(self, account_id: str) -> Optional[ChatEmbedView]:
+    def _ensure_view(self, account_id: str) -> Optional[object]:
         view = self._views.get(account_id)
         if view is not None:
             return view
         if self._chat_profile_root is None:
-            self._set_status("找不到缓存目录，无法打开消息页")
             return None
+        # 延迟导入：QtWebEngine 一旦 import 就会初始化内核，主窗口的其它页面
+        # （以及大量 UI 测试）根本用不到它，不该为它付出启动/初始化代价。
+        from .chat_embed import ChatEmbedView
+
         view = ChatEmbedView(
             self._chat_profile_root / account_id,
             cookie_provider=lambda account_id=account_id: self._cookies_of(account_id),
@@ -447,9 +412,8 @@ class MessageCenterPage(QWidget):
     def _on_loaded(self, ok: bool, account_id: str) -> None:
         if account_id != self._current_id:
             return
-        self._set_status(
-            "已打开：{}".format(self._name_of(account_id))
-            if ok else "消息页加载失败，请点「刷新页面」重试"
+        self._append_footer(
+            "已打开：{}".format(self._name_of(account_id)) if ok else "消息页加载失败，点「刷新」重试"
         )
         if ok:
             self._poll_once()
@@ -459,19 +423,8 @@ class MessageCenterPage(QWidget):
         if view is None:
             return
         view.refresh()
-        self._set_status("正在刷新：{}".format(self._name_of(self._current_id)))
+        self._append_footer("正在刷新：{}".format(self._name_of(self._current_id)))
 
-    def _close_current(self) -> None:
-        view = self._views.pop(self._current_id, None)
-        if view is not None:
-            self.view_stack.removeWidget(view)
-            view.deleteLater()
-        self._current_id = ""
-        self.host_hint.show()
-        self._set_status("页面已关闭（再选一次即可重开，登录态不变）")
-        self._update_footer()
-
-    # ------------------------------------------------------------------ 会话
     # ------------------------------------------------------------------ 监听
     def _monitor_targets(self) -> List[str]:
         targets: List[str] = []
@@ -480,23 +433,18 @@ class MessageCenterPage(QWidget):
         if not self._config.get("background_monitor"):
             return targets
         limit = max(1, int(self._config.get("monitor_limit") or 4))
-        for account in self._accounts:
+        for account in self._usable_accounts():
             if len(targets) >= limit:
                 break
-            if not account.enabled or account.id == self._current_id:
-                continue
-            if str(account.session_status) != SessionStatus.VALID.value:
+            if account.id in targets:
                 continue
             targets.append(account.id)
         return targets
 
     def _sync_monitors(self) -> None:
-        """按上限补建后台视图，并把超出上限的多余视图释放掉（省内存）。"""
         targets = set(self._monitor_targets())
         for account_id in list(self._views.keys()):
             if account_id in targets or account_id == self._current_id:
-                continue
-            if self._views[account_id].isVisible():
                 continue
             view = self._views.pop(account_id)
             self.view_stack.removeWidget(view)
@@ -546,22 +494,16 @@ class MessageCenterPage(QWidget):
         except Exception:  # noqa: BLE001
             pass
         self._emit_unread()
+        self._update_account_badges()
         if account_id == self._current_id:
             total = sum(int(row["unread"]) for row in prepared)
-            self._set_status(
-                "已打开：{} · 未读 {} · 会话 {}".format(
-                    self._name_of(account_id), total, len(prepared)
-                )
+            self._append_footer(
+                "{} · 未读 {} · 会话 {}".format(self._name_of(account_id), total, len(prepared))
             )
         if baseline:
-            if account_id == self._current_id:
-                self._append_footer(
-                    "首次打开该账号，已建立基线（{} 个会话）".format(len(prepared))
-                )
             return
-        if not changed:
-            return
-        self._notify(account_id, changed)
+        if changed:
+            self._notify(account_id, changed)
 
     def _notify(self, account_id: str, changed: List[Dict[str, object]]) -> None:
         lines = ["· {}：{}".format(row["name"], row["snippet"] or "新消息") for row in changed[:10]]
@@ -641,27 +583,22 @@ class MessageCenterPage(QWidget):
     # ------------------------------------------------------------------ 文案
     def showEvent(self, event) -> None:  # noqa: N802 - Qt
         super().showEvent(event)
+        self._rebuild_account_rows()
         if not self._current_id:
-            account_id = str(self.account_combo.currentData() or "")
-            if account_id:
-                self._show_account(account_id)
+            usable = self._usable_accounts()
+            if usable:
+                self._show_account(usable[0].id)
         self._start_polling()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt
         super().hideEvent(event)
-        # 离开本页仍保留后台监听（页面本身照常轮询），只是不再占前台
         self._start_polling()
-
-    def _set_status(self, message: str) -> None:
-        self.status_label.setText(str(message or ""))
 
     def _append_footer(self, message: str) -> None:
         self._update_footer(suffix=message)
 
     def _update_footer(self, suffix: str = "") -> None:
-        text = "监听 {} 个账号 · 已打开 {} 个页面 · 未读 {}".format(
-            len(self._monitor_targets()), len(self._views), self._unread_total
-        )
+        text = "监听 {} 个账号 · 未读 {}".format(len(self._monitor_targets()), self._unread_total)
         if suffix:
             text = "{} · {}".format(text, suffix)
         self.footer_label.setText(text)

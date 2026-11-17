@@ -479,11 +479,11 @@ class MainWindow(QMainWindow):
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
+            ("消息聚合", self.message_center_page),
             ("视频采集", self.video_page),
             ("评论采集", self.comment_page),
             ("私信任务", self.private_message_page),
             ("私信内容", self.private_message_content_page),
-            ("消息聚合", self.message_center_page),
             ("自动回复", self.auto_reply_page),
             ("自动养号", self.nurture_page),
             ("使用教程", self.guide_page),
