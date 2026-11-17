@@ -473,12 +473,8 @@ class MainWindow(QMainWindow):
         self.message_center_page = MessageCenterPage()
         self.nurture_page.set_database(database)
         self.message_center_page.set_database(database)
-        try:
-            self.message_center_page.set_browser_executable(
-                self.browser_service.browser_executable()
-            )
-        except Exception:  # noqa: BLE001 - 找不到内核时页面自己会提示
-            self.message_center_page.set_browser_executable(None)
+        # 内嵌页面靠注入该账号的最新 cookie 拿到登录态
+        self.message_center_page.set_credentials(credentials)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),

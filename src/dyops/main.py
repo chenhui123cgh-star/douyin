@@ -183,6 +183,12 @@ def _forced_update_dialog(update_url: str, reason: str = "") -> None:
 
 
 def main() -> int:
+    # QtWebEngine（消息聚合里内嵌的真实抖音私信页）要求在 QApplication 之前
+    # 设置 AA_ShareOpenGLContexts，并把 --disable-gpu/--no-sandbox 补进内核参数，
+    # 否则部分机器（虚拟机 / 远程桌面）会白屏。
+    from .chat_embed import prepare_webengine_environment
+
+    prepare_webengine_environment()
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
     app.setOrganizationName("LocalTools")
