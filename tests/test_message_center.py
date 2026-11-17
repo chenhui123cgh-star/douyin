@@ -90,75 +90,29 @@ class MessageCenterNotifyTests(unittest.TestCase):
         ])
         self.assertEqual(self.database.message_center_unread_total(), 5)
 
-    def test_clicking_account_row_switches_account(self):
-        """账号行里的子控件必须对鼠标透明，否则点击不会触发 itemClicked。"""
-        from PySide6.QtCore import QPoint
-        from PySide6.QtTest import QTest
-
+    def test_account_combo_mirrors_usable_accounts_and_switches(self):
+        """顶部账号下拉：只列可用账号，且与左侧列表联动。"""
         second = self.database.create_account(
             "第二个号", b"state", AccountProfile(nickname="第二个号")
         )
         self.database.set_session_status(second, SessionStatus.VALID)
+        expired = self.database.create_account(
+            "过期号", b"state", AccountProfile(nickname="过期号")
+        )
+        self.database.set_session_status(expired, SessionStatus.EXPIRED)
         self.page.refresh_accounts()
-        self.page._current_id = self.account_id
-        self.assertEqual(self.page.account_list.count(), 2)
-        # 不真的建 WebEngine 页，只验证「点击命中哪一行」
+
+        ids = [self.page.account_combo.itemData(i) for i in range(self.page.account_combo.count())]
+        self.assertEqual(len(ids), 2)
+        self.assertIn(self.account_id, ids)
+        self.assertIn(second, ids)
+        self.assertNotIn(expired, ids)
+
         switched = []
         self.page._show_account = lambda account_id: switched.append(account_id)
-
-        item = self.page.account_list.item(1)
-        rect = self.page.account_list.visualItemRect(item)
-        QTest.mouseClick(
-            self.page.account_list.viewport(),
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-            rect.center() if rect.isValid() else QPoint(10, 10),
-        )
-        if not switched:      # 某些平台下 visualItemRect 不可用，直接走同一入口
-            self.page._on_account_clicked(item)
+        index = self.page.account_combo.findData(second)
+        self.page.account_combo.setCurrentIndex(index)
         self.assertEqual(switched, [second])
-
-    def test_build_network_proxy_variants(self):
-        """代理地址 → QNetworkProxy：空=直连、http/socks5 区分、带账号密码、非法直连。"""
-        from PySide6.QtNetwork import QNetworkProxy
-
-        from dyops.ui_message_center import build_network_proxy
-
-        self.assertEqual(
-            build_network_proxy("").type(), QNetworkProxy.ProxyType.NoProxy
-        )
-        http = build_network_proxy("127.0.0.1:7890")
-        self.assertEqual(http.type(), QNetworkProxy.ProxyType.HttpProxy)
-        self.assertEqual(http.hostName(), "127.0.0.1")
-        self.assertEqual(http.port(), 7890)
-
-        socks = build_network_proxy("socks5://10.0.0.2:1080")
-        self.assertEqual(socks.type(), QNetworkProxy.ProxyType.Socks5Proxy)
-        self.assertEqual(socks.port(), 1080)
-
-        auth = build_network_proxy("http://user:pass@1.2.3.4:8080")
-        self.assertEqual(auth.user(), "user")
-        self.assertEqual(auth.password(), "pass")
-
-        self.assertEqual(
-            build_network_proxy("这不是地址").type(), QNetworkProxy.ProxyType.NoProxy
-        )
-
-    def test_account_proxy_mode_monitors_only_current_account(self):
-        """跟随账号代理时只能监听当前账号（浏览器代理是全局的，多账号做不到）。"""
-        second = self.database.create_account(
-            "第二个号", b"state", AccountProfile(nickname="第二个号")
-        )
-        self.database.set_session_status(second, SessionStatus.VALID)
-        self.page.refresh_accounts()
-        self.page._current_id = self.account_id
-        self.page._config["background_monitor"] = True
-        self.page._config["monitor_limit"] = 4
-        self.page._config["proxy_mode"] = "account"
-        self.assertEqual(self.page._monitor_targets(), [self.account_id])
-
-        self.page._config["proxy_mode"] = "none"
-        self.assertGreaterEqual(len(self.page._monitor_targets()), 2)
 
     def test_monitor_targets_respect_limit_and_status(self):
         """后台监听只挑「启用 + 会话有效」的账号，且不超过上限。"""

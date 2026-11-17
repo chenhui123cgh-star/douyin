@@ -1,21 +1,22 @@
-"""消息聚合页：左侧账号胶囊 + 右侧内嵌的真实抖音私信页（QtWebEngine）。"""
+"""消息聚合页：顶部下拉选一个账号，右侧显示它的真实抖音私信页（QtWebEngine）。"""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import message_center_notify as notify
-from .message_center_sound import SoundPlayer
+from . import theme as _theme
 from .models import AccountRecord, SessionStatus
 from .proxy import parse as parse_proxy
+from .message_center_sound import SoundPlayer
 from .ui_common import show_floating_toast
 
 _STATUS_TEXT = {
@@ -26,12 +27,25 @@ _STATUS_TEXT = {
     SessionStatus.ERROR.value: "异常",
 }
 
+_SETTING_POLL = "mc_poll_seconds"
+_SETTING_SOUND = "mc_sound_enabled"
+_SETTING_SOUND_FILE = "mc_sound_file"
+_SETTING_WEBHOOK_TYPE = "mc_webhook_type"
+_SETTING_FEISHU = "mc_webhook_url_feishu"
+_SETTING_DINGTALK = "mc_webhook_url_dingtalk"
+_SETTING_DINGTALK_SECRET = "mc_webhook_secret_dingtalk"
+_SETTING_BACKGROUND = "mc_background_monitor"
+_SETTING_LIMIT = "mc_monitor_limit"
+_SETTING_PROXY_MODE = "mc_proxy_mode"
+_SETTING_PROXY_CUSTOM = "mc_proxy_custom"
+
+
 def build_network_proxy(raw: str) -> QNetworkProxy:
     """把项目里的代理地址转成 Qt 的 QNetworkProxy（空串=直连）。
 
-    QtWebEngine 只认应用级代理（没有按 profile 设置的 API），所以这里返回的对象
-    会被 QNetworkProxy.setApplicationProxy 全局生效——也正因如此，跟随账号代理时
-    只能同时监听一个账号（多账号各代理不同做不到）。
+    QtWebEngine 只认应用级代理（没有按 profile 设置的 API），所以这个对象会被
+    QNetworkProxy.setApplicationProxy 全局生效——也正因如此，跟随账号代理时
+    只能同时监听一个账号。
     """
     text = str(raw or "").strip()
     if not text:
@@ -58,46 +72,8 @@ def build_network_proxy(raw: str) -> QNetworkProxy:
     return proxy
 
 
-_SETTING_POLL = "mc_poll_seconds"
-_SETTING_SOUND = "mc_sound_enabled"
-_SETTING_SOUND_FILE = "mc_sound_file"
-_SETTING_WEBHOOK_TYPE = "mc_webhook_type"
-_SETTING_FEISHU = "mc_webhook_url_feishu"
-_SETTING_DINGTALK = "mc_webhook_url_dingtalk"
-_SETTING_DINGTALK_SECRET = "mc_webhook_secret_dingtalk"
-_SETTING_BACKGROUND = "mc_background_monitor"
-_SETTING_LIMIT = "mc_monitor_limit"
-_SETTING_PROXY_MODE = "mc_proxy_mode"
-_SETTING_PROXY_CUSTOM = "mc_proxy_custom"
-
-
-class _AccountRow(QWidget):
-    """账号胶囊：名称 + 未读数（0 时不显示）。"""
-
-    def __init__(self, name: str, unread: int, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 5, 8, 5)
-        layout.setSpacing(6)
-        self.name_label = QLabel(name)
-        self.name_label.setObjectName("mcAccountName")
-        layout.addWidget(self.name_label, 1)
-        self.badge = QLabel(str(unread))
-        self.badge.setObjectName("mcAccountBadge")
-        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.badge.setVisible(unread > 0)
-        layout.addWidget(self.badge)
-
-    def set_unread(self, unread: int) -> None:
-        self.badge.setText(str(unread))
-        self.badge.setVisible(unread > 0)
-
-    def set_name(self, name: str) -> None:
-        self.name_label.setText(name)
-
-
 class MessageCenterSettingsDialog(QDialog):
-    """提醒设置：轮询间隔、后台监听、声音、Webhook。"""
+    """提醒设置：轮询间隔、后台监听、代理、声音、Webhook。"""
 
     def __init__(self, config: Dict[str, object], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -136,7 +112,7 @@ class MessageCenterSettingsDialog(QDialog):
             self.proxy_combo.addItem(label, value)
         index = self.proxy_combo.findData(str(self._config.get("proxy_mode") or "account"))
         self.proxy_combo.setCurrentIndex(max(0, index))
-        self.proxy_combo.currentIndexChanged.connect(self._sync_platform_rows)
+        self.proxy_combo.currentIndexChanged.connect(self._sync_rows)
         form.addRow("代理", self.proxy_combo)
 
         self.proxy_input = QLineEdit(str(self._config.get("proxy_custom") or ""))
@@ -167,7 +143,7 @@ class MessageCenterSettingsDialog(QDialog):
             self.type_combo.addItem(label, value)
         index = self.type_combo.findData(str(self._config.get("webhook_type") or "none"))
         self.type_combo.setCurrentIndex(max(0, index))
-        self.type_combo.currentIndexChanged.connect(self._sync_platform_rows)
+        self.type_combo.currentIndexChanged.connect(self._sync_rows)
         form.addRow("推送平台", self.type_combo)
 
         self.feishu_input = QLineEdit(str(self._config.get("webhook_url_feishu") or ""))
@@ -207,9 +183,9 @@ class MessageCenterSettingsDialog(QDialog):
         save.clicked.connect(self.accept)
         buttons.addWidget(save)
         layout.addLayout(buttons)
-        self._sync_platform_rows()
+        self._sync_rows()
 
-    def _sync_platform_rows(self) -> None:
+    def _sync_rows(self) -> None:
         mode = str(self.proxy_combo.currentData() or "account")
         self.proxy_input.setEnabled(mode == "custom")
         kind = str(self.type_combo.currentData() or "none")
@@ -260,7 +236,7 @@ class MessageCenterSettingsDialog(QDialog):
 
 
 class MessageCenterPage(QWidget):
-    """消息聚合：左边选账号，右边就是该账号的真实抖音私信页。"""
+    """消息聚合：顶部下拉选账号，右侧就是该账号的真实抖音私信页。"""
 
     unread_changed = Signal(int)
 
@@ -271,7 +247,6 @@ class MessageCenterPage(QWidget):
         self._accounts: List[AccountRecord] = []
         self._views: Dict[str, object] = {}
         self._current_id = ""
-        self._rows: Dict[str, _AccountRow] = {}
         self._chat_profile_root: Optional[Path] = None
         self._config: Dict[str, object] = {}
         self._unread_total = 0
@@ -279,6 +254,7 @@ class MessageCenterPage(QWidget):
         self._proxy_provider = None
         self._applied_proxy = ""
         self._proxy_desc = ""
+        self._unread_by_account: Dict[str, int] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -289,6 +265,11 @@ class MessageCenterPage(QWidget):
         title = QLabel("消息聚合")
         title.setObjectName("pageTitle")
         head.addWidget(title)
+        head.addSpacing(12)
+        self.account_combo = QComboBox()
+        self.account_combo.setMinimumWidth(240)
+        self.account_combo.currentIndexChanged.connect(self._on_combo_changed)
+        head.addWidget(self.account_combo)
         head.addStretch(1)
         self.reload_button = QPushButton("刷新")
         self.reload_button.setObjectName("secondaryButton")
@@ -301,30 +282,20 @@ class MessageCenterPage(QWidget):
         head.addWidget(self.settings_button)
         root.addLayout(head)
 
-        body = QHBoxLayout()
-        body.setSpacing(10)
-        self.account_list = QListWidget()
-        self.account_list.setObjectName("mcAccounts")
-        self.account_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.account_list.viewport().setAutoFillBackground(False)
-        self.account_list.setStyleSheet("QListWidget{background:transparent;border:none;}")
-        self.account_list.setFixedWidth(168)
-        self.account_list.itemClicked.connect(self._on_account_clicked)
-        body.addWidget(self.account_list, 0)
-
         self.host = QWidget()
         self.host.setObjectName("mcHost")
         self.host.setMinimumSize(420, 320)
         host_layout = QVBoxLayout(self.host)
         host_layout.setContentsMargins(0, 0, 0, 0)
-        self.host_hint = QLabel("没有可用账号，先去账号管理登录")
-        self.host_hint.setObjectName("cardNote")
-        self.host_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        host_layout.addWidget(self.host_hint)
         self.view_stack = QStackedWidget()
         host_layout.addWidget(self.view_stack, 1)
-        body.addWidget(self.host, 1)
-        root.addLayout(body, 1)
+        # 遮罩：切换账号/首次加载时盖住还没画出内容的白底，加载完再隐藏
+        self.overlay = QLabel("")
+        self.overlay.setObjectName("mcOverlay")
+        self.overlay.setParent(self.host)
+        self.overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.overlay.hide()
+        root.addWidget(self.host, 1)
 
         self.footer_label = QLabel("")
         self.footer_label.setObjectName("cardNote")
@@ -343,17 +314,16 @@ class MessageCenterPage(QWidget):
         self._config = self._load_config()
         self.refresh_accounts()
 
-    def set_proxy_provider(self, provider) -> None:  # noqa: ANN001
-        """注入「按账号取代理」的回调（callable(account_id) -> 地址字符串）。"""
-        self._proxy_provider = provider
-
     def set_credentials(self, credentials) -> None:  # noqa: ANN001
         self._credentials = credentials
+
+    def set_proxy_provider(self, provider) -> None:  # noqa: ANN001
+        self._proxy_provider = provider
 
     def set_browser_executable(self, executable) -> None:  # noqa: ANN001 - 兼容旧调用
         return
 
-    # ------------------------------------------------------------------ 账号条
+    # ------------------------------------------------------------------ 账号
     def _usable_accounts(self) -> List[AccountRecord]:
         return [
             account for account in self._accounts
@@ -367,127 +337,82 @@ class MessageCenterPage(QWidget):
             self._accounts = list(self._database.list_accounts())
         except Exception:  # noqa: BLE001
             self._accounts = []
-        self._rebuild_account_rows()
+        self._fill_combo()
         self._emit_unread()
 
-    def _rebuild_account_rows(self) -> None:
-        unread_map = {}
-        if self._database is not None:
-            try:
-                unread_map = self._database.message_center_unread_by_account()
-            except Exception:  # noqa: BLE001
-                unread_map = {}
-        self.account_list.blockSignals(True)
-        self.account_list.clear()
-        self._rows.clear()
-        for account in self._usable_accounts():
-            name = account.display_name or account.nickname or account.id[:8]
-            widget = _AccountRow(name, int(unread_map.get(account.id, 0)))
-            # 关键：子控件必须对鼠标透明，否则点击只会落在 label 上，
-            # QListWidget 的 itemClicked 不触发 —— 表现就是「点账号没反应」。
-            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            item = QListWidgetItem(self.account_list)
-            item.setData(Qt.ItemDataRole.UserRole, account.id)
-            item.setSizeHint(QSize(160, 30))
-            self.account_list.addItem(item)
-            self.account_list.setItemWidget(item, widget)
-            self._rows[account.id] = widget
-        self.account_list.blockSignals(False)
-        if not self.account_list.count():
-            self.host_hint.setText("没有可用账号，先去账号管理登录")
-
-    def _update_account_badges(self) -> None:
-        if self._database is None:
-            return
+    def _fill_combo(self) -> None:
         try:
-            unread_map = self._database.message_center_unread_by_account()
+            self._unread_by_account = (
+                self._database.message_center_unread_by_account()
+                if self._database is not None else {}
+            )
+        except Exception:  # noqa: BLE001
+            self._unread_by_account = {}
+        self.account_combo.blockSignals(True)
+        self.account_combo.clear()
+        for account in self._usable_accounts():
+            self.account_combo.addItem(
+                self._combo_text(account), account.id
+            )
+        if self._current_id:
+            index = self.account_combo.findData(self._current_id)
+            if index >= 0:
+                self.account_combo.setCurrentIndex(index)
+        self.account_combo.blockSignals(False)
+        if not self.account_combo.count():
+            self._show_overlay("没有可用账号，先去账号管理登录")
+
+    def _combo_text(self, account: AccountRecord) -> str:
+        name = account.display_name or account.nickname or account.id[:8]
+        unread = int(self._unread_by_account.get(account.id, 0))
+        return "{}　未读 {}".format(name, unread) if unread else name
+
+    def _refresh_combo_texts(self) -> None:
+        try:
+            self._unread_by_account = self._database.message_center_unread_by_account()
         except Exception:  # noqa: BLE001
             return
-        for account_id, widget in self._rows.items():
-            widget.set_unread(int(unread_map.get(account_id, 0)))
-
-    def _on_account_clicked(self, item: QListWidgetItem) -> None:
-        account_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
-        if account_id and account_id != self._current_id:
-            self._show_account(account_id)
-
-    def _select_row(self, account_id: str) -> None:
-        for row in range(self.account_list.count()):
-            item = self.account_list.item(row)
-            if item and str(item.data(Qt.ItemDataRole.UserRole) or "") == account_id:
-                self.account_list.blockSignals(True)
-                self.account_list.setCurrentRow(row)
-                self.account_list.blockSignals(False)
-                return
-
-    def shutdown(self) -> None:
-        self._poll_timer.stop()
-        for view in list(self._views.values()):
-            view.deleteLater()
-        self._views.clear()
-        self._current_id = ""
+        for index, account in enumerate(self._usable_accounts()):
+            if index < self.account_combo.count():
+                self.account_combo.blockSignals(True)
+                self.account_combo.setItemText(index, self._combo_text(account))
+                self.account_combo.blockSignals(False)
 
     # ------------------------------------------------------------------ 页面
-    def _proxy_for_account(self, account_id: str) -> str:
-        mode = str(self._config.get("proxy_mode") or "account")
-        if mode == "none":
-            return ""
-        if mode == "custom":
-            return str(self._config.get("proxy_custom") or "")
-        if self._proxy_provider is None:
-            return ""
-        try:
-            return str(self._proxy_provider(account_id) or "").strip()
-        except Exception:  # noqa: BLE001 - 取代理失败按直连处理，页面照常打开
-            return ""
-
-    def _apply_proxy(self, account_id: str) -> tuple:
-        """把该账号的代理设成应用级代理（QtWebEngine 只支持全局）。
-
-        返回 (给人看的描述, 代理是否发生变化)；变化时调用方需要重载页面，
-        否则页面还在用旧代理的连接。
-        """
-        raw = self._proxy_for_account(account_id)
-        proxy = build_network_proxy(raw)
-        try:
-            QNetworkProxy.setApplicationProxy(proxy)
-        except Exception:  # noqa: BLE001 - 设不上就保持原样，不阻断页面
-            return "代理设置失败", False
-        changed = raw != self._applied_proxy
-        self._applied_proxy = raw
-        if not raw:
-            desc = "代理：直连"
-        elif proxy.type() == QNetworkProxy.ProxyType.NoProxy:
-            desc = "代理地址无效，已按直连打开"
-        else:
-            desc = "代理：{}".format(raw)
-        self._proxy_desc = desc
-        return desc, changed
+    def _on_combo_changed(self, index: int) -> None:
+        account_id = str(self.account_combo.itemData(index) or "")
+        if account_id and account_id != self._current_id:
+            self._show_account(account_id)
 
     def _show_account(self, account_id: str) -> None:
         proxy_desc, proxy_changed = self._apply_proxy(account_id)
         self._current_id = account_id
-        view = self._ensure_view(account_id)
+        self._show_overlay("正在打开：{}".format(self._name_of(account_id)))
+        # 先建视图并切到前台，再开始加载：QWebEngineView 在隐藏状态下创建时
+        # 拿不到可用表面，加载完也可能一片黑（实测第二账号切换后黑屏）。
+        view, created = self._ensure_view(account_id, load=False)
         if view is None:
             return
-        if proxy_changed:
-            # 代理是进程级设置：已经加载过的页面必须重载才会走新出口
-            view.refresh()
-        self.host_hint.hide()
         self.view_stack.setCurrentWidget(view)
-        self._select_row(account_id)
+        view.show()
+        if created:
+            view.open_chat()
+        elif proxy_changed:
+            # 代理是进程级设置：已加载过的页面必须重载才会走新出口
+            view.refresh()
         self._sync_monitors()
         self._start_polling()
-        self._append_footer(proxy_desc)
+        self._update_footer()
 
-    def _ensure_view(self, account_id: str) -> Optional[object]:
+    def _ensure_view(self, account_id: str, load: bool = True) -> tuple:
+        """返回 (视图, 是否新建)。load=False 时不立刻加载，交给调用方先显示。"""
         view = self._views.get(account_id)
         if view is not None:
-            return view
+            return view, False
         if self._chat_profile_root is None:
-            return None
-        # 延迟导入：QtWebEngine 一旦 import 就会初始化内核，主窗口的其它页面
-        # （以及大量 UI 测试）根本用不到它，不该为它付出启动/初始化代价。
+            self._show_overlay("找不到缓存目录，无法打开消息页")
+            return None, False
+        # 延迟导入：QtWebEngine 一旦 import 就会初始化内核，其它页面用不到它
         from .chat_embed import ChatEmbedView
 
         view = ChatEmbedView(
@@ -495,13 +420,19 @@ class MessageCenterPage(QWidget):
             cookie_provider=lambda account_id=account_id: self._cookies_of(account_id),
             parent=self.view_stack,
         )
+        # 页面首帧之前用主题底色打底，避免切换账号时闪一下白
+        try:
+            view.page().setBackgroundColor(QColor(_theme.color("bg")))
+        except Exception:  # noqa: BLE001
+            pass
         view.load_finished_hook = (
             lambda ok, account_id=account_id: self._on_loaded(ok, account_id)
         )
         self.view_stack.addWidget(view)
         self._views[account_id] = view
-        view.open_chat()
-        return view
+        if load:
+            view.open_chat()
+        return view, True
 
     def _cookies_of(self, account_id: str) -> List[Dict[str, object]]:
         if self._database is None or self._credentials is None:
@@ -523,18 +454,39 @@ class MessageCenterPage(QWidget):
     def _on_loaded(self, ok: bool, account_id: str) -> None:
         if account_id != self._current_id:
             return
-        self._append_footer(
-            "已打开：{}".format(self._name_of(account_id)) if ok else "消息页加载失败，点「刷新」重试"
-        )
         if ok:
+            self._hide_overlay()
+            self._append_footer("已打开：{}".format(self._name_of(account_id)))
             self._poll_once()
+        else:
+            self._show_overlay("消息页加载失败，点「刷新」重试")
 
     def _reload_current(self) -> None:
         view = self._views.get(self._current_id)
         if view is None:
             return
+        self._show_overlay("正在刷新：{}".format(self._name_of(self._current_id)))
         view.refresh()
-        self._append_footer("正在刷新：{}".format(self._name_of(self._current_id)))
+
+    # ------------------------------------------------------------------ 遮罩
+    def _show_overlay(self, text: str) -> None:
+        self.overlay.setStyleSheet(
+            "background: {}; color: {}; font-size: 12.5px;".format(
+                _theme.color("bg"), _theme.color("muted")
+            )
+        )
+        self.overlay.setText(str(text or ""))
+        self.overlay.resize(self.host.size())
+        self.overlay.show()
+        self.overlay.raise_()
+
+    def _hide_overlay(self) -> None:
+        self.overlay.hide()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt
+        super().resizeEvent(event)
+        if self.overlay.isVisible():
+            self.overlay.resize(self.host.size())
 
     # ------------------------------------------------------------------ 监听
     def _monitor_targets(self) -> List[str]:
@@ -542,7 +494,7 @@ class MessageCenterPage(QWidget):
         if self._current_id:
             targets.append(self._current_id)
         if str(self._config.get("proxy_mode") or "account") == "account":
-            # 代理是全局的：同时监听多个账号就只能共用一个出口，
+            # 代理是全局的：同时监听多个账号只会共用一个出口，
             # 所以「跟随账号代理」模式下只监听当前账号，保证 IP 与该账号一致。
             return targets
         if not self._config.get("background_monitor"):
@@ -566,6 +518,7 @@ class MessageCenterPage(QWidget):
             view.deleteLater()
         for account_id in targets:
             self._ensure_view(account_id)
+
         self._update_footer()
 
     def _start_polling(self) -> None:
@@ -609,7 +562,7 @@ class MessageCenterPage(QWidget):
         except Exception:  # noqa: BLE001
             pass
         self._emit_unread()
-        self._update_account_badges()
+        self._refresh_combo_texts()
         if account_id == self._current_id:
             total = sum(int(row["unread"]) for row in prepared)
             self._append_footer(
@@ -644,6 +597,45 @@ class MessageCenterPage(QWidget):
             self._unread_total = total
             self.unread_changed.emit(total)
         self._update_footer()
+
+    # ------------------------------------------------------------------ 代理
+    def _proxy_for_account(self, account_id: str) -> str:
+        mode = str(self._config.get("proxy_mode") or "account")
+        if mode == "none":
+            return ""
+        if mode == "custom":
+            return str(self._config.get("proxy_custom") or "")
+        if self._proxy_provider is None:
+            return ""
+        try:
+            return str(self._proxy_provider(account_id) or "").strip()
+        except Exception:  # noqa: BLE001 - 取代理失败按直连处理
+            return ""
+
+    def _apply_proxy(self, account_id: str) -> tuple:
+        raw = self._proxy_for_account(account_id)
+        proxy = build_network_proxy(raw)
+        try:
+            QNetworkProxy.setApplicationProxy(proxy)
+        except Exception:  # noqa: BLE001
+            return "代理设置失败", False
+        changed = raw != self._applied_proxy
+        self._applied_proxy = raw
+        if not raw:
+            desc = "代理：直连"
+        elif proxy.type() == QNetworkProxy.ProxyType.NoProxy:
+            desc = "代理地址无效，已按直连打开"
+        else:
+            desc = "代理：{}".format(raw)
+        self._proxy_desc = desc
+        return desc, changed
+
+    def shutdown(self) -> None:
+        self._poll_timer.stop()
+        for view in list(self._views.values()):
+            view.deleteLater()
+        self._views.clear()
+        self._current_id = ""
 
     # ------------------------------------------------------------------ 设置
     def _load_config(self) -> Dict[str, object]:
@@ -699,7 +691,7 @@ class MessageCenterPage(QWidget):
             view = self._views.get(self._current_id)
             if proxy_changed and view is not None:
                 view.refresh()
-            self._append_footer(proxy_desc)
+            self._update_footer()
         self._sync_monitors()
         if self._current_id:
             self._start_polling()
@@ -708,7 +700,7 @@ class MessageCenterPage(QWidget):
     # ------------------------------------------------------------------ 文案
     def showEvent(self, event) -> None:  # noqa: N802 - Qt
         super().showEvent(event)
-        self._rebuild_account_rows()
+        self._fill_combo()
         if not self._current_id:
             usable = self._usable_accounts()
             if usable:
