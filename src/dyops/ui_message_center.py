@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
@@ -315,9 +315,12 @@ class MessageCenterPage(QWidget):
         for account in self._usable_accounts():
             name = account.display_name or account.nickname or account.id[:8]
             widget = _AccountRow(name, int(unread_map.get(account.id, 0)))
+            # 关键：子控件必须对鼠标透明，否则点击只会落在 label 上，
+            # QListWidget 的 itemClicked 不触发 —— 表现就是「点账号没反应」。
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             item = QListWidgetItem(self.account_list)
             item.setData(Qt.ItemDataRole.UserRole, account.id)
-            item.setSizeHint(widget.sizeHint())
+            item.setSizeHint(QSize(160, 30))
             self.account_list.addItem(item)
             self.account_list.setItemWidget(item, widget)
             self._rows[account.id] = widget

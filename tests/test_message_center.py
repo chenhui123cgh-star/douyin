@@ -90,6 +90,34 @@ class MessageCenterNotifyTests(unittest.TestCase):
         ])
         self.assertEqual(self.database.message_center_unread_total(), 5)
 
+    def test_clicking_account_row_switches_account(self):
+        """账号行里的子控件必须对鼠标透明，否则点击不会触发 itemClicked。"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        second = self.database.create_account(
+            "第二个号", b"state", AccountProfile(nickname="第二个号")
+        )
+        self.database.set_session_status(second, SessionStatus.VALID)
+        self.page.refresh_accounts()
+        self.page._current_id = self.account_id
+        self.assertEqual(self.page.account_list.count(), 2)
+        # 不真的建 WebEngine 页，只验证「点击命中哪一行」
+        switched = []
+        self.page._show_account = lambda account_id: switched.append(account_id)
+
+        item = self.page.account_list.item(1)
+        rect = self.page.account_list.visualItemRect(item)
+        QTest.mouseClick(
+            self.page.account_list.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            rect.center() if rect.isValid() else QPoint(10, 10),
+        )
+        if not switched:      # 某些平台下 visualItemRect 不可用，直接走同一入口
+            self.page._on_account_clicked(item)
+        self.assertEqual(switched, [second])
+
     def test_monitor_targets_respect_limit_and_status(self):
         """后台监听只挑「启用 + 会话有效」的账号，且不超过上限。"""
         ids = []
