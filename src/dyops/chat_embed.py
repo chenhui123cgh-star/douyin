@@ -132,34 +132,6 @@ class ChatEmbedView(QWebEngineView):
         if callback is not None:
             callback(rows)
 
-    def open_conversation(self, name: str) -> None:
-        """点会话列表时，在页面里点开同名会话（右侧聊天区跟着切）。"""
-        if not name:
-            return
-        from .selector_keys import sel
-
-        template = (
-            "(() => {"
-            " const want = %NAME%;"
-            " const rows = Array.from(document.querySelectorAll(%ROW%) || []);"
-            " for (const el of rows) {"
-            "   const t = el.querySelector(%TITLE%);"
-            "   const text = ((t ? t.textContent : el.textContent) || '').trim();"
-            "   if (text && text.indexOf(want) >= 0) {"
-            "     try { el.scrollIntoView({block: 'center'}); } catch (e) {}"
-            "     try { el.click(); return 'clicked'; } catch (e) { return 'click-failed'; }"
-            "   }"
-            " }"
-            " return 'not-found';"
-            "})()"
-        )
-        script = (
-            template.replace("%NAME%", json.dumps(name))
-            .replace("%ROW%", json.dumps(sel("pm.row", "[data-e2e='conversation-item']")))
-            .replace("%TITLE%", json.dumps(sel("pm.row_title", "[class~='conversationConversationItemtitle']")))
-        )
-        self.page().runJavaScript(script)
-
     # ------------------------------------------------------------------ 回调
     def _on_load_finished(self, ok: bool) -> None:  # noqa: N802 - Qt 信号
         if self.load_finished_hook is not None:

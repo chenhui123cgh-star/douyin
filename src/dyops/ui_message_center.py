@@ -1,6 +1,6 @@
-"""消息聚合页：账号列表 + 会话列表 + 内嵌的真实抖音私信页（QtWebEngine）。
+"""消息聚合页：左侧账号列表 + 右侧内嵌的真实抖音私信页（QtWebEngine）。
 
-阶段 3：多账号后台监听（上限可配）、会话列表点开定位、自定义提示音。
+支持多账号后台监听（上限可配）与自定义提示音；会话直接在右侧真实页面里点。
 """
 from __future__ import annotations
 
@@ -194,7 +194,6 @@ class MessageCenterPage(QWidget):
         self._credentials = None
         self._accounts: List[AccountRecord] = []
         self._views: Dict[str, ChatEmbedView] = {}
-        self._conversations: Dict[str, List[Dict[str, object]]] = {}
         self._current_id = ""
         self._chat_profile_root: Optional[Path] = None
         self._config: Dict[str, object] = {}
@@ -255,9 +254,6 @@ class MessageCenterPage(QWidget):
         left_layout = QVBoxLayout(left_card)
         left_layout.setContentsMargins(12, 12, 12, 12)
         left_layout.setSpacing(8)
-        left_title = QLabel("账号列表")
-        left_title.setObjectName("panelTitle")
-        left_layout.addWidget(left_title)
         self.account_list = QListWidget()
         self.account_list.setObjectName("mcNav")
         self.account_list.setFrameShape(QFrame.Shape.NoFrame)
@@ -274,31 +270,6 @@ class MessageCenterPage(QWidget):
         self.account_hint.setWordWrap(True)
         left_layout.addWidget(self.account_hint)
         body.addWidget(left_card, 0)
-
-        conv_card = QFrame()
-        conv_card.setObjectName("card")
-        conv_layout = QVBoxLayout(conv_card)
-        conv_layout.setContentsMargins(12, 12, 12, 12)
-        conv_layout.setSpacing(8)
-        conv_title = QLabel("会话列表")
-        conv_title.setObjectName("panelTitle")
-        conv_layout.addWidget(conv_title)
-        self.conv_list = QListWidget()
-        self.conv_list.setObjectName("mcNav")
-        self.conv_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.conv_list.viewport().setAutoFillBackground(False)
-        self.conv_list.setStyleSheet(
-            "QListWidget{background:transparent;border:none;}"
-            "QListWidget::item{padding:5px 8px;border-radius:8px;}"
-        )
-        self.conv_list.setFixedWidth(230)
-        self.conv_list.itemClicked.connect(self._on_conversation_clicked)
-        conv_layout.addWidget(self.conv_list, 1)
-        self.conv_hint = QLabel("点会话可在右侧打开")
-        self.conv_hint.setObjectName("cardNote")
-        self.conv_hint.setWordWrap(True)
-        conv_layout.addWidget(self.conv_hint)
-        body.addWidget(conv_card, 0)
 
         right_card = QFrame()
         right_card.setObjectName("card")
@@ -390,7 +361,6 @@ class MessageCenterPage(QWidget):
         for view in list(self._views.values()):
             view.deleteLater()
         self._views.clear()
-        self._conversations.clear()
         self._current_id = ""
 
     # ------------------------------------------------------------------ 交互
@@ -434,7 +404,6 @@ class MessageCenterPage(QWidget):
         self.host_hint.hide()
         self.view_stack.setCurrentWidget(view)
         self._set_status("已打开：{}".format(self._name_of(account_id)))
-        self._render_conversations(account_id)
         self._sync_monitors()
         self._start_polling()
 
@@ -497,40 +466,12 @@ class MessageCenterPage(QWidget):
         if view is not None:
             self.view_stack.removeWidget(view)
             view.deleteLater()
-        self._conversations.pop(self._current_id, None)
         self._current_id = ""
-        self.conv_list.clear()
         self.host_hint.show()
         self._set_status("页面已关闭（再选一次即可重开，登录态不变）")
         self._update_footer()
 
     # ------------------------------------------------------------------ 会话
-    def _render_conversations(self, account_id: str) -> None:
-        rows = self._conversations.get(account_id) or []
-        self.conv_list.blockSignals(True)
-        self.conv_list.clear()
-        for row in rows:
-            name = str(row.get("name") or "")
-            unread = int(row.get("unread") or 0)
-            label = "{}{}".format(name, "  ({})".format(unread) if unread else "")
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, name)
-            if unread:
-                item.setForeground(QColor("#dc2626"))
-            self.conv_list.addItem(item)
-        self.conv_list.blockSignals(False)
-        self.conv_hint.setText(
-            "共 {} 个会话 · 点一条在右侧打开".format(len(rows)) if rows else "暂无会话（等一次轮询）"
-        )
-
-    def _on_conversation_clicked(self, item: QListWidgetItem) -> None:
-        name = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
-        view = self._views.get(self._current_id)
-        if not name or view is None:
-            return
-        view.open_conversation(name)
-        self._set_status("已定位会话：{}".format(name[:20]))
-
     # ------------------------------------------------------------------ 监听
     def _monitor_targets(self) -> List[str]:
         targets: List[str] = []
@@ -560,7 +501,6 @@ class MessageCenterPage(QWidget):
             view = self._views.pop(account_id)
             self.view_stack.removeWidget(view)
             view.deleteLater()
-            self._conversations.pop(account_id, None)
         for account_id in targets:
             self._ensure_view(account_id)
         self._update_footer()
@@ -591,9 +531,6 @@ class MessageCenterPage(QWidget):
             for row in rows
             if str(row.get("name") or "").strip()
         ]
-        self._conversations[account_id] = prepared
-        if account_id == self._current_id:
-            self._render_conversations(account_id)
         try:
             previous = self._database.load_message_center_state(account_id)
         except Exception:  # noqa: BLE001

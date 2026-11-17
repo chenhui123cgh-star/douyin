@@ -116,17 +116,6 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self.assertEqual(targets[0], self.account_id)
         self.assertNotIn(expired, targets)
 
-    def test_conversation_list_renders_unread_suffix(self):
-        self.page._current_id = self.account_id
-        self.page._conversations[self.account_id] = [
-            {"name": "甲", "snippet": "a", "unread": 3},
-            {"name": "乙", "snippet": "b", "unread": 0},
-        ]
-        self.page._render_conversations(self.account_id)
-        self.assertEqual(self.page.conv_list.count(), 2)
-        self.assertIn("(3)", self.page.conv_list.item(0).text())
-        self.assertNotIn("(", self.page.conv_list.item(1).text())
-
     def test_settings_dialog_exposes_monitor_options(self):
         from dyops.ui_message_center import MessageCenterSettingsDialog
 
