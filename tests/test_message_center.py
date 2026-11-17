@@ -39,7 +39,10 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self.page.set_database(self.database)
         self.page._current_id = self.account_id
         # 不联动真实网络/声音，只验证判定逻辑
-        self.page._config = {"sound_enabled": False, "webhook_type": "none", "poll_seconds": 20}
+        self.page._config = {
+            "sound_enabled": False, "sound_file": "", "webhook_type": "none",
+            "poll_seconds": 20, "background_monitor": False, "monitor_limit": 1,
+        }
 
     def tearDown(self) -> None:
         self.page.shutdown()
@@ -47,7 +50,7 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self._temp.cleanup()
 
     def _feed(self, rows):
-        self.page._on_conversations(rows)
+        self.page._on_conversations(self.account_id, rows)
 
     def test_first_snapshot_is_baseline_and_does_not_notify(self):
         self._feed([
@@ -86,6 +89,61 @@ class MessageCenterNotifyTests(unittest.TestCase):
             {"name": "乙", "snippet": "b", "unread": 2},
         ])
         self.assertEqual(self.database.message_center_unread_total(), 5)
+
+    def test_monitor_targets_respect_limit_and_status(self):
+        """后台监听只挑「启用 + 会话有效」的账号，且不超过上限。"""
+        ids = []
+        for index in range(4):
+            account_id = self.database.create_account(
+                "号{}".format(index), b"state", AccountProfile(nickname="号{}".format(index))
+            )
+            self.database.set_session_status(account_id, SessionStatus.VALID)
+            ids.append(account_id)
+        expired = self.database.create_account(
+            "过期号", b"state", AccountProfile(nickname="过期号")
+        )
+        self.database.set_session_status(expired, SessionStatus.EXPIRED)
+        self.page.refresh_accounts()
+        self.page._current_id = self.account_id
+
+        self.page._config["background_monitor"] = False
+        self.assertEqual(self.page._monitor_targets(), [self.account_id])
+
+        self.page._config["background_monitor"] = True
+        self.page._config["monitor_limit"] = 3
+        targets = self.page._monitor_targets()
+        self.assertEqual(len(targets), 3)
+        self.assertEqual(targets[0], self.account_id)
+        self.assertNotIn(expired, targets)
+
+    def test_conversation_list_renders_unread_suffix(self):
+        self.page._current_id = self.account_id
+        self.page._conversations[self.account_id] = [
+            {"name": "甲", "snippet": "a", "unread": 3},
+            {"name": "乙", "snippet": "b", "unread": 0},
+        ]
+        self.page._render_conversations(self.account_id)
+        self.assertEqual(self.page.conv_list.count(), 2)
+        self.assertIn("(3)", self.page.conv_list.item(0).text())
+        self.assertNotIn("(", self.page.conv_list.item(1).text())
+
+    def test_settings_dialog_exposes_monitor_options(self):
+        from dyops.ui_message_center import MessageCenterSettingsDialog
+
+        dialog = MessageCenterSettingsDialog({
+            "poll_seconds": 15, "background_monitor": True, "monitor_limit": 3,
+            "sound_enabled": True, "sound_file": "/tmp/a.wav",
+            "webhook_type": "feishu", "webhook_url_feishu": "https://x",
+            "webhook_url_dingtalk": "", "webhook_secret_dingtalk": "",
+        })
+        try:
+            values = dialog.values()
+            self.assertEqual(values["poll_seconds"], 15)
+            self.assertTrue(values["background_monitor"])
+            self.assertEqual(values["monitor_limit"], 3)
+            self.assertEqual(values["sound_file"], "/tmp/a.wav")
+        finally:
+            dialog.deleteLater()
 
     def test_empty_rows_do_not_wipe_state(self):
         self._feed([{"name": "甲", "snippet": "a", "unread": 1}])
