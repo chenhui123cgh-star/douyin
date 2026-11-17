@@ -437,13 +437,13 @@ class MessageUiTests(unittest.TestCase):
         page._render_targets()
         self.app.processEvents()
         table = page.target_table
-        first = table.item(0, 6).text()
+        first = table.item(0, 7).text()
         self.assertNotIn("T", first)
         self.assertNotIn("+00:00", first)
         # 按本机时区换算，避免测试绑死在 UTC+8
         expected = datetime.fromisoformat("2026-10-28T08:24:53+00:00").astimezone().strftime("%Y-%m-%d %H:%M")
         self.assertEqual(first, expected)
-        self.assertEqual(table.item(1, 6).text(), "—")
+        self.assertEqual(table.item(1, 7).text(), "—")
         # 历史数据是不带时区的旧格式时按本地时间原样显示，只去掉秒
         self.assertEqual(page._format_sent_at("2026-10-23 10:00:00"), "2026-10-23 10:00")
         self.assertEqual(page._format_sent_at("坏数据"), "坏数据")

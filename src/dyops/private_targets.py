@@ -37,7 +37,7 @@ def local_day_utc_range(day: Optional[datetime] = None) -> Tuple[str, str]:
 _PM_STRONG_FIELDS = ("sec_uid", "uid", "unique_id")
 _PM_TARGET_COLUMNS = (
     "id", "dedup_key", "nickname", "unique_id", "uid", "sec_uid",
-    "aweme_id", "sender_account", "sender_account_id", "sent_at", "status",
+    "aweme_id", "ip_label", "sender_account", "sender_account_id", "sent_at", "status",
     "error_message", "message_id", "created_at", "updated_at",
 )
 PM_TARGET_SENT = "已发送"
@@ -88,7 +88,7 @@ def private_target_matches(row: Dict[str, object], keys: Sequence[str], nickname
 def merge_private_target_row(keeper: Dict[str, object], extra: Dict[str, object]) -> bool:
     """Fill blank identity fields of ``keeper`` from ``extra``; never clears or resets state."""
     changed = False
-    for field in ("sec_uid", "uid", "unique_id", "nickname", "aweme_id"):
+    for field in ("sec_uid", "uid", "unique_id", "nickname", "aweme_id", "ip_label"):
         incoming = _clean_text(extra.get(field))
         if incoming and not _clean_text(keeper.get(field)):
             keeper[field] = incoming

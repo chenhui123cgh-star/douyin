@@ -1127,9 +1127,9 @@ class PrivateMessagePage(QWidget):
         filter_row.addWidget(self.pause_task_button)
         target_layout.addLayout(filter_row)
 
-        self.target_table = QTableWidget(0, 9)
+        self.target_table = QTableWidget(0, 10)
         self.target_table.setHorizontalHeaderLabels(
-            ["序号", "评论用户", "抖音号", "UID", "来源视频", "发送账号", "发送时间", "状态", "去重键"]
+            ["序号", "评论用户", "抖音号", "IP属地", "UID", "来源视频", "发送账号", "发送时间", "状态", "去重键"]
         )
         self.target_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.target_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -1138,13 +1138,18 @@ class PrivateMessagePage(QWidget):
         self.target_table.verticalHeader().hide()
         self.target_table.setAlternatingRowColors(True)
         self.target_table.horizontalHeader().setStretchLastSection(False)
-        # 宽度按 1024 宽窗口配平：7 个固定列合计 720px，「来源视频」吃剩余宽度。
+        # 宽度按 1024 宽窗口配平：8 个固定列合计约 744px，「来源视频」给一个较窄的
+        # 固定宽度（以前是 Stretch，会把这一列拉得很长、把状态列挤出视野）。
         # 序号列给 60px：三位数（第 100 条以后）在 42px 下会被截成「…」。
-        for column, width in {0: 60, 1: 124, 2: 100, 3: 110, 5: 116, 6: 132, 7: 78}.items():
+        for column, width in {
+            0: 60, 1: 124, 2: 100, 3: 76, 4: 110, 5: 132, 6: 116, 7: 132, 8: 78,
+        }.items():
             self.target_table.setColumnWidth(column, width)
-        self.target_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.target_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
         # 「去重键」是内部字段（sec_uid/uid 派生），显示出来只会把状态列挤出视野。
-        self.target_table.setColumnHidden(8, True)
+        self.target_table.setColumnHidden(9, True)
         target_layout.addWidget(self.target_table, 1)
 
         pager_row = QHBoxLayout()
@@ -1524,6 +1529,7 @@ class PrivateMessagePage(QWidget):
                 "unique_id": unique_id,
                 "uid": uid,
                 "aweme_id": str(row.get("aweme_id") or ""),
+                "ip_label": str(row.get("ip_label") or ""),
                 "status": "待发送",
                 "dedup_key": sec_uid or uid or unique_id or nickname,
             })
@@ -1595,7 +1601,7 @@ class PrivateMessagePage(QWidget):
             if text:
                 haystack = " ".join(
                     str(target.get(field) or "")
-                    for field in ("nickname", "unique_id", "uid", "aweme_id", "sender_account")
+                    for field in ("nickname", "unique_id", "uid", "aweme_id", "ip_label", "sender_account")
                 ).lower()
                 if text not in haystack:
                     continue
@@ -1612,7 +1618,8 @@ class PrivateMessagePage(QWidget):
         for sequence, row in enumerate(self._visible_targets, start=1):
             values = (
                 str(sequence), str(row.get("nickname") or ""),
-                str(row.get("unique_id") or ""), str(row.get("uid") or ""),
+                str(row.get("unique_id") or ""), str(row.get("ip_label") or ""),
+                str(row.get("uid") or ""),
                 str(row.get("aweme_id") or ""), str(row.get("sender_account") or "—"),
                 self._format_sent_at(row.get("sent_at")), str(row.get("status") or "待发送"),
                 str(row.get("dedup_key") or ""),
@@ -1621,9 +1628,9 @@ class PrivateMessagePage(QWidget):
                 item = QTableWidgetItem(value)
                 item.setToolTip(
                     (str(row.get("error_message") or "") + "\n消息ID：" + str(row.get("message_id") or "")).strip()
-                    if column == 7 else value
+                    if column == 8 else value
                 )
-                if column == 7:
+                if column == 8:
                     # 状态列着色：已发送/失败/已注销/私密 一眼分得出来
                     tone = {
                         "已发送": "#16a34a",

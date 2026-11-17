@@ -187,15 +187,15 @@ class PrivateMessageStoreMixin:
                     """
                     INSERT INTO private_message_targets(
                         id, dedup_key, nickname, unique_id, uid, sec_uid, aweme_id,
-                        sender_account, sender_account_id, sent_at, status,
+                        ip_label, sender_account, sender_account_id, sent_at, status,
                         error_message, message_id, created_at, updated_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dedup_key) DO NOTHING
                     """,
                     (
                         target_id, dedup_key,
                         payload["nickname"], payload["unique_id"], payload["uid"],
-                        payload["sec_uid"], payload["aweme_id"],
+                        payload["sec_uid"], payload["aweme_id"], payload["ip_label"],
                         payload["sender_account"], payload["sender_account_id"], payload["sent_at"],
                         payload["status"] or "待发送", payload["error_message"], payload["message_id"], now, now,
                     ),
@@ -256,15 +256,37 @@ class PrivateMessageStoreMixin:
         }
         additions = {
             "sec_uid": "TEXT NOT NULL DEFAULT ''",
+            "ip_label": "TEXT NOT NULL DEFAULT ''",
             "sender_account_id": "TEXT NOT NULL DEFAULT ''",
             "error_message": "TEXT NOT NULL DEFAULT ''",
             "message_id": "TEXT NOT NULL DEFAULT ''",
         }
+        added_ip = False
         for name, declaration in additions.items():
             if name not in existing:
                 connection.execute(
                     "ALTER TABLE private_message_targets ADD COLUMN {} {}".format(name, declaration)
                 )
+                if name == "ip_label":
+                    added_ip = True
+        if added_ip:
+            # 一次性回填：老的目标行没有属地字段，用同一用户的评论文案补齐，
+            # 避免升级后整列空白（按 sec_uid 关联，取不到就留空）。
+            try:
+                connection.execute(
+                    """
+                    UPDATE private_message_targets SET ip_label = COALESCE((
+                        SELECT c.ip_label FROM comments c
+                        WHERE c.sec_uid = private_message_targets.sec_uid
+                          AND c.sec_uid <> '' AND c.ip_label <> ''
+                        ORDER BY c.rowid DESC LIMIT 1
+                    ), '')
+                    WHERE ip_label = '' AND sec_uid <> ''
+                    """
+                )
+            except sqlite3.Error:
+                # comments 表还不存在（全新库第一次建表）时跳过回填即可。
+                pass
 
     @staticmethod
     def _ensure_private_message_template_columns(connection: sqlite3.Connection) -> None:
