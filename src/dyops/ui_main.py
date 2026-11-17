@@ -475,6 +475,7 @@ class MainWindow(QMainWindow):
         self.message_center_page.set_database(database)
         # 内嵌页面靠注入该账号的最新 cookie 拿到登录态
         self.message_center_page.set_credentials(credentials)
+        self.message_center_page.unread_changed.connect(self._on_message_center_unread)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
             ("账号管理", self.accounts_page),
@@ -1018,6 +1019,7 @@ class MainWindow(QMainWindow):
             "视频采集": counts.get("video", 0),
             "评论采集": counts.get("comment", 0),
             "私信任务": counts.get("private_message", 0),
+            "消息聚合": self._message_center_unread(),
         }
         hints = {
             "账号管理": "{} 项待处理：{} 个会话失效、{} 个待人工验证\n点进去处理".format(
@@ -1036,6 +1038,7 @@ class MainWindow(QMainWindow):
                 counts.get("private_failed", 0),
                 counts.get("private_needs_human", 0),
             ),
+            "消息聚合": "{} 条未读私信".format(mapping["消息聚合"]),
         }
         for button in self.nav_buttons:
             setter = getattr(button, "set_badge", None)
@@ -2865,6 +2868,23 @@ class MainWindow(QMainWindow):
             )
         except Exception:  # noqa: BLE001 - 清理失败也不能影响界面恢复
             pass
+
+    def _message_center_unread(self) -> int:
+        """消息聚合的未读合计（读库，页面刷新后由信号推送最新值）。"""
+        try:
+            return int(self.database.message_center_unread_total())
+        except Exception:  # noqa: BLE001 - 读不到就当 0，不影响角标其它项
+            return 0
+
+    def _on_message_center_unread(self, total: int) -> None:
+        """页面读到新未读时，立刻更新侧栏角标，不用等下次 refresh_accounts。"""
+        for button in self.nav_buttons:
+            if button.text() != "消息聚合":
+                continue
+            setter = getattr(button, "set_badge", None)
+            if callable(setter):
+                setter(int(total or 0), "{} 条未读私信".format(int(total or 0)))
+            break
 
     def _suggest_keywords(self, industry: str) -> List[str]:
         """视频采集页「推荐关键词」：读设置里的 DeepSeek 配置并发起请求。"""

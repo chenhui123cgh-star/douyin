@@ -250,6 +250,20 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             self._ensure_comment_columns(connection)
             self._ensure_private_message_target_columns(connection)
             self._ensure_private_message_template_columns(connection)
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS message_center_state (
+                    account_id TEXT NOT NULL,
+                    peer_key TEXT NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    snippet TEXT NOT NULL DEFAULT '',
+                    unread INTEGER NOT NULL DEFAULT 0,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    PRIMARY KEY(account_id, peer_key)
+                );
+                """
+            )
             self._ensure_private_message_outbox(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
@@ -611,6 +625,65 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             "CREATE INDEX IF NOT EXISTS idx_comments_video_time "
             "ON comments(aweme_id, create_time DESC)"
         )
+
+    def load_message_center_state(self, account_id: str) -> Dict[str, Dict[str, object]]:
+        """读该账号上次记录下来的会话快照（key -> 行）。"""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT peer_key, name, snippet, unread, first_seen_at, last_seen_at "
+                "FROM message_center_state WHERE account_id = ?",
+                (str(account_id),),
+            ).fetchall()
+        return {
+            str(row["peer_key"]): {
+                "name": str(row["name"] or ""),
+                "snippet": str(row["snippet"] or ""),
+                "unread": int(row["unread"] or 0),
+                "first_seen_at": str(row["first_seen_at"] or ""),
+                "last_seen_at": str(row["last_seen_at"] or ""),
+            }
+            for row in rows
+        }
+
+    def save_message_center_state(
+        self, account_id: str, rows: Sequence[Dict[str, object]]
+    ) -> None:
+        """覆盖写入该账号的会话快照；同一 peer 保留首次出现时间。"""
+        if not rows:
+            return
+        now = utc_now()
+        with self.connect() as connection:
+            for row in rows:
+                key = str(row.get("peer_key") or "").strip()
+                if not key:
+                    continue
+                connection.execute(
+                    """
+                    INSERT INTO message_center_state(
+                        account_id, peer_key, name, snippet, unread,
+                        first_seen_at, last_seen_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(account_id, peer_key) DO UPDATE SET
+                        name = excluded.name,
+                        snippet = excluded.snippet,
+                        unread = excluded.unread,
+                        last_seen_at = excluded.last_seen_at
+                    """,
+                    (
+                        str(account_id), key,
+                        str(row.get("name") or ""), str(row.get("snippet") or ""),
+                        int(row.get("unread") or 0), now, now,
+                    ),
+                )
+            connection.commit()
+
+    def message_center_unread_total(self) -> int:
+        """侧栏角标用：所有账号当前未读合计。"""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(SUM(unread), 0) FROM message_center_state"
+            ).fetchone()
+        return int((row[0] if row else 0) or 0)
 
     def attention_counts(self) -> Dict[str, int]:
         """侧边栏角标用：各模块「需要人处理」的数量。

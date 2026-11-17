@@ -1,19 +1,25 @@
-"""消息聚合页：左侧账号，右侧内嵌的真实抖音私信页（QtWebEngine）。"""
+"""消息聚合页：左侧账号，右侧内嵌的真实抖音私信页（QtWebEngine）。
+
+阶段 2 起还负责：定时读未读、只推「新会话/未读变大」、声音提醒、飞书/钉钉推送。
+"""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout,
+    QWidget,
 )
 
+from . import message_center_notify as notify
 from . import theme as _theme
 from .chat_embed import ChatEmbedView
 from .models import AccountRecord, SessionStatus
+from .ui_common import show_floating_toast
 
 _STATUS_TEXT = {
     SessionStatus.VALID.value: "可用",
@@ -23,9 +29,109 @@ _STATUS_TEXT = {
     SessionStatus.ERROR.value: "异常",
 }
 
+_SETTING_POLL = "mc_poll_seconds"
+_SETTING_SOUND = "mc_sound_enabled"
+_SETTING_WEBHOOK_TYPE = "mc_webhook_type"
+_SETTING_FEISHU = "mc_webhook_url_feishu"
+_SETTING_DINGTALK = "mc_webhook_url_dingtalk"
+_SETTING_DINGTALK_SECRET = "mc_webhook_secret_dingtalk"
+
+
+class MessageCenterSettingsDialog(QDialog):
+    """后台提醒设置：轮询间隔、声音、Webhook。"""
+
+    def __init__(self, config: Dict[str, object], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("消息聚合 · 提醒设置")
+        self.setMinimumWidth(520)
+        self._config = dict(config)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.poll_input = QSpinBox()
+        self.poll_input.setRange(5, 600)
+        self.poll_input.setSuffix(" 秒")
+        self.poll_input.setValue(int(self._config.get("poll_seconds") or 20))
+        form.addRow("读取未读间隔", self.poll_input)
+
+        self.sound_box = QCheckBox("有新私信时播放提示音")
+        self.sound_box.setChecked(bool(self._config.get("sound_enabled")))
+        form.addRow("声音提醒", self.sound_box)
+
+        self.type_combo = QComboBox()
+        for value, label in (("none", "不推送"), ("feishu", "飞书"), ("dingtalk", "钉钉")):
+            self.type_combo.addItem(label, value)
+        index = self.type_combo.findData(str(self._config.get("webhook_type") or "none"))
+        self.type_combo.setCurrentIndex(max(0, index))
+        self.type_combo.currentIndexChanged.connect(self._sync_platform_rows)
+        form.addRow("推送平台", self.type_combo)
+
+        self.feishu_input = QLineEdit(str(self._config.get("webhook_url_feishu") or ""))
+        self.feishu_input.setPlaceholderText("https://open.feishu.cn/open-apis/bot/v2/hook/…")
+        form.addRow("飞书地址", self.feishu_input)
+
+        self.dingtalk_input = QLineEdit(str(self._config.get("webhook_url_dingtalk") or ""))
+        self.dingtalk_input.setPlaceholderText("https://oapi.dingtalk.com/robot/send?access_token=…")
+        form.addRow("钉钉地址", self.dingtalk_input)
+
+        self.secret_input = QLineEdit(str(self._config.get("webhook_secret_dingtalk") or ""))
+        self.secret_input.setPlaceholderText("机器人启用加签时填写")
+        form.addRow("钉钉加签密钥", self.secret_input)
+        layout.addLayout(form)
+
+        tip = QLabel("首次打开某账号只建立基线，不会把历史未读当成新消息推；之后只推新出现的会话或未读变大。")
+        tip.setObjectName("cardNote")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.test_button = QPushButton("测试推送")
+        self.test_button.setObjectName("secondaryButton")
+        self.test_button.clicked.connect(self._test)
+        buttons.addWidget(self.test_button)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        save = QPushButton("保存")
+        save.setObjectName("primaryButton")
+        save.clicked.connect(self.accept)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+        self._sync_platform_rows()
+
+    def _sync_platform_rows(self) -> None:
+        kind = str(self.type_combo.currentData() or "none")
+        self.feishu_input.setEnabled(kind == "feishu")
+        self.dingtalk_input.setEnabled(kind == "dingtalk")
+        self.secret_input.setEnabled(kind == "dingtalk")
+
+    def _test(self) -> None:
+        ok, detail = notify.send_test(self.values())
+        show_floating_toast(
+            self, "测试推送成功" if ok else "测试推送失败：{}".format(detail),
+            "success" if ok else "warning",
+        )
+
+    def values(self) -> Dict[str, object]:
+        return {
+            "poll_seconds": int(self.poll_input.value()),
+            "sound_enabled": bool(self.sound_box.isChecked()),
+            "webhook_type": str(self.type_combo.currentData() or "none"),
+            "webhook_url_feishu": self.feishu_input.text().strip(),
+            "webhook_url_dingtalk": self.dingtalk_input.text().strip(),
+            "webhook_secret_dingtalk": self.secret_input.text().strip(),
+        }
+
 
 class MessageCenterPage(QWidget):
     """消息聚合：选账号 -> 右侧显示该账号的真实抖音私信页。"""
+
+    unread_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -35,6 +141,8 @@ class MessageCenterPage(QWidget):
         self._views: Dict[str, ChatEmbedView] = {}
         self._current_id = ""
         self._chat_profile_root: Optional[Path] = None
+        self._config: Dict[str, object] = {}
+        self._unread_total = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -72,9 +180,12 @@ class MessageCenterPage(QWidget):
         self.reload_button.setObjectName("secondaryButton")
         self.reload_button.clicked.connect(self._reload_current)
         top_row.addWidget(self.reload_button)
+        self.settings_button = QPushButton("提醒设置")
+        self.settings_button.setObjectName("secondaryButton")
+        self.settings_button.clicked.connect(self._open_settings)
+        top_row.addWidget(self.settings_button)
         self.close_button = QPushButton("关闭页面")
         self.close_button.setObjectName("secondaryButton")
-        self.close_button.setToolTip("关掉该账号的页面并释放内存；再选一次即可重开")
         self.close_button.clicked.connect(self._close_current)
         top_row.addWidget(self.close_button)
         root.addWidget(top_card)
@@ -135,14 +246,17 @@ class MessageCenterPage(QWidget):
         bottom.addStretch(1)
         root.addLayout(bottom)
 
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_once)
+
     # ------------------------------------------------------------------ 依赖
     def set_database(self, database) -> None:  # noqa: ANN001 - 与其它页面一致
         self._database = database
         try:
-            # 页面缓存放数据目录下，跟账号 profile 分开，避免互相影响
             self._chat_profile_root = Path(database.path).parent / "chat-profiles"
         except Exception:  # noqa: BLE001
             self._chat_profile_root = None
+        self._config = self._load_config()
         self.refresh_accounts()
 
     def set_credentials(self, credentials) -> None:  # noqa: ANN001
@@ -151,6 +265,7 @@ class MessageCenterPage(QWidget):
     def set_browser_executable(self, executable) -> None:  # noqa: ANN001 - 兼容旧调用
         return
 
+    # ------------------------------------------------------------------ 账号
     def refresh_accounts(self) -> None:
         if self._database is None:
             return
@@ -187,9 +302,10 @@ class MessageCenterPage(QWidget):
             "共 {} 个可用账号（未登录/停用的不显示）".format(enabled)
             if enabled else "还没有可用账号，请先去账号管理登录"
         )
-        self._update_footer()
+        self._emit_unread()
 
     def shutdown(self) -> None:
+        self._poll_timer.stop()
         for view in list(self._views.values()):
             view.deleteLater()
         self._views.clear()
@@ -243,7 +359,7 @@ class MessageCenterPage(QWidget):
         self.view_strip.layout().addWidget(view)
         view.show()
         self._set_status("已打开：{}".format(self._name_of(account_id)))
-        self._update_footer()
+        self._start_polling()
 
     def _create_view(self, account_id: str) -> Optional[ChatEmbedView]:
         if self._chat_profile_root is None:
@@ -260,7 +376,6 @@ class MessageCenterPage(QWidget):
         return view
 
     def _cookies_of(self, account_id: str) -> List[Dict[str, object]]:
-        """取该账号最新的 cookie（数据库里的 storage_state 注入到本页）。"""
         if self._database is None or self._credentials is None:
             return []
         account = next((item for item in self._accounts if item.id == account_id), None)
@@ -273,17 +388,18 @@ class MessageCenterPage(QWidget):
             return []
         try:
             state = self._credentials.decrypt_json(account.encrypted_storage_state) or {}
-        except Exception:  # noqa: BLE001 - 解不开就当没登录
+        except Exception:  # noqa: BLE001
             return []
         return list(state.get("cookies") or [])
 
     def _on_loaded(self, ok: bool, account_id: str) -> None:
         if account_id != self._current_id:
             return
+        self._set_status(
+            "已打开：{}".format(self._name_of(account_id)) if ok else "消息页加载失败，请点「刷新页面」重试"
+        )
         if ok:
-            self._set_status("已打开：{}".format(self._name_of(account_id)))
-        else:
-            self._set_status("消息页加载失败，请点「刷新页面」重试")
+            self._poll_once()
 
     def _reload_current(self) -> None:
         view = self._views.get(self._current_id)
@@ -298,9 +414,145 @@ class MessageCenterPage(QWidget):
             view.hide()
             view.deleteLater()
         self._current_id = ""
+        self._poll_timer.stop()
         self.host_hint.show()
         self._set_status("页面已关闭（再选一次即可重开，登录态不变）")
         self._update_footer()
+
+    # ------------------------------------------------------------------ 轮询
+    def _start_polling(self) -> None:
+        interval = int(self._config.get("poll_seconds") or 20)
+        self._poll_timer.start(max(5, interval) * 1000)
+
+    def _poll_once(self) -> None:
+        view = self._views.get(self._current_id)
+        if view is None:
+            return
+        view.read_conversations(self._on_conversations)
+
+    def _on_conversations(self, rows: List[Dict[str, object]]) -> None:
+        account_id = self._current_id
+        if not account_id or self._database is None:
+            return
+        if not rows:
+            self._set_status("未读到会话列表（页面可能还没加载完）")
+            return
+        prepared = [
+            {
+                "peer_key": str(row.get("name") or ""),
+                "name": str(row.get("name") or ""),
+                "snippet": str(row.get("snippet") or ""),
+                "unread": int(row.get("unread") or 0),
+            }
+            for row in rows
+            if str(row.get("name") or "").strip()
+        ]
+        try:
+            previous = self._database.load_message_center_state(account_id)
+        except Exception:  # noqa: BLE001
+            previous = {}
+        baseline = not previous
+        fresh: List[Dict[str, object]] = []
+        bumped: List[Dict[str, object]] = []
+        for row in prepared:
+            old = previous.get(str(row["peer_key"]))
+            if old is None:
+                fresh.append(row)
+            elif int(row["unread"]) > int(old.get("unread") or 0):
+                bumped.append(row)
+        try:
+            self._database.save_message_center_state(account_id, prepared)
+        except Exception:  # noqa: BLE001
+            pass
+        total = sum(int(row["unread"]) for row in prepared)
+        self._emit_unread()
+        self._set_status(
+            "已打开：{} · 未读 {} · 会话 {}".format(
+                self._name_of(account_id), total, len(prepared)
+            )
+        )
+        if baseline:
+            self._append_footer("首次打开该账号，已建立基线（{} 个会话）".format(len(prepared)))
+            return
+        changed = fresh + bumped
+        if not changed:
+            return
+        lines = []
+        for row in changed[:10]:
+            lines.append("· {}：{}".format(row["name"], row["snippet"] or "新消息"))
+        if len(changed) > 10:
+            lines.append("…另有 {} 个会话有变化".format(len(changed) - 10))
+        title = "{} 收到新私信（{} 个会话）".format(self._name_of(account_id), len(changed))
+        if self._config.get("sound_enabled"):
+            try:
+                from PySide6.QtWidgets import QApplication
+
+                QApplication.beep()
+            except Exception:  # noqa: BLE001 - 响不了也不能影响主流程
+                pass
+        if str(self._config.get("webhook_type") or "none") != "none":
+            ok, detail = notify.send_message(self._config, title, lines)
+            self._append_footer("推送{}：{}".format("成功" if ok else "失败", detail[:80]))
+        else:
+            self._append_footer(title)
+
+    def _emit_unread(self) -> None:
+        total = 0
+        if self._database is not None:
+            try:
+                total = int(self._database.message_center_unread_total())
+            except Exception:  # noqa: BLE001
+                total = 0
+        if total != self._unread_total:
+            self._unread_total = total
+            self.unread_changed.emit(total)
+        self._update_footer()
+
+    # ------------------------------------------------------------------ 设置
+    def _load_config(self) -> Dict[str, object]:
+        def get(key: str, default: str) -> str:
+            try:
+                return str(self._database.get_setting(key, default) or default)
+            except Exception:  # noqa: BLE001
+                return default
+
+        return {
+            "poll_seconds": int(get(_SETTING_POLL, "20") or 20),
+            "sound_enabled": get(_SETTING_SOUND, "1") == "1",
+            "webhook_type": get(_SETTING_WEBHOOK_TYPE, "none"),
+            "webhook_url_feishu": get(_SETTING_FEISHU, ""),
+            "webhook_url_dingtalk": get(_SETTING_DINGTALK, ""),
+            "webhook_secret_dingtalk": get(_SETTING_DINGTALK_SECRET, ""),
+        }
+
+    def _open_settings(self) -> None:
+        if self._database is None:
+            return
+        dialog = MessageCenterSettingsDialog(self._config, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        for key, name in (
+            (_SETTING_POLL, "poll_seconds"),
+            (_SETTING_SOUND, "sound_enabled"),
+            (_SETTING_WEBHOOK_TYPE, "webhook_type"),
+            (_SETTING_FEISHU, "webhook_url_feishu"),
+            (_SETTING_DINGTALK, "webhook_url_dingtalk"),
+            (_SETTING_DINGTALK_SECRET, "webhook_secret_dingtalk"),
+        ):
+            value = values.get(name)
+            if isinstance(value, bool):
+                text = "1" if value else "0"
+            else:
+                text = str(value)
+            try:
+                self._database.set_setting(key, text)
+            except Exception:  # noqa: BLE001
+                pass
+        self._config = self._load_config()
+        if self._current_id:
+            self._start_polling()
+        show_floating_toast(self, "提醒设置已保存", "success")
 
     # ------------------------------------------------------------------ 文案
     def showEvent(self, event) -> None:  # noqa: N802 - Qt
@@ -309,19 +561,29 @@ class MessageCenterPage(QWidget):
             account_id = str(self.account_combo.currentData() or "")
             if account_id:
                 self._show_account(account_id)
+        self._start_polling()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt
+        super().hideEvent(event)
+        self._poll_timer.stop()
 
     def _set_status(self, message: str) -> None:
         self.status_label.setText(str(message or ""))
-        self._update_footer()
 
-    def _update_footer(self) -> None:
-        self.footer_label.setText(
-            "已打开 {} 个消息页 · 切换账号不会重复登录".format(len(self._views))
+    def _append_footer(self, message: str) -> None:
+        self.footer_label.setText(str(message or ""))
+        self._update_footer(suffix=message)
+
+    def _update_footer(self, suffix: str = "") -> None:
+        text = "已打开 {} 个消息页 · 未读 {} · 切换账号不会重复登录".format(
+            len(self._views), self._unread_total
         )
+        if suffix:
+            text = "{} · {}".format(text, suffix)
+        self.footer_label.setText(text)
 
     def _name_of(self, account_id: str) -> str:
         for account in self._accounts:
             if account.id == account_id:
                 return account.display_name or account.nickname or account_id[:8]
         return account_id[:8]
-
