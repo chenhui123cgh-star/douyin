@@ -118,6 +118,48 @@ class MessageCenterNotifyTests(unittest.TestCase):
             self.page._on_account_clicked(item)
         self.assertEqual(switched, [second])
 
+    def test_build_network_proxy_variants(self):
+        """代理地址 → QNetworkProxy：空=直连、http/socks5 区分、带账号密码、非法直连。"""
+        from PySide6.QtNetwork import QNetworkProxy
+
+        from dyops.ui_message_center import build_network_proxy
+
+        self.assertEqual(
+            build_network_proxy("").type(), QNetworkProxy.ProxyType.NoProxy
+        )
+        http = build_network_proxy("127.0.0.1:7890")
+        self.assertEqual(http.type(), QNetworkProxy.ProxyType.HttpProxy)
+        self.assertEqual(http.hostName(), "127.0.0.1")
+        self.assertEqual(http.port(), 7890)
+
+        socks = build_network_proxy("socks5://10.0.0.2:1080")
+        self.assertEqual(socks.type(), QNetworkProxy.ProxyType.Socks5Proxy)
+        self.assertEqual(socks.port(), 1080)
+
+        auth = build_network_proxy("http://user:pass@1.2.3.4:8080")
+        self.assertEqual(auth.user(), "user")
+        self.assertEqual(auth.password(), "pass")
+
+        self.assertEqual(
+            build_network_proxy("这不是地址").type(), QNetworkProxy.ProxyType.NoProxy
+        )
+
+    def test_account_proxy_mode_monitors_only_current_account(self):
+        """跟随账号代理时只能监听当前账号（浏览器代理是全局的，多账号做不到）。"""
+        second = self.database.create_account(
+            "第二个号", b"state", AccountProfile(nickname="第二个号")
+        )
+        self.database.set_session_status(second, SessionStatus.VALID)
+        self.page.refresh_accounts()
+        self.page._current_id = self.account_id
+        self.page._config["background_monitor"] = True
+        self.page._config["monitor_limit"] = 4
+        self.page._config["proxy_mode"] = "account"
+        self.assertEqual(self.page._monitor_targets(), [self.account_id])
+
+        self.page._config["proxy_mode"] = "none"
+        self.assertGreaterEqual(len(self.page._monitor_targets()), 2)
+
     def test_monitor_targets_respect_limit_and_status(self):
         """后台监听只挑「启用 + 会话有效」的账号，且不超过上限。"""
         ids = []
@@ -139,6 +181,8 @@ class MessageCenterNotifyTests(unittest.TestCase):
 
         self.page._config["background_monitor"] = True
         self.page._config["monitor_limit"] = 3
+        # 跟随账号代理时只监听当前账号，这里验证的是「上限/有效性」本身
+        self.page._config["proxy_mode"] = "none"
         targets = self.page._monitor_targets()
         self.assertEqual(len(targets), 3)
         self.assertEqual(targets[0], self.account_id)

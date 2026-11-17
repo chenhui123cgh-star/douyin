@@ -475,6 +475,10 @@ class MainWindow(QMainWindow):
         self.message_center_page.set_database(database)
         # 内嵌页面靠注入该账号的最新 cookie 拿到登录态
         self.message_center_page.set_credentials(credentials)
+        # 聚合页跟随账号代理：用与浏览器服务同一套解析（含代理池/全局代理）
+        self.message_center_page.set_proxy_provider(
+            lambda account_id="": self.database.resolve_proxy_for_account(account_id)
+        )
         self.message_center_page.unread_changed.connect(self._on_message_center_unread)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),

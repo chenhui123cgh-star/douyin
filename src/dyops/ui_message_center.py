@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
 from . import message_center_notify as notify
 from .message_center_sound import SoundPlayer
 from .models import AccountRecord, SessionStatus
+from .proxy import parse as parse_proxy
 from .ui_common import show_floating_toast
 
 _STATUS_TEXT = {
@@ -24,6 +26,38 @@ _STATUS_TEXT = {
     SessionStatus.ERROR.value: "异常",
 }
 
+def build_network_proxy(raw: str) -> QNetworkProxy:
+    """把项目里的代理地址转成 Qt 的 QNetworkProxy（空串=直连）。
+
+    QtWebEngine 只认应用级代理（没有按 profile 设置的 API），所以这里返回的对象
+    会被 QNetworkProxy.setApplicationProxy 全局生效——也正因如此，跟随账号代理时
+    只能同时监听一个账号（多账号各代理不同做不到）。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
+    parsed = parse_proxy(text)
+    if not parsed:
+        return QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
+    server = str(parsed.get("server") or "")
+    scheme, _, hostport = server.partition("://")
+    host, _, port_text = hostport.rpartition(":")
+    try:
+        port = int(port_text)
+    except ValueError:
+        return QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
+    kind = (
+        QNetworkProxy.ProxyType.Socks5Proxy
+        if scheme.lower().startswith("socks")
+        else QNetworkProxy.ProxyType.HttpProxy
+    )
+    proxy = QNetworkProxy(kind, host, port)
+    if parsed.get("username"):
+        proxy.setUser(str(parsed.get("username")))
+        proxy.setPassword(str(parsed.get("password") or ""))
+    return proxy
+
+
 _SETTING_POLL = "mc_poll_seconds"
 _SETTING_SOUND = "mc_sound_enabled"
 _SETTING_SOUND_FILE = "mc_sound_file"
@@ -33,6 +67,8 @@ _SETTING_DINGTALK = "mc_webhook_url_dingtalk"
 _SETTING_DINGTALK_SECRET = "mc_webhook_secret_dingtalk"
 _SETTING_BACKGROUND = "mc_background_monitor"
 _SETTING_LIMIT = "mc_monitor_limit"
+_SETTING_PROXY_MODE = "mc_proxy_mode"
+_SETTING_PROXY_CUSTOM = "mc_proxy_custom"
 
 
 class _AccountRow(QWidget):
@@ -91,6 +127,22 @@ class MessageCenterSettingsDialog(QDialog):
         self.limit_input.setValue(int(self._config.get("monitor_limit") or 4))
         form.addRow("监听账号上限", self.limit_input)
 
+        self.proxy_combo = QComboBox()
+        for value, label in (
+            ("account", "跟随当前账号"),
+            ("none", "不使用代理"),
+            ("custom", "指定代理"),
+        ):
+            self.proxy_combo.addItem(label, value)
+        index = self.proxy_combo.findData(str(self._config.get("proxy_mode") or "account"))
+        self.proxy_combo.setCurrentIndex(max(0, index))
+        self.proxy_combo.currentIndexChanged.connect(self._sync_platform_rows)
+        form.addRow("代理", self.proxy_combo)
+
+        self.proxy_input = QLineEdit(str(self._config.get("proxy_custom") or ""))
+        self.proxy_input.setPlaceholderText("http://user:pass@host:port 或 socks5://host:port")
+        form.addRow("指定代理地址", self.proxy_input)
+
         self.sound_box = QCheckBox("有新私信时播放提示音")
         self.sound_box.setChecked(bool(self._config.get("sound_enabled")))
         form.addRow("声音提醒", self.sound_box)
@@ -131,8 +183,13 @@ class MessageCenterSettingsDialog(QDialog):
         form.addRow("钉钉加签密钥", self.secret_input)
         layout.addLayout(form)
 
-        tip = QLabel("首次打开某账号只建立基线，之后只推新会话或未读变大。")
+        tip = QLabel(
+            "首次打开某账号只建立基线，之后只推新会话或未读变大。\n"
+            "浏览器代理是全局的：选「跟随当前账号」时只能同时监听当前账号（保证 IP 与该账号一致）；"
+            "要多账号后台监听请选「不使用代理」或「指定代理」（共用同一个出口）。"
+        )
         tip.setObjectName("cardNote")
+        tip.setWordWrap(True)
         layout.addWidget(tip)
 
         buttons = QHBoxLayout()
@@ -153,6 +210,8 @@ class MessageCenterSettingsDialog(QDialog):
         self._sync_platform_rows()
 
     def _sync_platform_rows(self) -> None:
+        mode = str(self.proxy_combo.currentData() or "account")
+        self.proxy_input.setEnabled(mode == "custom")
         kind = str(self.type_combo.currentData() or "none")
         self.feishu_input.setEnabled(kind == "feishu")
         self.dingtalk_input.setEnabled(kind == "dingtalk")
@@ -189,6 +248,8 @@ class MessageCenterSettingsDialog(QDialog):
             "poll_seconds": int(self.poll_input.value()),
             "background_monitor": bool(self.background_box.isChecked()),
             "monitor_limit": int(self.limit_input.value()),
+            "proxy_mode": str(self.proxy_combo.currentData() or "account"),
+            "proxy_custom": self.proxy_input.text().strip(),
             "sound_enabled": bool(self.sound_box.isChecked()),
             "sound_file": self.sound_input.text().strip(),
             "webhook_type": str(self.type_combo.currentData() or "none"),
@@ -215,6 +276,9 @@ class MessageCenterPage(QWidget):
         self._config: Dict[str, object] = {}
         self._unread_total = 0
         self._player = SoundPlayer()
+        self._proxy_provider = None
+        self._applied_proxy = ""
+        self._proxy_desc = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -278,6 +342,10 @@ class MessageCenterPage(QWidget):
             self._chat_profile_root = None
         self._config = self._load_config()
         self.refresh_accounts()
+
+    def set_proxy_provider(self, provider) -> None:  # noqa: ANN001
+        """注入「按账号取代理」的回调（callable(account_id) -> 地址字符串）。"""
+        self._proxy_provider = provider
 
     def set_credentials(self, credentials) -> None:  # noqa: ANN001
         self._credentials = credentials
@@ -360,17 +428,57 @@ class MessageCenterPage(QWidget):
         self._current_id = ""
 
     # ------------------------------------------------------------------ 页面
+    def _proxy_for_account(self, account_id: str) -> str:
+        mode = str(self._config.get("proxy_mode") or "account")
+        if mode == "none":
+            return ""
+        if mode == "custom":
+            return str(self._config.get("proxy_custom") or "")
+        if self._proxy_provider is None:
+            return ""
+        try:
+            return str(self._proxy_provider(account_id) or "").strip()
+        except Exception:  # noqa: BLE001 - 取代理失败按直连处理，页面照常打开
+            return ""
+
+    def _apply_proxy(self, account_id: str) -> tuple:
+        """把该账号的代理设成应用级代理（QtWebEngine 只支持全局）。
+
+        返回 (给人看的描述, 代理是否发生变化)；变化时调用方需要重载页面，
+        否则页面还在用旧代理的连接。
+        """
+        raw = self._proxy_for_account(account_id)
+        proxy = build_network_proxy(raw)
+        try:
+            QNetworkProxy.setApplicationProxy(proxy)
+        except Exception:  # noqa: BLE001 - 设不上就保持原样，不阻断页面
+            return "代理设置失败", False
+        changed = raw != self._applied_proxy
+        self._applied_proxy = raw
+        if not raw:
+            desc = "代理：直连"
+        elif proxy.type() == QNetworkProxy.ProxyType.NoProxy:
+            desc = "代理地址无效，已按直连打开"
+        else:
+            desc = "代理：{}".format(raw)
+        self._proxy_desc = desc
+        return desc, changed
+
     def _show_account(self, account_id: str) -> None:
+        proxy_desc, proxy_changed = self._apply_proxy(account_id)
         self._current_id = account_id
         view = self._ensure_view(account_id)
         if view is None:
             return
+        if proxy_changed:
+            # 代理是进程级设置：已经加载过的页面必须重载才会走新出口
+            view.refresh()
         self.host_hint.hide()
         self.view_stack.setCurrentWidget(view)
         self._select_row(account_id)
         self._sync_monitors()
         self._start_polling()
-        self._update_footer()
+        self._append_footer(proxy_desc)
 
     def _ensure_view(self, account_id: str) -> Optional[object]:
         view = self._views.get(account_id)
@@ -433,6 +541,10 @@ class MessageCenterPage(QWidget):
         targets: List[str] = []
         if self._current_id:
             targets.append(self._current_id)
+        if str(self._config.get("proxy_mode") or "account") == "account":
+            # 代理是全局的：同时监听多个账号就只能共用一个出口，
+            # 所以「跟随账号代理」模式下只监听当前账号，保证 IP 与该账号一致。
+            return targets
         if not self._config.get("background_monitor"):
             return targets
         limit = max(1, int(self._config.get("monitor_limit") or 4))
@@ -545,6 +657,8 @@ class MessageCenterPage(QWidget):
             "poll_seconds": int(get(_SETTING_POLL, "20") or 20),
             "background_monitor": get(_SETTING_BACKGROUND, "1") == "1",
             "monitor_limit": int(get(_SETTING_LIMIT, "4") or 4),
+            "proxy_mode": get(_SETTING_PROXY_MODE, "account"),
+            "proxy_custom": get(_SETTING_PROXY_CUSTOM, ""),
             "sound_enabled": get(_SETTING_SOUND, "1") == "1",
             "sound_file": get(_SETTING_SOUND_FILE, ""),
             "webhook_type": get(_SETTING_WEBHOOK_TYPE, "none"),
@@ -564,6 +678,8 @@ class MessageCenterPage(QWidget):
             (_SETTING_POLL, "poll_seconds"),
             (_SETTING_BACKGROUND, "background_monitor"),
             (_SETTING_LIMIT, "monitor_limit"),
+            (_SETTING_PROXY_MODE, "proxy_mode"),
+            (_SETTING_PROXY_CUSTOM, "proxy_custom"),
             (_SETTING_SOUND, "sound_enabled"),
             (_SETTING_SOUND_FILE, "sound_file"),
             (_SETTING_WEBHOOK_TYPE, "webhook_type"),
@@ -578,6 +694,12 @@ class MessageCenterPage(QWidget):
             except Exception:  # noqa: BLE001
                 pass
         self._config = self._load_config()
+        if self._current_id:
+            proxy_desc, proxy_changed = self._apply_proxy(self._current_id)
+            view = self._views.get(self._current_id)
+            if proxy_changed and view is not None:
+                view.refresh()
+            self._append_footer(proxy_desc)
         self._sync_monitors()
         if self._current_id:
             self._start_polling()
@@ -602,6 +724,8 @@ class MessageCenterPage(QWidget):
 
     def _update_footer(self, suffix: str = "") -> None:
         text = "监听 {} 个账号 · 未读 {}".format(len(self._monitor_targets()), self._unread_total)
+        if self._proxy_desc:
+            text = "{} · {}".format(text, self._proxy_desc)
         if suffix:
             text = "{} · {}".format(text, suffix)
         self.footer_label.setText(text)
