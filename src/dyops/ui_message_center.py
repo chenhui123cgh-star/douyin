@@ -4,12 +4,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import message_center_notify as notify
@@ -70,6 +71,85 @@ def build_network_proxy(raw: str) -> QNetworkProxy:
         proxy.setUser(str(parsed.get("username")))
         proxy.setPassword(str(parsed.get("password") or ""))
     return proxy
+
+
+class _AccountRow(QWidget):
+    """左栏账号行：圆形头像（昵称首字）+ 名称 + 未读胶囊。"""
+
+    def __init__(self, name: str, unread: int, avatar_path: str = "",
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(40)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(8)
+        self.avatar = QLabel()
+        self.avatar.setObjectName("mcAvatar")
+        self.avatar.setFixedSize(26, 26)
+        self.avatar.setPixmap(_avatar_pixmap(name, 26, avatar_path))
+        layout.addWidget(self.avatar)
+        self.name_label = QLabel(name)
+        self.name_label.setObjectName("mcAccountName")
+        layout.addWidget(self.name_label, 1)
+        self.badge = QLabel(str(unread))
+        self.badge.setObjectName("mcAccountBadge")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.setVisible(unread > 0)
+        layout.addWidget(self.badge)
+        self.setToolTip("{}（未读 {}）".format(name, unread) if unread else name)
+
+    def set_unread(self, unread: int) -> None:
+        self.badge.setText(str(unread))
+        self.badge.setVisible(unread > 0)
+        name = self.name_label.text()
+        self.setToolTip("{}（未读 {}）".format(name, unread) if unread else name)
+
+
+_AVATAR_COLORS = (
+    "#2563eb", "#0f8a5f", "#a9600a", "#7c3aed",
+    "#0891b2", "#c0392b", "#4b5563", "#0d7fa8",
+)
+
+
+def _avatar_pixmap(name: str, size: int, avatar_path: str = ""):
+    """按昵称生成一个固定配色的人形剪影头像（不用首字，也不请求网络）。"""
+    from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPixmap
+
+    if avatar_path:
+        cached = QPixmap(avatar_path)
+        if not cached.isNull():
+            rounded = QPixmap(size, size)
+            rounded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(rounded)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            path = QPainterPath()
+            path.addEllipse(0, 0, size, size)
+            painter.setClipPath(path)
+            scaled = cached.scaled(
+                size, size,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            painter.drawPixmap(0, 0, scaled)
+            painter.end()
+            return rounded
+
+    index = sum(ord(char) for char in str(name or "")) % len(_AVATAR_COLORS)
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(QColor(_AVATAR_COLORS[index])))
+    painter.drawEllipse(0, 0, size, size)
+    painter.setBrush(QBrush(QColor(255, 255, 255, 235)))
+    head = size * 0.30
+    painter.drawEllipse((size - head) / 2, size * 0.20, head, head)
+    body = QPainterPath()
+    body.addRoundedRect(size * 0.20, size * 0.56, size * 0.60, size * 0.44, size * 0.28, size * 0.28)
+    painter.drawPath(body)
+    painter.end()
+    return pixmap
 
 
 class MessageCenterSettingsDialog(QDialog):
@@ -255,6 +335,8 @@ class MessageCenterPage(QWidget):
         self._applied_proxy = ""
         self._proxy_desc = ""
         self._unread_by_account: Dict[str, int] = {}
+        self._avatar_root: Optional[Path] = None
+        self._avatar_tried: set = set()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -265,7 +347,10 @@ class MessageCenterPage(QWidget):
         title = QLabel("消息聚合")
         title.setObjectName("pageTitle")
         head.addWidget(title)
-        head.addSpacing(12)
+        head.addSpacing(14)
+        current_label = QLabel("当前账号")
+        current_label.setObjectName("fieldLabel")
+        head.addWidget(current_label)
         self.account_combo = QComboBox()
         self.account_combo.setMinimumWidth(240)
         self.account_combo.currentIndexChanged.connect(self._on_combo_changed)
@@ -282,9 +367,36 @@ class MessageCenterPage(QWidget):
         head.addWidget(self.settings_button)
         root.addLayout(head)
 
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        side_card = QFrame()
+        side_card.setObjectName("card")
+        side_card.setFixedWidth(196)
+        side_layout = QVBoxLayout(side_card)
+        side_layout.setContentsMargins(8, 8, 8, 8)
+        side_layout.setSpacing(6)
+        self.account_search = QLineEdit()
+        self.account_search.setPlaceholderText("搜索账号")
+        self.account_search.setClearButtonEnabled(True)
+        self.account_search.textChanged.connect(lambda _text: self._rebuild_account_list())
+        side_layout.addWidget(self.account_search)
+        self.account_list = QListWidget()
+        self.account_list.setObjectName("mcAccounts")
+        self.account_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.account_list.viewport().setAutoFillBackground(False)
+        self.account_list.setStyleSheet("QListWidget{background:transparent;border:none;}")
+        self.account_list.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account_list.itemClicked.connect(self._on_account_clicked)
+        side_layout.addWidget(self.account_list, 1)
+        self.account_count = QLabel("")
+        self.account_count.setObjectName("cardNote")
+        side_layout.addWidget(self.account_count)
+        body.addWidget(side_card, 0)
+
         self.host = QWidget()
         self.host.setObjectName("mcHost")
-        self.host.setMinimumSize(420, 320)
+        self.host.setMinimumSize(560, 320)
         host_layout = QVBoxLayout(self.host)
         host_layout.setContentsMargins(0, 0, 0, 0)
         self.view_stack = QStackedWidget()
@@ -295,7 +407,8 @@ class MessageCenterPage(QWidget):
         self.overlay.setParent(self.host)
         self.overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.overlay.hide()
-        root.addWidget(self.host, 1)
+        body.addWidget(self.host, 1)
+        root.addLayout(body, 1)
 
         self.footer_label = QLabel("")
         self.footer_label.setObjectName("cardNote")
@@ -309,8 +422,10 @@ class MessageCenterPage(QWidget):
         self._database = database
         try:
             self._chat_profile_root = Path(database.path).parent / "chat-profiles"
+            self._avatar_root = Path(database.path).parent / "avatars"
         except Exception:  # noqa: BLE001
             self._chat_profile_root = None
+            self._avatar_root = None
         self._config = self._load_config()
         self.refresh_accounts()
 
@@ -359,6 +474,7 @@ class MessageCenterPage(QWidget):
             if index >= 0:
                 self.account_combo.setCurrentIndex(index)
         self.account_combo.blockSignals(False)
+        self._rebuild_account_list()
         if not self.account_combo.count():
             self._show_overlay("没有可用账号，先去账号管理登录")
 
@@ -366,6 +482,91 @@ class MessageCenterPage(QWidget):
         name = account.display_name or account.nickname or account.id[:8]
         unread = int(self._unread_by_account.get(account.id, 0))
         return "{}　未读 {}".format(name, unread) if unread else name
+
+    def _rebuild_account_list(self) -> None:
+        """按搜索词过滤后重建左栏（头像/名称/未读）。"""
+        keyword = self.account_search.text().strip().lower() if hasattr(self, "account_search") else ""
+        current = self._current_id
+        self.account_list.blockSignals(True)
+        self.account_list.clear()
+        shown = 0
+        for account in self._usable_accounts():
+            name = account.display_name or account.nickname or account.id[:8]
+            if keyword and keyword not in name.lower() and keyword not in str(account.id).lower():
+                continue
+            shown += 1
+            widget = _AccountRow(
+                name, int(self._unread_by_account.get(account.id, 0)),
+                self._avatar_file(account.id),
+            )
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            item = QListWidgetItem(self.account_list)
+            item.setData(Qt.ItemDataRole.UserRole, account.id)
+            item.setSizeHint(QSize(180, 42))
+            self.account_list.addItem(item)
+            self.account_list.setItemWidget(item, widget)
+            if account.id == current:
+                self.account_list.setCurrentItem(item)
+        self.account_list.blockSignals(False)
+        total = len(self._usable_accounts())
+        self.account_count.setText(
+            "共 {} 个账号".format(total) if not keyword
+            else "匹配 {} / 共 {} 个".format(shown, total)
+        )
+
+    def _avatar_file(self, account_id: str) -> str:
+        if self._avatar_root is None:
+            return ""
+        path = self._avatar_root / "{}.img".format(account_id)
+        return str(path) if path.exists() else ""
+
+    def _ensure_avatar(self, account_id: str) -> None:
+        """没有本地头像就取一次：调 /user/profile/other，下载后缓存到 data/avatars。"""
+        if self._avatar_root is None or account_id in self._avatar_tried:
+            return
+        if self._avatar_file(account_id):
+            return
+        view = self._views.get(account_id)
+        account = next((item for item in self._accounts if item.id == account_id), None)
+        sec_uid = str(getattr(account, "sec_uid", "") or "") if account else ""
+        if view is None or not sec_uid:
+            return
+        self._avatar_tried.add(account_id)
+        view.fetch_self_avatar(
+            sec_uid, lambda url, account_id=account_id: self._on_avatar_url(account_id, url)
+        )
+
+    def _on_avatar_url(self, account_id: str, url: str) -> None:
+        if not url or self._avatar_root is None:
+            return
+        try:
+            import urllib.request
+
+            self._avatar_root.mkdir(parents=True, exist_ok=True)
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.douyin.com/"}
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = response.read()
+            if payload:
+                (self._avatar_root / "{}.img".format(account_id)).write_bytes(payload)
+                self._rebuild_account_list()
+        except Exception:  # noqa: BLE001 - 取头像失败就继续用剪影
+            pass
+
+    def _on_account_clicked(self, item: QListWidgetItem) -> None:
+        account_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+        if account_id and account_id != self._current_id:
+            self._show_account(account_id)
+
+    def _select_row(self, account_id: str) -> None:
+        for row in range(self.account_list.count()):
+            item = self.account_list.item(row)
+            if item and str(item.data(Qt.ItemDataRole.UserRole) or "") == account_id:
+                self.account_list.blockSignals(True)
+                self.account_list.setCurrentRow(row)
+                self.account_list.blockSignals(False)
+                return
 
     def _refresh_combo_texts(self) -> None:
         try:
@@ -377,6 +578,12 @@ class MessageCenterPage(QWidget):
                 self.account_combo.blockSignals(True)
                 self.account_combo.setItemText(index, self._combo_text(account))
                 self.account_combo.blockSignals(False)
+        for row in range(self.account_list.count()):
+            item = self.account_list.item(row)
+            widget = self.account_list.itemWidget(item) if item else None
+            if isinstance(widget, _AccountRow) and item is not None:
+                account_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                widget.set_unread(int(self._unread_by_account.get(account_id, 0)))
 
     # ------------------------------------------------------------------ 页面
     def _on_combo_changed(self, index: int) -> None:
@@ -387,7 +594,6 @@ class MessageCenterPage(QWidget):
     def _show_account(self, account_id: str) -> None:
         proxy_desc, proxy_changed = self._apply_proxy(account_id)
         self._current_id = account_id
-        self._show_overlay("正在打开：{}".format(self._name_of(account_id)))
         # 先建视图并切到前台，再开始加载：QWebEngineView 在隐藏状态下创建时
         # 拿不到可用表面，加载完也可能一片黑（实测第二账号切换后黑屏）。
         view, created = self._ensure_view(account_id, load=False)
@@ -395,11 +601,23 @@ class MessageCenterPage(QWidget):
             return
         self.view_stack.setCurrentWidget(view)
         view.show()
-        if created:
-            view.open_chat()
-        elif proxy_changed:
-            # 代理是进程级设置：已加载过的页面必须重载才会走新出口
-            view.refresh()
+        if created or proxy_changed:
+            self._show_overlay("正在打开：{}".format(self._name_of(account_id)))
+            if created:
+                view.open_chat()
+            else:
+                # 代理是进程级设置：已加载过的页面必须重载才会走新出口
+                view.refresh()
+        else:
+            # 已经加载过的页面（例如启动预热时载入过）：不会再有 loadFinished，
+            # 必须主动撤掉遮罩，否则会一直停在「正在打开」。
+            self._hide_overlay()
+            # 预热是在「窗口透明」时创建的，合成表面没被真正绘制过，
+            # 直接显示会是一片黑（实测）；隐藏再显示可以强制它重新合成一帧。
+            view.hide()
+            view.show()
+            view.update()
+        self._select_row(account_id)
         self._sync_monitors()
         self._start_polling()
         self._update_footer()
@@ -455,6 +673,7 @@ class MessageCenterPage(QWidget):
         if account_id != self._current_id:
             return
         if ok:
+            self._ensure_avatar(account_id)
             self._hide_overlay()
             self._append_footer("已打开：{}".format(self._name_of(account_id)))
             self._poll_once()

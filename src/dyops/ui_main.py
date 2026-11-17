@@ -2873,6 +2873,51 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 清理失败也不能影响界面恢复
             pass
 
+    def prewarm_message_center(self, budget_ms: int = 8000) -> None:
+        """在窗口还看不见的时候把 WebEngine 初始化掉，避免首次点开消息聚合时重建窗口。
+
+        实测（Qt 6.6.3）：窗口显示后再首次创建 WebEngine 控件，Qt 必须把顶层窗口
+        切成 OpenGL 合成，会重建原生句柄（任务栏按钮跟着闪一下）。把这一步挪到
+        「窗口透明度 0」期间做，用户就看不到重建过程。
+        """
+        page = self.message_center_page
+        try:
+            usable = page._usable_accounts()
+        except Exception:  # noqa: BLE001 - 预热失败不能拦住启动
+            return
+        if not usable:
+            return
+        import time as _time
+
+        original = self.stack.currentWidget()
+        was_visible = self.isVisible()
+        self.setWindowOpacity(0.0)
+        if not was_visible:
+            self.show()
+        QApplication.processEvents()
+        self.stack.setCurrentWidget(page)
+        QApplication.processEvents()
+        try:
+            page._show_account(usable[0].id)
+        except Exception:  # noqa: BLE001
+            pass
+        # 只要「视图已经显示过一次」就够：原生窗口重建发生在这一步，
+        # 页面内容可以等用户真正点开时再慢慢加载，不必阻塞启动。
+        deadline = _time.monotonic() + budget_ms / 1000.0
+        settle = 0.0
+        while _time.monotonic() < deadline:
+            QApplication.processEvents()
+            if page._views.get(page._current_id) is not None:
+                settle += 0.02
+                if settle >= 0.35:
+                    break
+            _time.sleep(0.02)
+        QApplication.processEvents()
+        if original is not None:
+            self.stack.setCurrentWidget(original)
+        self.setWindowOpacity(1.0)
+        QApplication.processEvents()
+
     def _message_center_unread(self) -> int:
         """消息聚合的未读合计（读库，页面刷新后由信号推送最新值）。"""
         try:

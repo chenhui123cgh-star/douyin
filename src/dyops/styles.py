@@ -560,6 +560,45 @@ QFrame#collectionControls {
     outline: none;
 }
 
+#mcAccounts::item {
+    border-radius: 10px;
+    margin-bottom: 4px;
+}
+
+#mcAccounts::item:hover {
+    background: rgba(37, 99, 235, 0.08);
+}
+
+#mcAccounts::item:selected {
+    background: rgba(37, 99, 235, 0.20);
+}
+
+#mcAvatar {
+    background: rgba(37, 99, 235, 0.14);
+    color: #1d4ed8;
+    border-radius: 13px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+#mcAccountName {
+    background: transparent;
+    color: #1b3350;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+#mcAccountBadge {
+    background: #dc2626;
+    color: #ffffff;
+    border-radius: 8px;
+    min-width: 16px;
+    max-height: 16px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 0 4px;
+}
+
 #mcOverlay {
     background: #ffffff;
     color: #647b99;

@@ -529,6 +529,7 @@ def main() -> int:
         QTimer.singleShot(3600000, _hourly_update_check)
 
     # 账号信息、套餐标签、有效期都回填完再显示窗口，避免主界面先露出空账号占位。
+    window.prewarm_message_center()  # 窗口不可见时先把 WebEngine 起起来
     window.show()
     _bind_activation(activation_server, window)
     return app.exec()
