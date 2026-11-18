@@ -548,18 +548,16 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 12)  # 新增「直播间截流」后为 12
+            self.assertEqual(window.stack.count(), 11)
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
             # 「消息聚合」放在「账号管理」下面，其后的页面整体后移一位
             self.assertEqual(window.stack.widget(2), window.message_center_page)
             self.assertEqual(window.stack.widget(3), window.video_page)
             self.assertEqual(window.stack.widget(4), window.comment_page)
-            # 「直播间截流」插在评论采集后面，其后页面整体后移一位
-            self.assertEqual(window.stack.widget(5), window.live_page)
-            self.assertEqual(window.stack.widget(6), window.private_message_page)
-            self.assertEqual(window.stack.widget(7), window.private_message_content_page)
-            self.assertEqual(window.stack.widget(8), window.auto_reply_page)
-            self.assertEqual(window.stack.widget(9), window.nurture_page)
+            self.assertEqual(window.stack.widget(5), window.private_message_page)
+            self.assertEqual(window.stack.widget(6), window.private_message_content_page)
+            self.assertEqual(window.stack.widget(7), window.auto_reply_page)
+            self.assertEqual(window.stack.widget(8), window.nurture_page)
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
             self.assertIn("私信内容", [button.text() for button in window.nav_buttons])

@@ -599,15 +599,6 @@ QFrame#collectionControls {
     padding: 0 4px;
 }
 
-#liveLog {
-    background: #f6faff;
-    border: 1px solid #d8e5f5;
-    border-radius: 10px;
-    color: #324b66;
-    font-family: "Consolas", "Microsoft YaHei UI";
-    font-size: 12px;
-    padding: 6px 8px;
-}
 
 #mcOverlay {
     background: #ffffff;
