@@ -3140,6 +3140,7 @@ class EdgeBrowserService:
         executable: Path,
         storage_state: Optional[Dict[str, Any]],
         account_id: Optional[str],
+        proxy: str = "",
     ):
         """按账号持久化浏览器 profile，返回 ``(context, 是否首次使用)``。
 
@@ -3154,7 +3155,7 @@ class EdgeBrowserService:
         profile_dir = self._persistent_profile_dir(account_id)
         first_time = not profile_dir.exists() or not any(profile_dir.iterdir())
         profile_dir.mkdir(parents=True, exist_ok=True)
-        options = self.launch_options(executable, True)
+        options = self.launch_options(executable, True, proxy)
         options.update({
             "user_data_dir": str(profile_dir),
             "viewport": {
