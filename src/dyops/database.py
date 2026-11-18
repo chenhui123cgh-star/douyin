@@ -809,8 +809,16 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             )
             connection.commit()
 
-    def delete_live_rooms(self, room_ids: Optional[Sequence[str]] = None) -> None:
-        """删除直播间（连带其采集结果）；room_ids 为空 = 删除全部。"""
+    def delete_live_rooms(
+        self, room_ids: Optional[Sequence[str]] = None, allow_all: bool = False
+    ) -> None:
+        """删除直播间（连带其采集结果）。
+
+        room_ids 为空**不再等于删除全部**：必须显式传 allow_all=True，
+        避免调用方漏参数把整张表清空（实机联调时踩过）。
+        """
+        if not room_ids and not allow_all:
+            return
         with self.connect() as connection:
             if room_ids:
                 keys = [str(item) for item in room_ids]
@@ -941,7 +949,12 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             connection.commit()
             return int(cursor.rowcount or 0)
 
-    def delete_live_commenters(self, ids: Optional[Sequence[int]] = None) -> None:
+    def delete_live_commenters(
+        self, ids: Optional[Sequence[int]] = None, allow_all: bool = False
+    ) -> None:
+        """删除采集结果；ids 为空时必须 allow_all=True 才会清空整表。"""
+        if not ids and not allow_all:
+            return
         with self.connect() as connection:
             if ids:
                 keys = [int(item) for item in ids]
