@@ -916,6 +916,31 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             connection.commit()
             return int(cursor.rowcount or 0)
 
+    def update_live_commenter_identity(
+        self, room_id: str, nickname: str, sec_uid: str = "", ip_label: str = ""
+    ) -> int:
+        """补身份：把 secUid / IP 属地写回采集结果（补 IP 时顺带拿到 secUid）。"""
+        assignments = []
+        values: List[object] = []
+        if sec_uid:
+            assignments.append("sec_uid = ?")
+            values.append(str(sec_uid))
+        if ip_label:
+            assignments.append("ip_label = ?")
+            values.append(str(ip_label))
+        if not assignments:
+            return 0
+        values.extend([str(room_id or ""), str(nickname or "")])
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE live_commenters SET {} WHERE room_id = ? AND nickname = ?".format(
+                    ", ".join(assignments)
+                ),
+                values,
+            )
+            connection.commit()
+            return int(cursor.rowcount or 0)
+
     def delete_live_commenters(self, ids: Optional[Sequence[int]] = None) -> None:
         with self.connect() as connection:
             if ids:
