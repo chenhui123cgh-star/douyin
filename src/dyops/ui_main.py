@@ -77,6 +77,7 @@ from .avatars import AvatarService
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
+from .ui_live import LivePage
 from .ui_guide import GuidePage
 from .ui_message_center import MessageCenterPage
 from .ui_nurture import NurturePage
@@ -450,6 +451,10 @@ class MainWindow(QMainWindow):
         self.video_page = VideoCollectionPage(keyword_suggester=self._suggest_keywords)
         self.comment_page = CommentCollectionPage()
         self.comment_page.set_database(database)
+        self.live_page = LivePage()
+        self.live_page.set_database(database)
+        self.live_page.set_browser_service(self.browser_service)
+        self.live_page.push_requested.connect(self.push_live_rows)
         self.private_message_page = PrivateMessagePage()
         self.private_message_page.set_database(database)
         self.private_message_content_page = PrivateMessageContentPage()
@@ -492,6 +497,7 @@ class MainWindow(QMainWindow):
             ("消息聚合", self.message_center_page),
             ("视频采集", self.video_page),
             ("评论采集", self.comment_page),
+            ("直播间截流", self.live_page),
             ("私信任务", self.private_message_page),
             ("私信内容", self.private_message_content_page),
             ("自动回复", self.auto_reply_page),
@@ -1034,6 +1040,7 @@ class MainWindow(QMainWindow):
         self.video_page.set_accounts(accounts)
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
+        self.live_page.set_accounts(accounts)
         self._refresh_nav_badges()
 
     def _refresh_nav_badges(self) -> None:
@@ -1098,6 +1105,27 @@ class MainWindow(QMainWindow):
         # 整表渲染后重置增量游标，保证后续只取变化的行
         self._comment_cursor_rowid = self.database.comment_change_marker()[0]
         self._pending_profile_secs = set()
+
+    def push_live_rows(self, rows: object) -> None:
+        """直播间采集结果 → 私信任务目标（复用评论采集那条推送链）。"""
+        if not isinstance(rows, list) or not rows:
+            return
+        payload = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            payload.append({
+                "nickname": str(row.get("nickname") or ""),
+                "uid": str(row.get("uid") or ""),
+                "sec_uid": str(row.get("sec_uid") or ""),
+                "unique_id": "",
+                "aweme_id": "",
+                "ip_label": str(row.get("ip_label") or ""),
+            })
+        if not payload:
+            return
+        self.push_comments_to_private_message(payload)
+        self.live_page.append_log("已推送 {} 条到私信任务".format(len(payload)))
 
     def push_comments_to_private_message(self, rows: object) -> None:
         if not isinstance(rows, list):
@@ -1274,6 +1302,10 @@ class MainWindow(QMainWindow):
         if not isinstance(payload, dict):
             return
         # 自动回复走独立槽位：主任务（采集/私信）在跑时也允许启动，两边并行。
+        try:
+            self.live_page.shutdown()
+        except Exception:  # noqa: BLE001 - 关闭时不能因为清理失败卡住退出
+            pass
         if self.auto_reply_worker and self.auto_reply_worker.isRunning():
             self._reject_busy(self.auto_reply_page, "自动回复")
             return

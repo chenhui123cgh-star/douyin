@@ -307,6 +307,102 @@ def recommend_keywords(
     return keywords
 
 
+def classify_marketing_nicknames(
+    nicknames: List[str], config: Dict[str, str], timeout: float = 40.0
+) -> List[str]:
+    """让 AI 判断哪些昵称带营销/广告属性；返回被判营销的昵称列表。
+
+    失败抛 AIError，调用方自行回退到纯规则筛选（不允许因为 AI 挂了就不干活）。
+    """
+    names = [str(name).strip() for name in (nicknames or []) if str(name).strip()]
+    if not names:
+        return []
+    model = str(config.get("model") or DEFAULT_MODEL)
+    system = (
+        "你是账号筛选助手。判断抖音昵称是否带营销/广告/商家属性："
+        "包含店铺名、品牌名、销售/代理/批发/回收/维修/招生/加盟/团购/优惠/客服/官方/旗舰等，"
+        "或明显是商家客服号。生活化的人名/昵称不算营销号。"
+        "只输出 JSON，形如 {\"marketing\": [\"昵称1\", \"昵称2\"]}，不要解释。"
+    )
+    user = "待判断昵称：\n" + "\n".join("- {}".format(name) for name in names[:60])
+    response = _post_chat(
+        config,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0,
+            "max_tokens": 800,
+            "stream": False,
+        },
+        timeout,
+    )
+    _raise_for_http(response)
+    try:
+        payload = response.json()
+        content = str(payload["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise AIError("AI 返回格式异常") from error
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        text = text.split("\n", 1)[-1] if "\n" in text else text
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        text = text[start:end + 1]
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    raw = data.get("marketing") or data.get("names") or []
+    if not isinstance(raw, list):
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def recommend_comment_keywords(
+    industry: str, config: Dict[str, str], timeout: float = 30.0, count: int = 25,
+) -> List[str]:
+    """按「所属行业」推荐直播间观众常用的评论关键词（用于评论过滤）。"""
+    industry = str(industry or "").strip()
+    if not industry:
+        raise AIError("请先填写所属行业")
+    model = str(config.get("model") or DEFAULT_MODEL)
+    system = (
+        "你在帮人做抖音直播间截流。给定行业，列出该行业直播间的观众最可能在"
+        "评论里说出的短词（1~4 个字，口语，比如：多少钱、怎么卖、地址、包邮、"
+        "求链接、能便宜吗）。只输出关键词，一行一个，不要编号、不要解释。"
+    )
+    user = "行业：{}\n请给出 {} 个评论关键词。".format(industry, count)
+    response = _post_chat(
+        config,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0.6,
+            "max_tokens": 700,
+            "stream": False,
+        },
+        timeout,
+    )
+    _raise_for_http(response)
+    try:
+        payload = response.json()
+        content = str(payload["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise AIError("AI 返回格式异常") from error
+    words = parse_keywords(content)
+    if not words:
+        raise AIError("AI 没有返回可用关键词，换个行业描述再试")
+    return words[:count]
+
+
 def test_connection(config: Dict[str, str], timeout: float = 20.0) -> str:
     """用一次最短请求验证 Key/地址/模型是否可用，返回模型名。"""
     model = str(config.get("model") or DEFAULT_MODEL)

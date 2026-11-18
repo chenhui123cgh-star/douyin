@@ -264,6 +264,41 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 );
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS live_rooms (
+                    room_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    anchor TEXT NOT NULL DEFAULT '',
+                    url TEXT NOT NULL DEFAULT '',
+                    keyword TEXT NOT NULL DEFAULT '',
+                    account_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    collected INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS live_commenters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL DEFAULT '',
+                    nickname TEXT NOT NULL,
+                    uid TEXT NOT NULL DEFAULT '',
+                    sec_uid TEXT NOT NULL DEFAULT '',
+                    comment TEXT NOT NULL DEFAULT '',
+                    ip_label TEXT NOT NULL DEFAULT '',
+                    matched TEXT NOT NULL DEFAULT '',
+                    pushed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(room_id, nickname)
+                );
+                """
+            )
             self._ensure_private_message_outbox(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
@@ -704,6 +739,184 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 "SELECT COALESCE(SUM(unread), 0) FROM message_center_state"
             ).fetchone()
         return int((row[0] if row else 0) or 0)
+
+    # ------------------------------------------------------------ 直播间截流
+    def upsert_live_room(
+        self,
+        room_id: str,
+        title: str = "",
+        anchor: str = "",
+        url: str = "",
+        keyword: str = "",
+        account_id: str = "",
+    ) -> None:
+        """直播间入队：已存在就只更新标题/主播/链接，不重置采集状态。"""
+        room_id = str(room_id or "").strip()
+        if not room_id:
+            return
+        now = utc_now()
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO live_rooms(room_id, title, anchor, url, keyword, account_id,
+                                       status, collected, note, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, ?)
+                ON CONFLICT(room_id) DO UPDATE SET
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE live_rooms.title END,
+                    anchor = CASE WHEN excluded.anchor != '' THEN excluded.anchor ELSE live_rooms.anchor END,
+                    url = CASE WHEN excluded.url != '' THEN excluded.url ELSE live_rooms.url END,
+                    keyword = CASE WHEN excluded.keyword != '' THEN excluded.keyword ELSE live_rooms.keyword END,
+                    account_id = CASE WHEN excluded.account_id != '' THEN excluded.account_id ELSE live_rooms.account_id END,
+                    updated_at = excluded.updated_at
+                """,
+                (room_id, str(title or ""), str(anchor or ""), str(url or ""),
+                 str(keyword or ""), str(account_id or ""), now, now),
+            )
+            connection.commit()
+
+    def list_live_rooms(self) -> List[Dict[str, object]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT room_id, title, anchor, url, keyword, account_id, status, "
+                "collected, note, created_at, updated_at FROM live_rooms "
+                "ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_live_room_status(
+        self, room_id: str, status: str, collected: Optional[int] = None,
+        note: Optional[str] = None, account_id: Optional[str] = None,
+    ) -> None:
+        room_id = str(room_id or "").strip()
+        if not room_id:
+            return
+        assignments = ["status = ?", "updated_at = ?"]
+        values: List[object] = [str(status or ""), utc_now()]
+        if collected is not None:
+            assignments.append("collected = ?")
+            values.append(int(collected))
+        if note is not None:
+            assignments.append("note = ?")
+            values.append(str(note))
+        if account_id is not None:
+            assignments.append("account_id = ?")
+            values.append(str(account_id))
+        values.append(room_id)
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE live_rooms SET {} WHERE room_id = ?".format(", ".join(assignments)),
+                values,
+            )
+            connection.commit()
+
+    def delete_live_rooms(self, room_ids: Optional[Sequence[str]] = None) -> None:
+        """删除直播间（连带其采集结果）；room_ids 为空 = 删除全部。"""
+        with self.connect() as connection:
+            if room_ids:
+                keys = [str(item) for item in room_ids]
+                marks = ",".join("?" for _ in keys)
+                connection.execute(
+                    "DELETE FROM live_rooms WHERE room_id IN ({})".format(marks), keys
+                )
+                connection.execute(
+                    "DELETE FROM live_commenters WHERE room_id IN ({})".format(marks), keys
+                )
+            else:
+                connection.execute("DELETE FROM live_rooms")
+                connection.execute("DELETE FROM live_commenters")
+            connection.commit()
+
+    def add_live_commenters(self, rows: Sequence[Dict[str, object]]) -> int:
+        """写入采集到的评论用户；同房间同昵称只保留一条，返回新增条数。"""
+        if not rows:
+            return 0
+        now = utc_now()
+        inserted = 0
+        with self.connect() as connection:
+            for row in rows:
+                nickname = str(row.get("nickname") or "").strip()
+                room_id = str(row.get("room_id") or "").strip()
+                if not nickname or not room_id:
+                    continue
+                cursor = connection.execute(
+                    """
+                    INSERT INTO live_commenters(room_id, account_id, nickname, uid, sec_uid,
+                                                comment, ip_label, matched, pushed, created_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                    ON CONFLICT(room_id, nickname) DO UPDATE SET
+                        comment = CASE WHEN excluded.comment != '' THEN excluded.comment ELSE live_commenters.comment END,
+                        ip_label = CASE WHEN excluded.ip_label != '' THEN excluded.ip_label ELSE live_commenters.ip_label END,
+                        matched = CASE WHEN excluded.matched != '' THEN excluded.matched ELSE live_commenters.matched END,
+                        uid = CASE WHEN excluded.uid != '' THEN excluded.uid ELSE live_commenters.uid END,
+                        sec_uid = CASE WHEN excluded.sec_uid != '' THEN excluded.sec_uid ELSE live_commenters.sec_uid END
+                    """,
+                    (
+                        room_id, str(row.get("account_id") or ""), nickname,
+                        str(row.get("uid") or ""), str(row.get("sec_uid") or ""),
+                        str(row.get("comment") or ""), str(row.get("ip_label") or ""),
+                        str(row.get("matched") or ""), now,
+                    ),
+                )
+                if cursor.rowcount and cursor.lastrowid:
+                    inserted += 1
+            connection.commit()
+        return inserted
+
+    def list_live_commenters(
+        self, keyword: str = "", ip_labels: Optional[Sequence[str]] = None,
+        only_unpushed: bool = False,
+    ) -> List[Dict[str, object]]:
+        clauses: List[str] = []
+        values: List[object] = []
+        if keyword:
+            clauses.append("(comment LIKE ? OR nickname LIKE ?)")
+            values.extend(["%{}%".format(keyword), "%{}%".format(keyword)])
+        if ip_labels:
+            marks = ",".join("?" for _ in ip_labels)
+            clauses.append("ip_label IN ({})".format(marks))
+            values.extend([str(item) for item in ip_labels])
+        if only_unpushed:
+            clauses.append("pushed = 0")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, room_id, account_id, nickname, uid, sec_uid, comment, "
+                "ip_label, matched, pushed, created_at FROM live_commenters"
+                + where + " ORDER BY id DESC",
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def live_commenter_ip_labels(self) -> List[str]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT ip_label FROM live_commenters "
+                "WHERE ip_label != '' ORDER BY ip_label"
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def mark_live_commenters_pushed(self, ids: Sequence[int]) -> None:
+        keys = [int(item) for item in ids or []]
+        if not keys:
+            return
+        marks = ",".join("?" for _ in keys)
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE live_commenters SET pushed = 1 WHERE id IN ({})".format(marks), keys
+            )
+            connection.commit()
+
+    def delete_live_commenters(self, ids: Optional[Sequence[int]] = None) -> None:
+        with self.connect() as connection:
+            if ids:
+                keys = [int(item) for item in ids]
+                marks = ",".join("?" for _ in keys)
+                connection.execute(
+                    "DELETE FROM live_commenters WHERE id IN ({})".format(marks), keys
+                )
+            else:
+                connection.execute("DELETE FROM live_commenters")
+            connection.commit()
 
     def attention_counts(self) -> Dict[str, int]:
         """侧边栏角标用：各模块「需要人处理」的数量。
