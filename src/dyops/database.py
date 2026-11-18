@@ -906,6 +906,16 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
             )
             connection.commit()
 
+    def update_live_commenter_ip(self, room_id: str, nickname: str, ip_label: str) -> int:
+        """给某条采集结果补上 IP 属地（右键手动触发，返回受影响行数）。"""
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE live_commenters SET ip_label = ? WHERE room_id = ? AND nickname = ?",
+                (str(ip_label or ""), str(room_id or ""), str(nickname or "")),
+            )
+            connection.commit()
+            return int(cursor.rowcount or 0)
+
     def delete_live_commenters(self, ids: Optional[Sequence[int]] = None) -> None:
         with self.connect() as connection:
             if ids:
