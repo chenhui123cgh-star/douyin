@@ -1437,6 +1437,22 @@ def _patch_dark(qss: str) -> str:
         "QToolTip {\n    background: #29425f;",
         "QToolTip {\n    background: #0c1e38;",
     )
+    # 未读角标：全局映射会把底 #dc2626 提亮成 #f87171、把白字 #ffffff 变成深字，
+    # 结果白字压浅红对比度只有 2.8:1，夜间基本看不清。这里整块定点改回
+    # 饱和红底 + 白字（对比度 4.8:1）。放在末尾覆盖，同选择器后者生效。
+    qss += """
+#mcAccountBadge {
+    background: #dc2626;
+    color: #ffffff;
+    border-radius: 8px;
+    min-width: 16px;
+    max-height: 16px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 0 4px;
+}
+"""
+
     # toast（浮动提示）：浅色下半透明白底，深色下用深卡片底
     qss = qss.replace(
         "QLabel#collectionToast {\n    background: rgba(255, 255, 255, 214);",

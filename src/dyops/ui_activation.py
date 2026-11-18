@@ -7,7 +7,7 @@
 - 无副标题；窗口控制按钮置于品牌区右上角。
 
 功能与信号契约与原版完全一致：账号登录 / 注册 / 续费激活码 / 解绑设备 /
-修改密码 / 以码换码 / 解绑激活码 / 记住密码 / 自动登录 / 忘记密码 / 顶部公告栏。
+修改密码 / 以码换码 / 解绑激活码 / 记住密码 / 忘记密码 / 顶部公告栏。
 """
 from __future__ import annotations
 
@@ -402,11 +402,13 @@ class ActivationWindow(QDialog):
                 self.f_user.setText(user)
                 self.f_pass.setText(pwd)
                 self.ck_remember.setChecked(True)
-                if data.get("auto"):
-                    self.ca_auto.setChecked(True)
-                    # 自动登录
-                    from PySide6.QtCore import QTimer
-                    QTimer.singleShot(300, lambda: self._submit_page(PAGE_LOGIN))
+                # 「自动登录」已整体移除：老凭据里残留的 auto 标记顺手删掉，
+                # 否则文件里一直带着一个没人读的字段。
+                if "auto" in data:
+                    try:
+                        p.write_bytes(store.encrypt_json({"user": user, "pass": pwd}))
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -420,7 +422,7 @@ class ActivationWindow(QDialog):
         try:
             from .security import CredentialStore
             store = CredentialStore()
-            data = store.encrypt_json({"user": user, "pass": pwd, "auto": self.ca_auto.isChecked()})
+            data = store.encrypt_json({"user": user, "pass": pwd})
             p.write_bytes(data)
         except Exception:
             pass
@@ -661,9 +663,7 @@ class ActivationWindow(QDialog):
         row = QHBoxLayout()
         row.setSpacing(14)
         self.ck_remember = _CheckBox("记住密码", w)
-        self.ca_auto = _CheckBox("自动登录", w)
         row.addWidget(self.ck_remember)
-        row.addWidget(self.ca_auto)
         row.addStretch(1)
         row.addWidget(self._link("忘记密码", PAGE_CHANGE_PW, w))
         w._lay.addLayout(row)  # type: ignore[attr-defined]
