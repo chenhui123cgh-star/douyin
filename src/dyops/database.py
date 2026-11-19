@@ -10,6 +10,7 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from .auto_reply_store import AutoReplyStoreMixin
+from .live_store import LiveStoreMixin
 from .nurture_store import NurtureStoreMixin
 from .private_message_store import PrivateMessageStoreMixin
 from .private_message_outbox import PrivateMessageOutboxMixin
@@ -27,7 +28,13 @@ from .models import (
 _PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
 
-class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplyStoreMixin, NurtureStoreMixin):
+class Database(
+    PrivateMessageStoreMixin,
+    PrivateMessageOutboxMixin,
+    AutoReplyStoreMixin,
+    NurtureStoreMixin,
+    LiveStoreMixin,
+):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
@@ -264,14 +271,15 @@ class Database(PrivateMessageStoreMixin, PrivateMessageOutboxMixin, AutoReplySto
                 );
                 """
             )
-            # 「直播间截流」功能已整体移除：老库里残留的这两张表一并删掉
+            # 老的 live_commenters 是已下线功能的遗留表，可以删；
+            # live_rooms 是「直播截流」在用的表，绝对不能在这里 DROP（曾经导致房间每次启动清零）
             connection.execute("DROP TABLE IF EXISTS live_commenters")
-            connection.execute("DROP TABLE IF EXISTS live_rooms")
             self._ensure_private_message_outbox(connection)
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
             self.ensure_auto_reply_schema(connection)
             self.ensure_nurture_schema(connection)
+            self.ensure_live_schema(connection)
             connection.execute(
                 "UPDATE comments SET phone_status = 'matched' "
                 "WHERE phone_contact <> '' AND COALESCE(phone_status, '') IN ('', 'pending')"

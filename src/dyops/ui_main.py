@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
+import random
 import shutil
+import time
 from pathlib import Path
 
 from datetime import datetime
@@ -21,6 +24,8 @@ from PySide6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
+from playwright.sync_api import sync_playwright
+
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget, QVBoxLayout, QWidget
 
 from .browser import (
@@ -78,6 +83,11 @@ from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
 from .ui_guide import GuidePage
+from .ui_live import LivePage
+from . import live_accounts
+from . import live_engine
+from . import live_rules
+from . import live_store
 from .ui_message_center import MessageCenterPage
 from .ui_nurture import NurturePage
 from .ui_overview import OverviewPage
@@ -209,6 +219,11 @@ _CARD_DEPTH_NAMES = frozenset(
 
 
 class MainWindow(QMainWindow):
+    # 直播监控跑在 worker 线程里，界面刷新必须走信号回主线程；
+    # 直接改控件会偶发崩溃（Qt 不允许跨线程更新 UI）。
+    live_status_changed = Signal(str, str, str)
+    live_refresh_tick = Signal()
+
     video_record_saved = Signal(str)
     comment_batch_saved = Signal(str)
     private_verification_requested = Signal(object)
@@ -450,6 +465,8 @@ class MainWindow(QMainWindow):
         self.video_page = VideoCollectionPage(keyword_suggester=self._suggest_keywords)
         self.comment_page = CommentCollectionPage()
         self.comment_page.set_database(database)
+        self.live_page = LivePage()
+        self.live_page.set_database(database)
         self.private_message_page = PrivateMessagePage()
         self.private_message_page.set_database(database)
         self.private_message_content_page = PrivateMessageContentPage()
@@ -492,6 +509,7 @@ class MainWindow(QMainWindow):
             ("消息聚合", self.message_center_page),
             ("视频采集", self.video_page),
             ("评论采集", self.comment_page),
+            ("直播截流", self.live_page),
             ("私信任务", self.private_message_page),
             ("私信内容", self.private_message_content_page),
             ("自动回复", self.auto_reply_page),
@@ -636,6 +654,16 @@ class MainWindow(QMainWindow):
         self.comment_page.queue_remove_requested.connect(self.remove_comment_queue)
         self.comment_page.comments_delete_requested.connect(self.delete_comments)
         self.comment_page.private_message_requested.connect(self.push_comments_to_private_message)
+        self.live_page.collect_requested.connect(self.start_live_collect)
+        self.live_page.collect_stop_requested.connect(self.stop_current_task)
+        self.live_page.links_requested.connect(self.start_live_links)
+        self.live_page.monitor_start_requested.connect(self.start_live_monitor)
+        self.live_page.monitor_stop_requested.connect(self.stop_current_task)
+        self.live_page.push_requested.connect(self.push_live_to_private_message)
+        self.live_page.enrich_requested.connect(self.start_live_enrich)
+        self.live_page.refresh_requested.connect(self.refresh_live_page)
+        self.live_status_changed.connect(self.live_page.update_room_status)
+        self.live_refresh_tick.connect(self.refresh_live_page)
         self.private_message_content_page.templates_changed.connect(
             self.private_message_page.refresh_templates
         )
@@ -662,6 +690,7 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.refresh_video_page()
         self.refresh_comment_page()
+        self.refresh_live_page()
         # 启动时也要把「组件级」颜色刷一遍（侧边栏用户卡、概览页卡片、下拉弹窗）。
         # 之前启动只刷了侧边栏，概览页保留构造时的颜色，于是夜间模式下会出现
         # 「概览页/侧边栏底部发白，手动切一次主题才正常」。
@@ -1034,6 +1063,7 @@ class MainWindow(QMainWindow):
         self.video_page.set_accounts(accounts)
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
+        self.live_page.set_accounts(accounts)
         self._refresh_nav_badges()
 
     def _refresh_nav_badges(self) -> None:
@@ -1112,6 +1142,599 @@ class MainWindow(QMainWindow):
         )
         self.private_message_page.append_task_log(summary + "选择模板后可直接启动。")
         show_floating_toast(self.private_message_page, summary)
+
+    # ---------------------------------------------------------------- 直播截流
+    def refresh_live_page(self) -> None:
+        """把直播间列表与命中弹幕刷进「直播截流」页。"""
+        try:
+            rooms = self.database.list_live_rooms()
+            counters = self.database.live_room_counters()
+            matched_total = self.database.count_live_messages(only_matched=True)
+            messages = self.database.list_live_messages(only_matched=True, limit=500)
+        except Exception as error:  # noqa: BLE001 - 刷新失败不能把界面刷崩
+            self.live_page.append_collection_log("刷新直播数据失败：{}".format(str(error)[:120]))
+            return
+        # 历史遗留：房间被清过、弹幕还留着。补一条占位房间，别让数据“凭空消失”。
+        known = {str(room.get("room_id") or "") for room in rooms}
+        orphans = sorted(
+            {str(row.get("room_id") or "") for row in messages} - known - {""}
+        )
+        if orphans:
+            self.database.upsert_live_rooms([
+                {"room_id": room_id, "anchor_name": room_id,
+                 "title": "历史直播间（房间记录已删除）", "status": "stopped"}
+                for room_id in orphans
+            ])
+            rooms = self.database.list_live_rooms()
+            self.live_page.append_collection_log(
+                "补回 {} 个历史直播间（弹幕还在，房间记录之前被删了）".format(len(orphans))
+            )
+        for room in rooms:
+            counter = counters.get(str(room.get("room_id") or ""), {})
+            room["message_count"] = int(counter.get("messages") or 0)
+            room["matched_count"] = int(counter.get("matched") or 0)
+        self.live_page.set_accounts(self.database.list_accounts())
+        self.live_page.set_rooms(rooms)
+        self.live_page.set_messages(messages, matched_total)
+
+    def _live_rules_for_room(self, room_id: str):
+        """单房间规则优先，没配就继承全局规则。"""
+        try:
+            data = self.database.live_room_rules(room_id)
+            if not data:
+                raw = self.database.get_setting("live/rules_global", "")
+                data = json.loads(raw) if raw else {}
+        except Exception:  # noqa: BLE001 - 规则坏了按默认（全收）跑
+            data = {}
+        return live_rules.normalize(data)
+
+    def _live_storage_state(self, account):
+        """解密该账号的登录态；解不开返回 None（引擎退回 profile 里的会话）。"""
+        try:
+            return self.credentials.decrypt_json(account.encrypted_storage_state)
+        except Exception:  # noqa: BLE001 - 换个 Windows 用户解不开属于正常情况
+            return None
+
+    def _live_idle_account(self, progress):
+        """挑一个当前没在监控的可用账号；找不到就退回普通挑号逻辑。"""
+        try:
+            busy = {
+                str(room.get("account_id") or "")
+                for room in self.database.list_live_rooms()
+                if str(room.get("status") or "") == "monitoring"
+            }
+        except Exception:  # noqa: BLE001
+            busy = set()
+        idle = [
+            account for account in self.database.list_accounts()
+            if account.enabled
+            and str(account.session_status) == "valid"
+            and str(account.id) not in busy
+        ]
+        if idle:
+            chosen = idle[0]
+            progress("补资料使用空闲账号「{}」".format(chosen.nickname))
+            return chosen
+        progress("所有账号都在监控中，退回默认挑号")
+        return self._live_pick_account(progress)
+
+    def _live_pick_account(self, progress=None):
+        """规则词表 + AI 判定昵称营销属性，挑一个能上号的账号；全被排除返回 None。"""
+        accounts = self.database.list_accounts()
+        use_ai = live_accounts.setting_bool(self.database, live_accounts.SETTING_AI, True)
+        chosen, _excluded = live_accounts.pick_accounts(
+            self.database, accounts, want=1, use_ai=use_ai, log=progress,
+        )
+        return chosen[0] if chosen else None
+
+    def _live_target_row(self, row) -> dict:
+        # 弹幕事件用的是驼峰 secUid，库里读出来是 sec_uid，两边都要认，
+        # 否则私信目标会丢 secUid（推送去重退化成昵称，发送时也定位不到人）。
+        return {
+            "nickname": str(row.get("nickname") or ""),
+            "sec_uid": str(row.get("sec_uid") or row.get("secUid") or ""),
+            # 库里列名是 user_id / display_id，事件里是 uid / displayId，都要认
+            "uid": str(row.get("user_id") or row.get("uid") or ""),
+            "unique_id": str(row.get("unique_id") or row.get("display_id")
+                             or row.get("displayId") or ""),
+            "status": "待发送",
+        }
+
+    def push_live_to_private_message(self, rows: object) -> None:
+        """直播间线索 → 私信任务目标（复用评论采集那条推送链）。"""
+        if not isinstance(rows, list) or not rows:
+            return
+        all_rows = [self._live_target_row(row) for row in rows if isinstance(row, dict)]
+        # 没 secUid 也没 UID 的，私信根本定位不到人，直接跳过并如实报数
+        payload = [item for item in all_rows if item["sec_uid"] or item["uid"]]
+        skipped = len(all_rows) - len(payload)
+        if not payload:
+            self._show_warning(
+                "没有可推送的用户",
+                "这批弹幕都没有 secUid/UID（平台未返回），私信定位不到人。",
+            )
+            return
+        added = self.database.upsert_private_message_targets(payload)
+        self.private_message_page.load_targets(preserve_status=True)
+        message = "推送完成：新增 {} 条，重复 {} 条已跳过{}。".format(
+            added, len(payload) - added,
+            "，{} 条没有 secUid 无法私信".format(skipped) if skipped else "",
+        )
+        self.live_page.append_collection_log(message)
+        show_floating_toast(self.live_page, message)
+        self._select_page(self.nav_buttons.index(next(
+            button for button in self.nav_buttons if button.text() == "私信任务"
+        )))
+
+    def _live_auto_push(self, event, msg_key: str, progress) -> None:
+        """命中线索自动入私信队列（开关打开才生效；跑在 worker 线程里，只碰库）。"""
+        if not live_accounts.setting_bool(self.database, live_accounts.SETTING_AUTO_PUSH, False):
+            return
+        row = self._live_target_row(event)
+        if not row["nickname"] and not row["sec_uid"]:
+            return
+        try:
+            added = self.database.upsert_private_message_targets([row])
+        except Exception as error:  # noqa: BLE001 - 单条推送失败不能拖垮监控
+            progress("自动推送失败：{}".format(str(error)[:100]))
+            return
+        if added:
+            progress("自动推送私信：{}".format(row["nickname"] or row["sec_uid"][:12]))
+        try:
+            self.database.mark_live_messages_pushed([(str(event.get("room_id") or ""), msg_key)])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def start_live_enrich(self, sec_uids: object) -> None:
+        """按 secUid 补用户资料（性别/年龄/简介），回填到弹幕行。"""
+        if not isinstance(sec_uids, list) or not sec_uids:
+            return
+        wanted = [str(item) for item in sec_uids][:50]
+        profile_api = self.live_page.profile_api()
+
+        def task(stop, progress):
+            # 补资料只派「没在监控」的号：监控窗口占着账号 profile，抢同一个必崩
+            account = self._live_idle_account(progress)
+            if account is None:
+                return {"state": "failed", "message": "没有空闲账号可补资料（都在监控中）"}
+            engine = live_engine.LiveEngine(self.browser_service, progress)
+            storage_state = self._live_storage_state(account)
+            with sync_playwright() as playwright:
+                found = engine.fetch_user_profiles(
+                    playwright, account, wanted, stop, progress,
+                    storage_state=storage_state, api=profile_api,
+                )
+            updated = 0
+            # 查过就记账：平台没给数据的也别每次重查
+            self.database.mark_live_profile_checked(wanted)
+            for sec_uid, profile in found.items():
+                updated += self.database.update_live_user_profile(
+                    sec_uid,
+                    gender=str(profile.get("gender") or ""),
+                    age=int(profile.get("age") or 0),
+                    signature=str(profile.get("signature") or ""),
+                    region=str(profile.get("region") or ""),
+                    display_id=str(profile.get("display_id") or ""),
+                    uid=str(profile.get("uid") or ""),
+                    nickname=str(profile.get("nickname") or ""),
+                )
+            self.live_refresh_tick.emit()
+            return {
+                "state": "success",
+                "message": "补资料完成：命中 {} 个用户，回填 {} 条弹幕".format(len(found), updated),
+            }
+
+        def done(result):
+            message = str((result or {}).get("message") or "补资料完成")
+            self.live_page.append_collection_log(message)
+            show_floating_toast(self.live_page, message)
+            self.refresh_live_page()
+
+        self._start_worker(task, done, "正在按 secUid 补用户资料...", surface=self.live_page)
+
+    def start_live_collect(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        keywords = [str(item).strip() for item in payload.get("keywords") or [] if str(item).strip()]
+        if not keywords:
+            self._show_warning("没有关键词", "请先填写至少一个关键词。")
+            return
+        try:
+            per_keyword = max(1, int(payload.get("per_keyword") or 50))
+        except (TypeError, ValueError):
+            per_keyword = 50
+
+        def task(stop, progress):
+            account = self._live_pick_account(progress)
+            if account is None:
+                return {"state": "failed", "message": "没有可用账号：请先在账号管理登录并确保会话有效"}
+            engine = live_engine.LiveEngine(self.browser_service, progress)
+            storage_state = self._live_storage_state(account)
+            total = failed = 0
+            with sync_playwright() as playwright:
+                for keyword in keywords:
+                    if stop.is_set():
+                        break
+                    try:
+                        rooms = engine.search_rooms(
+                            playwright, account, keyword, per_keyword, stop, progress,
+                            storage_state=storage_state,
+                        )
+                    except Exception as error:  # noqa: BLE001 - 单个关键词失败继续下一个
+                        message = str(error).splitlines()[0][:120]
+                        if "verify_check" not in message:
+                            failed += 1
+                            progress("关键词「{}」失败：{}".format(keyword, message))
+                            continue
+                        # 风控拦截：开可见窗口让操作员过验证，过了重试同一个关键词
+                        if not engine.resolve_verification(
+                            playwright, account, keyword, stop, progress,
+                            storage_state=storage_state,
+                        ):
+                            failed += 1
+                            progress("关键词「{}」未通过验证，已跳过".format(keyword))
+                            continue
+                        try:
+                            rooms = engine.search_rooms(
+                                playwright, account, keyword, per_keyword, stop, progress,
+                                storage_state=storage_state,
+                            )
+                        except Exception as retry_error:  # noqa: BLE001
+                            failed += 1
+                            progress("关键词「{}」验证后仍未采到：{}".format(
+                                keyword, str(retry_error).splitlines()[0][:100]))
+                            continue
+                    for room in rooms:
+                        room["account_id"] = account.id
+                    existing = 0
+                    if rooms:
+                        known = {
+                            str(item.get("room_id") or "")
+                            for item in self.database.list_live_rooms()
+                        }
+                        existing = sum(1 for room in rooms if str(room.get("room_id")) in known)
+                    inserted = self.database.upsert_live_rooms(rooms) if rooms else 0
+                    total += inserted
+                    # 边采边刷：每个关键词入库后立刻回显，不用等整批跑完
+                    self.live_refresh_tick.emit()
+                    progress("关键词「{}」拿到 {} 个直播间：新增 {}，已存在 {}".format(
+                        keyword, len(rooms), inserted, existing))
+                    # 连着打接口很容易被限流，关键词之间随机歇一口气
+                    if keyword != keywords[-1] and not stop.wait(random.uniform(1.5, 3.5)):
+                        continue
+            message = "直播采集完成：新增 {} 个直播间{}".format(
+                total, "，{} 个关键词失败".format(failed) if failed else ""
+            )
+            return {"state": "success", "message": message}
+
+        def done(result):
+            message = str((result or {}).get("message") or "直播采集完成")
+            self.live_page.append_collection_log(message)
+            show_floating_toast(self.live_page, message)
+            self.refresh_live_page()
+
+        self._start_worker(task, done, "正在按关键词采集直播间...", surface=self.live_page)
+
+    def start_live_links(self, links: object) -> None:
+        if not isinstance(links, list) or not links:
+            return
+        room_ids = live_accounts.parse_room_ids("\n".join(str(item) for item in links))
+        if not room_ids:
+            self._show_warning("没有识别到直播间", "这些链接里没有直播间号，请检查格式。")
+            return
+
+        def task(stop, progress):
+            account = self._live_pick_account(progress)
+            if account is None:
+                return {"state": "failed", "message": "没有可用账号：请先在账号管理登录并确保会话有效"}
+            engine = live_engine.LiveEngine(self.browser_service, progress)
+            storage_state = self._live_storage_state(account)
+            added = failed = 0
+            with sync_playwright() as playwright:
+                for room_id in room_ids:
+                    if stop.is_set():
+                        break
+                    try:
+                        info = engine.parse_room(
+                            playwright, account, room_id, stop, storage_state=storage_state
+                        )
+                    except Exception as error:  # noqa: BLE001
+                        failed += 1
+                        progress("直播间 {} 解析失败：{}".format(
+                            room_id, str(error).splitlines()[0][:100]))
+                        continue
+                    if info.get("error"):
+                        failed += 1
+                        progress("直播间 {}：{}".format(room_id, info["error"]))
+                        continue
+                    info["account_id"] = account.id
+                    info["status"] = "pending"
+                    added += self.database.upsert_live_rooms([info])
+                    progress("已添加直播间：{}".format(info.get("room_id")))
+            return {
+                "state": "success",
+                "message": "链接添加完成：新增 {} 个，失败 {} 个".format(added, failed),
+            }
+
+        def done(result):
+            message = str((result or {}).get("message") or "链接添加完成")
+            self.live_page.append_collection_log(message)
+            show_floating_toast(self.live_page, message)
+            self.refresh_live_page()
+
+        self._start_worker(task, done, "正在解析直播间链接...", surface=self.live_page)
+
+    def start_live_monitor(self, room_ids: object) -> None:
+        if not isinstance(room_ids, list) or not room_ids:
+            return
+        wanted = {str(item) for item in room_ids}
+        rooms = [
+            room for room in self.database.list_live_rooms()
+            if str(room.get("room_id") or "") in wanted
+        ]
+        if not rooms:
+            self._show_warning("没有直播间", "请先采集或添加直播间。")
+            return
+
+        # 控件只能在主线程读：worker 里读 QComboBox/QCheckBox 属于跨线程访问，会偶发崩溃
+        ui_settings = {
+            "ai_intent": self.live_page.ai_intent_enabled(),
+            "auto_enrich": self.live_page.auto_enrich_enabled(),
+            "profile_api": self.live_page.profile_api(),
+            "max_parallel": self.live_page.max_parallel(),
+            "room_minutes": self.live_page.room_minutes(),
+        }
+
+        def task(stop, progress):
+            groups = {}
+            for room in rooms:
+                groups.setdefault(str(room.get("account_id") or ""), []).append(room)
+            counter = {"events": 0, "matched": 0, "last_tick": time.time()}
+            ai_intent_enabled = ui_settings["ai_intent"]
+            self._live_ai_flush_hooks = []
+            with sync_playwright() as playwright:
+                for account_id, group in groups.items():
+                    if stop.is_set():
+                        break
+                    account = self.database.get_account(account_id) if account_id else None
+                    if account is None:
+                        account = self._live_pick_account(progress)
+                    if account is None:
+                        progress("没有可用账号，跳过 {} 个直播间".format(len(group)))
+                        continue
+                    engine = live_engine.LiveEngine(self.browser_service, progress)
+                    storage_state = self._live_storage_state(account)
+                    # 自动补资料：先收集 secUid，监控结束后用同一个引擎统一补。
+                    # 之前用后台线程另开浏览器，实测在监控运行中拿不到资料（返回空 user）。
+                    enrich_uids: List[str] = []
+                    push_queue: List[Tuple[Dict[str, str], str]] = []
+                    auto_enrich = ui_settings["auto_enrich"]
+                    profile_api = ui_settings["profile_api"]
+                    if auto_enrich:
+                        progress("自动补资料已开启：监控结束后按 secUid 补抖音号/UID/地区")
+
+                    # ---- AI 实时判意向：弹幕先攒批，再一次性问模型 ----
+                    ai_intent = ai_intent_enabled and live_accounts.setting_bool(
+                        self.database, live_accounts.SETTING_AI_INTENT, False
+                    )
+                    buffer: List[Tuple[Dict[str, str], str]] = []
+                    ai_state = {"last": time.time(), "kept": 0, "dropped": 0}
+                    marketing_cache = live_accounts._load_cache(self.database)
+
+                    def store(event, key, matched):
+                        room_id = str(event.get("room_id") or "")
+                        inserted, _dup = self.database.save_live_messages(
+                            room_id, [event],
+                            matched_keys=[key] if matched else [], account_id=account.id,
+                        )
+                        counter["events"] += int(inserted)
+                        # 入库之后记下 secUid（去重），监控结束统一补资料
+                        sec_uid = str(event.get("secUid") or "")
+                        if auto_enrich and sec_uid and sec_uid not in enrich_uids:
+                            enrich_uids.append(sec_uid)
+                        if matched:
+                            counter["matched"] += 1
+                            self.database.touch_live_room_matched(room_id)
+                            if auto_enrich and live_accounts.setting_bool(
+                                self.database, live_accounts.SETTING_AUTO_PUSH, False
+                            ):
+                                # 先等补资料补完再推：否则推过去的目标没有抖音号/UID
+                                push_queue.append((event, key))
+                            else:
+                                self._live_auto_push(event, key, progress)
+                        # 按时间刷新（每 3 秒），别按条数：条数不固定，界面就会「一会儿多一会儿不动」
+                        if time.time() - counter["last_tick"] >= 3.0:
+                            counter["last_tick"] = time.time()
+                            self.live_refresh_tick.emit()
+
+                    def flush_ai(force: bool = False) -> None:
+                        if not buffer:
+                            return
+                        if not force and len(buffer) < 12 and time.time() - ai_state["last"] < 15:
+                            return
+                        items = list(buffer)
+                        buffer.clear()
+                        ai_state["last"] = time.time()
+                        try:
+                            config = ai_keywords.load_config(self.database)
+                            nicknames = sorted({
+                                str(item.get("nickname") or "")
+                                for item, _key in items if item.get("nickname")
+                            })
+                            pending = [n for n in nicknames if n not in marketing_cache]
+                            if pending:
+                                verdict = set(
+                                    ai_keywords.classify_marketing_nicknames(pending, config)
+                                )
+                                for name in pending:
+                                    marketing_cache[name] = 1 if name in verdict else 0
+                                live_accounts._save_cache(self.database, marketing_cache)
+                            result = ai_keywords.classify_lead_intent(
+                                [str(item.get("content") or "") for item, _key in items], config
+                            )
+                            buy = set(result.get("buy") or [])
+                            noise = set(result.get("noise") or [])
+                        except Exception as error:  # noqa: BLE001 - AI 挂了按规则收
+                            progress("AI 判意向不可用（{}），本批按规则收下".format(
+                                str(error).splitlines()[0][:60]))
+                            for item, key in items:
+                                store(item, key, True)
+                            return
+                        for index, (item, key) in enumerate(items):
+                            nickname = str(item.get("nickname") or "")
+                            if marketing_cache.get(nickname) == 1 or index in noise or index not in buy:
+                                ai_state["dropped"] += 1
+                                continue
+                            ai_state["kept"] += 1
+                            store(item, key, True)
+                        progress("AI 判意向：本批 {} 条，收 {} 条，丢 {} 条（累计收 {} 丢 {}）".format(
+                            len(items), len(buy & set(range(len(items)))), len(items) - len(buy & set(range(len(items)))),
+                            ai_state["kept"], ai_state["dropped"],
+                        ))
+
+                    def on_event(_room, event, account=account):
+                        room_id = str(event.get("room_id") or "")
+                        key = live_store.live_message_key(event)
+                        if ai_intent and str(event.get("type")) == "chat":
+                            buffer.append((event, key))
+                            flush_ai(False)
+                            return
+                        store(event, key, bool(event.get("matched")))
+
+                    # 监控结束前把剩下的攒批冲掉
+                    self._live_ai_flush_hooks.append(lambda: flush_ai(True))
+
+                    def on_status(room_id, status, note):
+                        if status in ("monitoring", "stopped", "ended", "error"):
+                            if status == "error" and note:
+                                self.database.update_live_room(
+                                    room_id, status="error", last_error=str(note)[:120]
+                                )
+                            else:
+                                self.database.update_live_room(room_id, status=status)
+                        # 状态实时回显到房间表（信号回主线程）
+                        self.live_status_changed.emit(
+                            str(room_id), str(status), str(note or "")
+                        )
+                        if note:
+                            progress("{}：{}".format(room_id, note))
+
+                    # 开跑前先清旧状态：上一次留下的「异常」不会赖在表里
+                    for room in group:
+                        self.database.update_live_room(
+                            str(room.get("room_id")), status="pending", last_error="",
+                            account_id=account.id,
+                        )
+                    def on_resolved(room_id, web_rid):
+                        # reflow 跳转后拿到真实桌面房间号，回写库，下次直接开
+                        try:
+                            self.database.update_live_room(room_id, web_rid=str(web_rid))
+                            progress("直播间 {} 房间号：{}".format(room_id, web_rid))
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    engine.monitor_rooms(
+                        playwright, account, group, self._live_rules_for_room,
+                        on_event, on_status, stop, progress,
+                        storage_state=storage_state, on_resolved=on_resolved,
+                        max_parallel=int(ui_settings["max_parallel"]),
+                        room_limit_seconds=max(0, int(ui_settings["room_minutes"])) * 60.0,
+                    )
+                    if auto_enrich and push_queue and not enrich_uids:
+                        # 没有可补的（都补过或没 secUid）也要把攒下的推送掉
+                        for event, key in push_queue:
+                            self._live_auto_push(event, key, progress)
+                        progress("自动推送私信：{} 条（无需补资料）".format(len(push_queue)))
+                        push_queue = []
+                    if auto_enrich and enrich_uids:
+                        known = self.database.live_profiles_known(enrich_uids)
+                        if known:
+                            progress("已补过资料的用户 {} 个，跳过".format(len(known)))
+                            enrich_uids = [uid for uid in enrich_uids if uid not in known]
+                        progress("开始补资料：{} 个用户（最多 50 个/轮）".format(len(enrich_uids)))
+                        total_rows = 0
+                        # 用「没在监控的号」补，并等 2 秒让监控窗口彻底释放 profile
+                        enrich_account = self._live_idle_account(progress) or account
+                        enrich_state = self._live_storage_state(enrich_account)
+                        enrich_engine = live_engine.LiveEngine(self.browser_service, progress)
+                        time.sleep(2)
+                        # 刚点过「停止监控」，stop 还是置位状态；不清掉补资料一步都跑不了
+                        try:
+                            stop.clear()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        for start in range(0, min(len(enrich_uids), 50), 10):
+                            batch = enrich_uids[start:start + 10]
+                            if stop.is_set():
+                                break
+                            try:
+                                profiles = enrich_engine.fetch_user_profiles(
+                                    playwright, enrich_account, batch, stop, progress,
+                                    storage_state=enrich_state, api=profile_api,
+                                )
+                                progress("补资料返回 {} 个用户资料".format(len(profiles)))
+                            except Exception as error:  # noqa: BLE001
+                                progress("补资料失败：{}".format(
+                                    str(error).splitlines()[0][:80]))
+                                break
+                            self.database.mark_live_profile_checked(batch)
+                            for sec_uid, profile in profiles.items():
+                                one = self.database.update_live_user_profile(
+                                    sec_uid,
+                                    gender=str(profile.get("gender") or ""),
+                                    age=int(profile.get("age") or 0),
+                                    signature=str(profile.get("signature") or ""),
+                                    region=str(profile.get("region") or ""),
+                                    display_id=str(profile.get("display_id") or ""),
+                                    uid=str(profile.get("uid") or ""),
+                                    nickname=str(profile.get("nickname") or ""),
+                                )
+                                total_rows += one
+                                if one:
+                                    progress("补资料：{} → 回填 {} 行（抖音号 {} / {}）".format(
+                                        sec_uid[:12], one,
+                                        profile.get("display_id") or "无",
+                                        profile.get("region") or "无地区"))
+                                else:
+                                    progress("补资料：{} 没有公开资料（抖音号/地区都隐藏）".format(
+                                        sec_uid[:12]))
+                            progress("补资料进度：{}/{} 个用户，已回填 {} 条".format(
+                                min(start + 10, len(enrich_uids)),
+                                min(len(enrich_uids), 50), total_rows))
+                        progress("自动补资料结束：回填 {} 条弹幕".format(total_rows))
+                        if push_queue:
+                            # 补完再推：这时目标已经带上抖音号/UID/地区
+                            pushed = 0
+                            seen = set()
+                            for event, key in push_queue:
+                                identity = str(event.get("secUid") or event.get("nickname") or "")
+                                if identity and identity in seen:
+                                    continue
+                                seen.add(identity)
+                                self._live_auto_push(event, key, progress)
+                                pushed += 1
+                            progress("自动推送私信：{} 条（已补完资料）".format(pushed))
+                            push_queue = []
+            for hook in self._live_ai_flush_hooks:
+                try:
+                    hook()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._live_ai_flush_hooks = []
+            return {
+                "state": "success",
+                "message": "直播监控结束：入库 {} 条弹幕，命中 {} 条".format(
+                    counter["events"], counter["matched"]
+                ),
+            }
+
+        def done(result):
+            message = str((result or {}).get("message") or "直播监控结束")
+            self.live_page.append_collection_log(message)
+            show_floating_toast(self.live_page, message)
+            self.refresh_live_page()
+
+        self._start_worker(task, done, "正在启动直播监控...", surface=self.live_page)
 
     def start_private_message_task(self, payload: object) -> None:
         if not isinstance(payload, dict):
@@ -3028,7 +3651,7 @@ class MainWindow(QMainWindow):
         worker.cancelled.connect(lambda message, s=slot: self._on_cancelled(message, s))
         worker.finished.connect(lambda s=slot: self._on_worker_finished(s))
         active_surface.set_busy(True, initial_message)
-        if active_surface in (self.video_page, self.comment_page):
+        if active_surface in (self.video_page, self.comment_page, self.live_page):
             active_surface.begin_collection_logs(initial_message)
         self.statusBar().showMessage(initial_message)
         worker.start()
@@ -3037,7 +3660,7 @@ class MainWindow(QMainWindow):
     def _on_progress(self, message: str, slot: str = "main") -> None:
         surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
         if surface:
-            if surface in (self.video_page, self.comment_page):
+            if surface in (self.video_page, self.comment_page, self.live_page):
                 if surface is self.video_page:
                     self.video_page.set_operation_message(message)
                 surface.append_collection_log(message)
@@ -3066,7 +3689,7 @@ class MainWindow(QMainWindow):
     def _on_failure(self, message: str, slot: str = "main") -> None:
         surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
         if surface:
-            if surface in (self.video_page, self.comment_page):
+            if surface in (self.video_page, self.comment_page, self.live_page):
                 if surface is self.video_page:
                     self.video_page.set_operation_message("操作失败")
                 surface.append_collection_log("操作失败：{}".format(message))
@@ -3083,7 +3706,7 @@ class MainWindow(QMainWindow):
 
     def _on_cancelled(self, message: str, slot: str = "main") -> None:
         surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
-        if surface in (self.video_page, self.comment_page):
+        if surface in (self.video_page, self.comment_page, self.live_page):
             surface.append_collection_log(message or "操作已停止")
         elif surface in (self.auto_reply_page, self.nurture_page):
             surface.append_collection_log(message or "操作已停止")

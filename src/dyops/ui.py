@@ -27,6 +27,7 @@ from .ui_common import (
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage, AutoReplyConfigDialog
 from .ui_comment import CommentCollectionPage
+from .ui_live import LivePage
 from .ui_main import MainWindow
 from .ui_nurture import NurturePage, NurtureConfigDialog
 from .ui_overview import OverviewPage
@@ -39,6 +40,7 @@ __all__ = [
     "AutoReplyPage",
     "CollectionLogPanel",
     "CommentCollectionPage",
+    "LivePage",
     "MainWindow",
     "NurtureConfigDialog",
     "NurturePage",

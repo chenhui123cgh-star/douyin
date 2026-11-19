@@ -1982,6 +1982,7 @@ class PrivateMessagePage(QWidget):
         retry = menu.addAction("重置选中的失败/待人工项")
         retry_all = menu.addAction("重置全部失败/待人工项")
         confirm_sent = menu.addAction("结果未知：已在平台核实发送，标记已发送")
+        clean_no_id = menu.addAction("清理缺少 UID/SecUID 的目标")
         delete_selected = menu.addAction("删除选中目标")
         delete_all = menu.addAction("删除全部目标")
         # 没选中就没有可操作的对象：直接置灰，省得点下去才弹「请先选择」。
@@ -1998,6 +1999,14 @@ class PrivateMessagePage(QWidget):
             )
         )
         confirm_sent.setEnabled(has_selection and not busy and "结果未知" in selected_status)
+        # 缺 UID/SecUID 的目标会让「启动检查」整批拒绝，这里给一键清理
+        no_id_count = sum(
+            1 for target in self._targets
+            if not str(target.get("sec_uid") or "").strip()
+            and not str(target.get("uid") or "").strip()
+        )
+        clean_no_id.setEnabled(no_id_count > 0 and not busy)
+        clean_no_id.setText("清理缺少 UID/SecUID 的目标（{} 条）".format(no_id_count))
         delete_selected.setEnabled(has_selection and not busy)
         delete_all.setEnabled(has_rows and not busy)
         action = menu.exec(self.target_table.viewport().mapToGlobal(position))
@@ -2011,10 +2020,39 @@ class PrivateMessagePage(QWidget):
             self.retry_all_failures()
         elif action is confirm_sent:
             self.confirm_selected_sent()
+        elif action is clean_no_id:
+            self.clean_targets_without_ids()
         elif action is delete_selected:
             self.remove_selected_targets()
         elif action is delete_all:
             self.remove_all_targets()
+
+    def clean_targets_without_ids(self) -> None:
+        """删除没有 secUid/UID 的目标：这些目标私信定位不到人，还会让启动检查整批失败。"""
+        if getattr(self, "_busy", False):
+            self._set_status("请先停止私信任务再清理目标")
+            return
+        if self._database is None:
+            return
+        keys = [
+            str(target.get("dedup_key") or "")
+            for target in self._targets
+            if not str(target.get("sec_uid") or "").strip()
+            and not str(target.get("uid") or "").strip()
+        ]
+        keys = [key for key in keys if key]
+        if not keys:
+            self._set_status("没有缺少 UID/SecUID 的目标")
+            return
+        if not show_confirm_dialog(
+            self, "清理目标",
+            "这 {} 条目标没有 UID/SecUID，私信无法定位到人，且会让启动检查失败。\n"
+            "确定删除它们吗？".format(len(keys)),
+        ):
+            return
+        removed = self._database.delete_private_message_targets(keys)
+        self.append_task_log("已清理缺少 UID/SecUID 的目标 {} 条".format(removed))
+        self.load_targets()
 
     def remove_selected_targets(self) -> None:
         if getattr(self, "_busy", False):

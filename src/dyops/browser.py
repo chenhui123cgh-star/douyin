@@ -3141,6 +3141,7 @@ class EdgeBrowserService:
         storage_state: Optional[Dict[str, Any]],
         account_id: Optional[str],
         proxy: str = "",
+        extra_args: Optional[Sequence[str]] = None,
     ):
         """按账号持久化浏览器 profile，返回 ``(context, 是否首次使用)``。
 
@@ -3179,6 +3180,8 @@ class EdgeBrowserService:
         proxy_config = parse_proxy(proxy_address) if proxy_address else None
         if proxy_config:
             options["proxy"] = proxy_config
+        if extra_args:
+            options["args"] = list(options.get("args") or []) + list(extra_args)
         context = playwright.chromium.launch_persistent_context(**options)
         if storage_state and storage_state.get("cookies"):
             # 首次建立 profile、或 profile 里的登录态已经失效时，用数据库里的

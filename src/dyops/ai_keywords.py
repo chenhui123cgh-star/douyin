@@ -322,3 +322,150 @@ def test_connection(config: Dict[str, str], timeout: float = 20.0) -> str:
     )
     _raise_for_http(response)
     return model
+
+NICK_MARKETING_PROMPT = (
+    "你是抖音账号风控分析员。判断下面每个昵称是否属于营销/广告/引流性质的小号"
+    "（昵称里带优惠、招商、代理、厂家、批发、回收、维修、培训、客服、加V、VX、电话、"
+    "门店、团购、专卖、旗舰、有限公司、工作室等商业暗示，或明显是店铺/企业/引流号）。"
+    "普通个人昵称（网名、英文、数字、表情、地区、爱好）一律不算营销。"
+    "只输出 JSON 数组，元素必须是营销昵称的原文，不要解释、不要代码块；没有营销号就输出 []。"
+)
+
+
+def classify_marketing_nicknames(
+    nicknames: List[str],
+    config: Dict[str, str],
+    timeout: float = 30.0,
+) -> List[str]:
+    """把昵称批量交给模型判断营销属性，返回被判为营销的昵称（原文）。
+
+    失败一律抛 AIError，调用方据此回退到本地规则：AI 挂了不能停采集。
+    """
+    names: List[str] = []
+    for item in nicknames or []:
+        value = str(item or "").strip()
+        if value and value not in names:
+            names.append(value)
+    if not names:
+        return []
+
+    model = str(config.get("model") or DEFAULT_MODEL)
+    response = _post_chat(
+        config,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": NICK_MARKETING_PROMPT},
+                {"role": "user", "content": json.dumps(names, ensure_ascii=False)},
+            ],
+            "temperature": 0,
+            "max_tokens": 600,
+            "stream": False,
+        },
+        timeout,
+    )
+    _raise_for_http(response)
+
+    try:
+        payload = response.json()
+        content = str(payload["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise AIError("DeepSeek 返回格式异常") from error
+
+    return _marketing_from_text(content, names)
+
+
+_FENCE_RE = re.compile("\x60{3}[a-zA-Z]*|\x60{3}")
+
+
+def _marketing_from_text(text: str, names: List[str]) -> List[str]:
+    """从模型回复里抠营销昵称；只认输入里出现过的名字，防止模型自己编。"""
+    raw = str(text or "").strip()
+    candidates: List[str] = []
+    start, end = raw.find("["), raw.rfind("]")
+    if 0 <= start < end:
+        try:
+            data = json.loads(raw[start:end + 1])
+            if isinstance(data, list):
+                candidates = [str(item) for item in data if isinstance(item, str)]
+        except (TypeError, ValueError):
+            candidates = []
+    if not candidates:
+        cleaned = _FENCE_RE.sub("", raw)
+        candidates = [part.strip() for part in re.split(r"[\r\n,，、]+", cleaned)]
+    known = set(names)
+    result: List[str] = []
+    for item in candidates:
+        value = str(item or "").strip().strip("\u0022'\u201c\u201d\u2018\u2019,，")
+        if value in known and value not in result:
+            result.append(value)
+    return result
+
+
+LEAD_INTENT_PROMPT = (
+    "你是抖音直播间的线索判定员。给每条弹幕打标签："
+    "buy=明确购买/咨询意向（问价格、怎么买、有没有货、要链接、问地点/时间/型号、砍价、想报名）；"
+    "smalltalk=普通闲聊寒暄；"
+    "noise=乱码、纯表情、刷屏、广告拉人、与消费无关。"
+    "只输出 JSON 对象，形如 {\"buy\":[0,3],\"noise\":[5]}，下标是输入数组的下标；"
+    "没把握就放 smalltalk（不输出）。不要解释、不要代码块。"
+)
+
+
+def classify_lead_intent(
+    contents: List[str],
+    config: Dict[str, str],
+    timeout: float = 30.0,
+) -> Dict[str, List[int]]:
+    """批量判定弹幕是否购买意向/是否噪音；失败抛 AIError（调用方回退：全收）。"""
+    texts = [str(item or "").strip() for item in contents]
+    if not texts:
+        return {"buy": [], "noise": []}
+    model = str(config.get("model") or DEFAULT_MODEL)
+    response = _post_chat(
+        config,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": LEAD_INTENT_PROMPT},
+                {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+            ],
+            "temperature": 0,
+            "max_tokens": 500,
+            "stream": False,
+        },
+        timeout,
+    )
+    _raise_for_http(response)
+    try:
+        payload = response.json()
+        content = str(payload["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise AIError("DeepSeek 返回格式异常") from error
+    return _intent_from_text(content, len(texts))
+
+
+def _intent_from_text(text: str, size: int) -> Dict[str, List[int]]:
+    raw = str(text or "").strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    if 0 <= start < end:
+        try:
+            data = json.loads(raw[start:end + 1])
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            def _pick(key: str) -> List[int]:
+                values = data.get(key)
+                out: List[int] = []
+                if isinstance(values, list):
+                    for item in values:
+                        try:
+                            index = int(item)
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= index < size and index not in out:
+                            out.append(index)
+                return out
+
+            return {"buy": _pick("buy"), "noise": _pick("noise")}
+    return {"buy": [], "noise": []}
