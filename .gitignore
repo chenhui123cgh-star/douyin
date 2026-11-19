@@ -35,3 +35,6 @@ src/dyops/_kauth_secret.py
 
 # 打包前的旧版备份（几百 MB 的 exe，不入库）
 backup/
+
+# 源码分发包（本地临时生成，不入库）
+抖鲸私信助手源码_*.zip
