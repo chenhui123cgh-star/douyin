@@ -37,7 +37,7 @@ if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
   --nofollow-import-to=sympy --nofollow-import-to=mpmath --nofollow-import-to=onnxruntime.transformers ^
   --windows-icon-from-ico=src/dyops/assets/whale.ico ^
   --windows-console-mode=disable --python-flag=-OO ^
-  --file-version=1.0.2 --product-version=1.0.2 ^
+  --file-version=1.0.3 --product-version=1.0.3 ^
   --output-dir=dist_release run_app.py
 if errorlevel 1 (popd & goto :fail)
 popd

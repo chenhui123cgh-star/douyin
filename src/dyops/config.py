@@ -220,7 +220,7 @@ class AppConfig:
     # 后台把 v1 算法关掉后，只有这个客户端还能登录，相当于多一道版本闸。
     kauth_sign_type: str = "RSA_SHA256_V2"
     # 与 Kauth 后台「最新版本」保持一致（后台当前 1.0.2），低于它会被强制更新闸门拦下。
-    app_version: str = "1.0.2"
+    app_version: str = "1.0.3"
 
     # 运行期授权校验（任务启动前二次核对会话）。打包产物恒为开启。
     # 源码运行时可用环境变量 DYOPS_ACCESS_GUARD=0 临时关闭，方便本地排障；
