@@ -26,6 +26,8 @@ NURTURE_TICKET_FUNCTION = "dyops_nurture_ticket_v1"
 
 # 关键选择器的远程下发函数（后台「远程函数」建，开启校验登录）。
 SELECTOR_FUNCTION = "dyops_selectors_v1"
+# 票据服务端签发/校验（远程函数，盐只在服务端）
+TICKET_FUNCTION = "dyops_ticket_v1"
 
 # 启动闸门用的两个远程变量（后台「远程变量」里建，保持“校验登录”开启）。
 MIN_VERSION_VAR = "dyops.min_version"
@@ -282,6 +284,52 @@ class KauthClient:
             "min_version": str(self.remote_var(MIN_VERSION_VAR) or "").strip(),
             "kill_switch": str(self.remote_var(KILL_SWITCH_VAR) or "").strip(),
         }
+
+    # ------------------------------------------------- 票据（服务端签发/校验）
+    def remote_ticket_sign(self, device_id: str, expires_at: float) -> str:
+        """让远程函数 dyops_ticket_v1 签发票据；不可用返回空串（调用方回退本地）。"""
+        if self._sdk is None:
+            return ""
+        try:
+            response = self._sdk.callFunction(
+                TICKET_FUNCTION,
+                {"action": "issue", "device": str(device_id),
+                 "exp": "{:.0f}".format(float(expires_at))},
+            )
+        except Exception:  # noqa: BLE001 - 远程签不了就走本地
+            return ""
+        if not getattr(response, "success", False):
+            return ""
+        try:
+            payload = json.loads(getattr(response, "result", "") or "{}")
+        except (TypeError, ValueError):
+            return ""
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            return ""
+        signature = str(payload.get("sig") or "")
+        return signature
+
+    def remote_ticket_verify(self, device_id: str, expires_at: float, signature: str) -> int:
+        """远程校验票据：1 通过 / 0 拒绝 / -1 不可用（回退本地）。"""
+        if self._sdk is None:
+            return -1
+        try:
+            response = self._sdk.callFunction(
+                TICKET_FUNCTION,
+                {"action": "verify", "device": str(device_id),
+                 "exp": "{:.0f}".format(float(expires_at)), "sig": str(signature or "")},
+            )
+        except Exception:  # noqa: BLE001
+            return -1
+        if not getattr(response, "success", False):
+            return -1
+        try:
+            payload = json.loads(getattr(response, "result", "") or "{}")
+        except (TypeError, ValueError):
+            return -1
+        if not isinstance(payload, dict) or "ok" not in payload:
+            return -1
+        return 1 if payload.get("ok") else 0
 
     # ---------------------------------------------------- 关键选择器（远程下发）
     def fetch_remote_selectors(self) -> dict:

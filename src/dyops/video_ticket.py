@@ -24,6 +24,22 @@ def ticket_signature(secret: str, device_id: str, expires_at: float) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
+def compose_signature(local: str, remote: str = "") -> str:
+    """把「远程签名」和「本地签名」拼成一段存库：远程|本地。"""
+    local = str(local or "")
+    remote = str(remote or "")
+    return "{}|{}".format(remote, local) if remote else local
+
+
+def split_signature(text: str):
+    """拆回 (远程签名, 本地签名)；老数据（纯本地 hex）远程段为空。"""
+    value = str(text or "")
+    remote, sep, local = value.rpartition("|")
+    if not sep:
+        return "", value
+    return remote, local
+
+
 def verify_ticket_signature(
     secret: str,
     device_id: str,

@@ -396,12 +396,42 @@ def main() -> int:
     if kauth.available() and config.kauth_program_secret:
         _ticket_secret = config.kauth_program_secret
         _ticket_device = kauth.device_id()
-        ticket_signer = lambda expires_at: ticket_signature(
-            _ticket_secret, _ticket_device, expires_at
-        )
-        ticket_verifier = lambda expires_at, sig: verify_ticket_signature(
-            _ticket_secret, _ticket_device, expires_at, sig
-        )
+
+        def _sign_ticket(expires_at: float) -> str:
+            """优先让服务端签（盐在远程函数里），拿不到就用本地签名兜底。
+
+            两种签名拼在一起存库："远程签名|本地签名"：
+            - 离线时用本地段校验（保证断网也能启动）
+            - 联网时再用远程段校验（改库伪造远程段过不了）
+            """
+            from .video_ticket import compose_signature
+
+            local = ticket_signature(_ticket_secret, _ticket_device, expires_at)
+            remote = ""
+            if kauth.available():
+                try:
+                    remote = kauth.remote_ticket_sign(_ticket_device, expires_at)
+                except Exception:  # noqa: BLE001 - 远程签不了不影响本地票据
+                    remote = ""
+            return compose_signature(local, remote)
+
+        def _verify_ticket(expires_at: float, signature: str) -> bool:
+            from .video_ticket import split_signature
+
+            remote, local = split_signature(signature)
+            if not verify_ticket_signature(_ticket_secret, _ticket_device, expires_at, local):
+                return False
+            if remote and kauth.available():
+                try:
+                    verdict = kauth.remote_ticket_verify(_ticket_device, expires_at, remote)
+                except Exception:  # noqa: BLE001 - 远程不可用时以本地段为准
+                    verdict = -1
+                if verdict == 0:
+                    return False
+            return True
+
+        ticket_signer = _sign_ticket
+        ticket_verifier = _verify_ticket
 
     window = MainWindow(
         database=database,

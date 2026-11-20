@@ -12,7 +12,12 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from dyops.video_ticket import ticket_signature, verify_ticket_signature
+from dyops.video_ticket import (
+    compose_signature,
+    split_signature,
+    ticket_signature,
+    verify_ticket_signature,
+)
 
 
 class TicketSignatureTests(unittest.TestCase):
@@ -55,6 +60,20 @@ class TicketSignatureTests(unittest.TestCase):
             self.assertFalse(
                 verify_ticket_signature("ffffffffffffffff", self.DEVICE, self.EXPIRES, signature)
             )
+
+
+class CompositeSignatureTests(unittest.TestCase):
+    """远程签名|本地签名 的拼装与拆分。"""
+
+    def test_roundtrip(self) -> None:
+        text = compose_signature("localhex", "remote-sig")
+        self.assertEqual(split_signature(text), ("remote-sig", "localhex"))
+
+    def test_plain_local_still_supported(self) -> None:
+        self.assertEqual(split_signature("deadbeef"), ("", "deadbeef"))
+
+    def test_empty_remote_not_written(self) -> None:
+        self.assertEqual(compose_signature("localhex", ""), "localhex")
 
 
 if __name__ == "__main__":
