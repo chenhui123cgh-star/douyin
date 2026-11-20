@@ -30,10 +30,17 @@ def verify_ticket_signature(
     expires_at: float,
     signature: str,
 ) -> bool:
-    """校验票据签名；没有密钥时视为通过（保持开发环境可用）。"""
+    """校验票据签名。
+
+    打包产物必须 fail-closed：拿不到密钥就视为校验失败。
+    以前这里「没有密钥 → 通过」，等于把续命钥匙送给破解者（改库/删签名都能过）。
+    源码开发环境仍放行，否则本地调试每次都要配密钥。
+    """
     expected = ticket_signature(secret, device_id, expires_at)
     if not expected:
-        return True
+        from .config import is_frozen
+
+        return not is_frozen()
     if not signature:
         return False
     return hmac.compare_digest(expected, str(signature))

@@ -360,7 +360,6 @@ def main() -> int:
     # 是查表全部落空，采集/私信/养号都找不到页面元素。
     # 放在登录分支之外：未接 Kauth 的开发环境也要能装明文表。
     selector_state = bootstrap_selectors(kauth.remote_var)
-    _print_selector_probe()
     # 关键选择器由服务端下发；打包产物本地不再保存这几项，取不到就是静默失灵。
     remote_rows = kauth.fetch_remote_selectors() if kauth.available() else {}
     installed = selector_keys.install_remote(remote_rows)
