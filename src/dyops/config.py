@@ -219,6 +219,9 @@ class AppConfig:
     # 报文签名算法：默认用 V2 强签名（实测服务端各类算法都返回 200）。
     # 后台把 v1 算法关掉后，只有这个客户端还能登录，相当于多一道版本闸。
     kauth_sign_type: str = "RSA_SHA256_V2"
+    # Kauth 远程函数实测无法接收调用参数（Lua argc=0 / JS arguments=0），
+    # 所以远程签票默认关闭；等接了自建后端（Worker/服务器）再打开。
+    kauth_remote_ticket: bool = False
     # 与 Kauth 后台「最新版本」保持一致（后台当前 1.0.2），低于它会被强制更新闸门拦下。
     app_version: str = "1.0.3"
 

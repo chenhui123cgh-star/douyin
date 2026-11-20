@@ -408,7 +408,7 @@ def main() -> int:
 
             local = ticket_signature(_ticket_secret, _ticket_device, expires_at)
             remote = ""
-            if kauth.available():
+            if getattr(config, "kauth_remote_ticket", False) and kauth.available():
                 try:
                     remote = kauth.remote_ticket_sign(_ticket_device, expires_at)
                 except Exception:  # noqa: BLE001 - 远程签不了不影响本地票据
@@ -421,7 +421,7 @@ def main() -> int:
             remote, local = split_signature(signature)
             if not verify_ticket_signature(_ticket_secret, _ticket_device, expires_at, local):
                 return False
-            if remote and kauth.available():
+            if remote and getattr(config, "kauth_remote_ticket", False) and kauth.available():
                 try:
                     verdict = kauth.remote_ticket_verify(_ticket_device, expires_at, remote)
                 except Exception:  # noqa: BLE001 - 远程不可用时以本地段为准
