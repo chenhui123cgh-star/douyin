@@ -216,6 +216,9 @@ class AppConfig:
     kauth_program_secret: str = field(default_factory=_read_program_secret)
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
     kauth_platform_type: str = "python_pc"
+    # 报文签名算法：默认用 V2 强签名（实测服务端各类算法都返回 200）。
+    # 后台把 v1 算法关掉后，只有这个客户端还能登录，相当于多一道版本闸。
+    kauth_sign_type: str = "RSA_SHA256_V2"
     # 与 Kauth 后台「最新版本」保持一致（后台当前 1.0.2），低于它会被强制更新闸门拦下。
     app_version: str = "1.0.2"
 

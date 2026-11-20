@@ -187,7 +187,7 @@ class KauthClient:
             merchantPublicKey=self._config.kauth_merchant_public_key,
             programId=self._config.kauth_program_id,
             programSecret=self._config.kauth_program_secret,
-            signType="RSA",
+            signType=getattr(self._config, "kauth_sign_type", "RSA_SHA256_V2") or "RSA_SHA256_V2",
             deviceId=_generate_device_id(),
         )
         return True
