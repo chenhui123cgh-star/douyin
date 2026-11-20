@@ -62,6 +62,33 @@ def _activate_running_instance(name: str = SINGLE_INSTANCE_NAME) -> bool:
     return True
 
 
+def _other_instance_alive() -> bool:
+    """真的还有别的 run_app 进程吗？
+
+    上次崩溃/被强杀后，命名管道可能被残留的浏览器子进程继承，导致管道还在、
+    进程却没了的假象；只凭「能连上管道」就退出会让用户点图标毫无反应。
+    """
+    import os
+    import subprocess
+
+    script = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "($_.Name -eq 'run_app.exe' -or $_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') "
+        "-and $_.CommandLine -like '*run_app*' } | Select-Object -ExpandProperty ProcessId"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, timeout=10,
+        )
+        text = (result.stdout or b"").decode("utf-8", "ignore")
+        pids = {int(item) for item in text.split() if item.strip().isdigit()}
+    except Exception:  # noqa: BLE001 - 查不到就当没有，别把用户挡在外面
+        return False
+    pids.discard(os.getpid())
+    return bool(pids)
+
+
 def _claim_single_instance(app, name: str = SINGLE_INSTANCE_NAME):
     """占住单实例管道：本进程是第一个就返回监听对象，否则返回 None。
 
@@ -73,7 +100,10 @@ def _claim_single_instance(app, name: str = SINGLE_INSTANCE_NAME):
     from PySide6.QtNetwork import QLocalServer
 
     if _activate_running_instance(name):
-        return None
+        if _other_instance_alive():
+            return None
+        # 管道是上次强杀留下的僵尸：清掉继续启动
+        print("[启动] 清理上一次残留的实例管道", flush=True)
     server = QLocalServer()
     # 上次异常退出可能残留同名管道文件，先清掉再监听
     QLocalServer.removeServer(name)
@@ -217,6 +247,13 @@ def main() -> int:
         return 0
 
     config = AppConfig()
+    # 上次异常退出（崩溃/被强杀）会留下无头浏览器；启动时先清干净，避免越积越多
+    try:
+        cleaned = EdgeBrowserService(config).cleanup_orphan_browsers()
+        if cleaned:
+            print("[启动] 清理残留浏览器进程: {}".format(cleaned), flush=True)
+    except Exception:  # noqa: BLE001 - 清理失败不影响启动
+        pass
     _setup_auth_logging(config.database_path.parent / "logs")
     browser_path = config.resolved_browser_executable()
     if not browser_path:

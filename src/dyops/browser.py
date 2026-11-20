@@ -3129,6 +3129,33 @@ class EdgeBrowserService:
         self._apply_stealth(context, device)
         return context
 
+    def cleanup_orphan_browsers(self) -> int:
+        """杀掉上次异常退出（崩溃/强杀）残留的浏览器进程，返回清理数量。
+
+        只认「命令行里带本程序 profiles 目录」的 chrome，不会误杀用户自己的浏览器。
+        """
+        import subprocess
+
+        profiles = Path(self.config.database_path).parent / "profiles"
+        marker = str(profiles)
+        if not marker:
+            return 0
+        script = (
+            "$p = Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            "Where-Object { $_.CommandLine -like '*" + marker + "*' }; "
+            "$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+            "($p | Measure-Object).Count"
+        )
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, timeout=20,
+            )
+            text = (result.stdout or b"").decode("utf-8", "ignore").strip()
+            return int(text or 0)
+        except Exception:  # noqa: BLE001 - 清理失败不能阻塞启动
+            return 0
+
     def _persistent_profile_dir(self, account_id: Optional[str]) -> Path:
         """每个账号一个固定 profile 目录：cookie、缓存、localStorage 都留在里面。"""
         base = Path(self.config.database_path).parent / "profiles"
