@@ -2955,6 +2955,13 @@ class MainWindow(QMainWindow):
             encrypted = self.credentials.encrypt_json(session.storage_state)
             self.database.save_login(encrypted, session.profile)
             self.refresh_accounts()
+            # 新增账号后把私信任务里已分配的数据按新账号池重排
+            try:
+                self.private_message_page.on_accounts_changed("新增账号")
+            except Exception as error:  # noqa: BLE001 - 重分配失败不能影响登录结果
+                self.private_message_page.append_task_log(
+                    "新增账号后重分配失败：{}".format(error)
+                )
             message = "登录成功"
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 8000)
@@ -2972,6 +2979,12 @@ class MainWindow(QMainWindow):
             encrypted = self.credentials.encrypt_json(session.storage_state)
             self.database.save_login(encrypted, session.profile)
             self.refresh_accounts()
+            try:
+                self.private_message_page.on_accounts_changed("新增账号")
+            except Exception as error:  # noqa: BLE001 - 重分配失败不能影响导入结果
+                self.private_message_page.append_task_log(
+                    "新增账号后重分配失败：{}".format(error)
+                )
             # 抖音网页版本来就有 60~90 条 Cookie（设备ID、签名、埋点、AB 分流等），
             # 粘贴的往往只是一小段。这里说清「校验后浏览器里一共多少条」，避免
             # 用户以为「我只粘了几条，怎么冒出 80 个」。

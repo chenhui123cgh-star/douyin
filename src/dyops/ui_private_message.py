@@ -1965,6 +1965,65 @@ class PrivateMessagePage(QWidget):
             self._database.update_private_message_targets(self._targets)
         self._render_targets()
 
+    def _valid_send_accounts(self):
+        """当前可用于发送的账号：会话有效且已启用。"""
+        if self._database is None:
+            return []
+        try:
+            accounts = self._database.list_accounts()
+        except Exception:  # noqa: BLE001 - 账号读取失败按无可用账号处理
+            return []
+        return [
+            account for account in accounts
+            if account.session_status == SessionStatus.VALID.value and account.enabled
+        ]
+
+    def reassign_targets(self, reason: str = "手动") -> bool:
+        """把未发送的目标按当前账号重新分配（不动已发送/失败/待人工项）。"""
+        if getattr(self, "_busy", False):
+            self.append_task_log("重新分配跳过：私信任务正在运行，请先停止任务")
+            return False
+        if self._database is None:
+            return False
+        pending = [
+            target for target in self._targets
+            if str(target.get("status") or "待发送") in READY_STATUSES
+        ]
+        if not pending:
+            self.append_task_log("重新分配跳过：没有待发送的目标")
+            self._set_status("没有待发送目标")
+            return False
+        accounts = self._valid_send_accounts()
+        if not accounts:
+            self.append_task_log("重新分配跳过：没有有效且启用的账号")
+            self._set_status("没有可用账号")
+            return False
+        self._prepare_target_assignments(accounts)
+        assigned = sum(
+            1 for target in self._targets
+            if str(target.get("status") or "") == "已分配（未发送）"
+        )
+        unassigned = max(0, len(pending) - assigned)
+        self.append_task_log(
+            "重新分配完成（{}）：{} 个账号，待发送 {} 条，已分配 {} 条{}".format(
+                reason, len(accounts), len(pending), assigned,
+                "，{} 条超出上限未分配".format(unassigned) if unassigned else "",
+            )
+        )
+        self._set_status("已重新分配 {} 条".format(assigned))
+        return True
+
+    def on_accounts_changed(self, reason: str = "新增账号") -> None:
+        """账号池变化（新增/启用）后自动重分配；任务运行中不打断。"""
+        if getattr(self, "_busy", False):
+            self.append_task_log(
+                "账号变化（{}）：任务正在运行，本次不重分配，停止后会按新账号池分配".format(reason)
+            )
+            return
+        if not self._targets:
+            return
+        self.reassign_targets(reason)
+
     def _target_context_menu(self, position) -> None:
         busy = getattr(self, "_busy", False)
         selected_rows = [index.row() for index in self.target_table.selectionModel().selectedRows()]
@@ -1982,6 +2041,7 @@ class PrivateMessagePage(QWidget):
         retry = menu.addAction("重置选中的失败/待人工项")
         retry_all = menu.addAction("重置全部失败/待人工项")
         confirm_sent = menu.addAction("结果未知：已在平台核实发送，标记已发送")
+        reassign = menu.addAction("重新分配发送账号")
         clean_no_id = menu.addAction("清理缺少 UID/SecUID 的目标")
         delete_selected = menu.addAction("删除选中目标")
         delete_all = menu.addAction("删除全部目标")
@@ -2005,6 +2065,7 @@ class PrivateMessagePage(QWidget):
             if not str(target.get("sec_uid") or "").strip()
             and not str(target.get("uid") or "").strip()
         )
+        reassign.setEnabled(has_rows and not busy)
         clean_no_id.setEnabled(no_id_count > 0 and not busy)
         clean_no_id.setText("清理缺少 UID/SecUID 的目标（{} 条）".format(no_id_count))
         delete_selected.setEnabled(has_selection and not busy)
@@ -2020,6 +2081,8 @@ class PrivateMessagePage(QWidget):
             self.retry_all_failures()
         elif action is confirm_sent:
             self.confirm_selected_sent()
+        elif action is reassign:
+            self.reassign_targets("右键重分配")
         elif action is clean_no_id:
             self.clean_targets_without_ids()
         elif action is delete_selected:

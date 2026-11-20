@@ -95,6 +95,35 @@ class MessageUiTests(unittest.TestCase):
         self.app.processEvents()
         self.temp.cleanup()
 
+    def test_reassign_targets_redistributes_after_new_account(self):
+        """右键重分配 + 新增账号自动重分配：未发送目标按账号池重排。"""
+        page = self.page
+        page.account_limit.setValue(0)
+        page.global_limit.setValue(0)
+        page.push_comments([
+            {"uid": "201", "sec_uid": "sec201", "nickname": "用户A"},
+            {"uid": "202", "sec_uid": "sec202", "nickname": "用户B"},
+            {"uid": "203", "sec_uid": "sec203", "nickname": "用户C"},
+        ])
+        self.assertTrue(page.reassign_targets("测试重分配"))
+        pending = [t for t in page._targets if t.get("status") == "已分配（未发送）"]
+        self.assertGreaterEqual(len(pending), 4)
+        self.assertEqual({t["sender_account"] for t in pending}, {"测试账号"})
+
+        self.db.create_account("第二账号", b"state2", profile=AccountProfile(uid="101"))
+        page.on_accounts_changed("新增账号")
+        names = {t["sender_account"] for t in page._targets if t.get("status") == "已分配（未发送）"}
+        self.assertIn("第二账号", names)
+
+    def test_reassign_targets_refused_while_busy(self):
+        """任务运行中不允许重分配，避免把正在发的目标改派。"""
+        page = self.page
+        page._busy = True
+        try:
+            self.assertFalse(page.reassign_targets("运行中"))
+        finally:
+            page._busy = False
+
     def wait_until(self, predicate, timeout=5):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
