@@ -23,7 +23,7 @@ from PySide6.QtGui import (
     QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect,
+    QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
@@ -368,9 +368,13 @@ class ActivationWindow(QDialog):
         self.notice_text = ""
 
         self.setWindowTitle("抖鲸私信助手")
-        if icon_path:
-            self.setWindowIcon(QIcon(icon_path))
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        # 图标：优先用传入的 ico，取不到就退回应用级图标（否则任务栏是白板图标）
+        icon = QIcon(icon_path) if icon_path else QApplication.windowIcon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+        # 用 Window 而不是 Dialog：Dialog/Tool 窗口在 Windows 上不占任务栏，
+        # 用户会觉得"程序开了但任务栏里没有它"，也看不到图标。
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(_WIN_W, _WIN_H)
 

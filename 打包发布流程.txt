@@ -22,11 +22,12 @@
 
 
 【第3步：打单文件】（约 3 分钟）
+  前提：data\release_signing_key.pem 必须存在（发布机专用私钥，丢失就无法签名）
   1. 把加壳后的 run_app.dist 目录复制回 E:\抖鲸私信助手\dist_nuitka\run_app.dist
   2. 在项目根目录运行：
        python tools\make_sfx.py
-  3. 产出单文件：
-       E:\抖鲸私信助手\dist_nuitka\抖鲸私信助手.exe   （约 427 MB）
+  3. 产出单文件（脚本会自动给 run_app.exe 签名，启动器验签失败会拒绝运行）：
+       E:\抖鲸私信助手\dist_nuitka\抖鲸私信助手.exe
 
 
 【第4步：分发】
@@ -34,6 +35,7 @@
 
 
 【关键提醒】
+  0. 发布机必须保留 data\release_signing_key.pem；换机器从备份恢复，否则打不出能启动的包
   1. VMP 配授权用的是「未加壳原版」；加壳后的才发用户，别搞反
   2. run_app.vmp 工程文件一定要保存好，以后每次加壳都靠它
   3. Kauth 后台「VMP授权锁」上传的是第2步第4条导出的那个 .vmp

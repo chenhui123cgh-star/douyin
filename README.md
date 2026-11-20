@@ -52,6 +52,41 @@ build.bat
 
 每个账号还有一套固定的**设备档案**（屏幕、窗口、缩放、CPU 核数、内存、语言、时区），跨会话不变；`UA / navigator.userAgentData / Sec-CH-UA` 三处品牌版本一致（Google Chrome 143），并补齐 `window.chrome.runtime`。canvas / WebGL / Audio **刻意不动**——抖音滑块验证码就是 canvas 渲染的，加噪声会让验证流程卡死。实现见 `fingerprint.py` 与 `profile_manager.py`。
 
+## 授权配置（Kauth）
+
+| 配置项 | 位置 | 说明 |
+|---|---|---|
+| 程序 ID | `src/dyops/config.py` → `kauth_program_id` | 程序管理 → 程序列表 |
+| 程序密钥（16 位） | 程序管理 → 编辑 → 基础配置 → 程序密钥 | 用密封工具写入 `src/dyops/_kauth_secret.py`，不进仓库 |
+| 商户 RSA 公钥 | 系统设置 → 密钥配置 → RSA 公钥 | 填 `config.py` → `kauth_merchant_public_key` |
+| 报文签名算法 | `config.py` → `kauth_sign_type` | 默认 `RSA_SHA256_V2` |
+| 选择器密钥 `dyops.key` | 后台 → 远程功能 → 远程变量 | 64 位十六进制，必须与打包时用的密钥一致 |
+
+写入程序密钥：
+
+```powershell
+$env:DYOPS_KAUTH_SECRET='你的程序密钥'
+python tools\seal_kauth_secret.py
+```
+
+轮换选择器密钥（改完必须重新打包）：
+
+```powershell
+python tools\build_selector_tables.py --key 新的64位十六进制
+```
+
+后台版本与强制更新：程序管理 → 编辑 → 版本配置（填版本号、版本名称、下载地址），再打开「强制更新」。
+
+## 载荷签名（发布机）
+
+```
+私钥：data/release_signing_key.pem    # 只保存在发布机，勿入库、务必备份
+公钥：内嵌在 tools/launcher.py        # 编进 launcher.exe
+```
+
+- `tools/make_sfx.py` 打包时自动用私钥给 `run_app.exe` 签名，启动器验签通过才解压运行
+- 私钥丢失后无法给新包签名：需重新生成密钥、更新 `launcher.py` 公钥并重新编译 `launcher.exe`
+
 ## 数据位置
 
 - SQLite：`data/dyops.db`
