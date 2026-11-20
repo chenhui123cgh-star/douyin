@@ -214,7 +214,7 @@ class AppConfig:
     kauth_program_id: str = "2114227220760637442"
     # 商户密钥不进源码：见 _read_program_secret()（环境变量 → 密封模块）
     kauth_program_secret: str = field(default_factory=_read_program_secret)
-    kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCJ0rKQXVRd6bYr+mUA7lk1/bBlbQTwMhhWuyklgTeft83Y1VoLIMo4DobM6U+s/yS25G6HF0SN9FCWJuPGk+D5av5XKhCqeM/2/bYRrR/WA+aJI1UGLHDGLSbT4ZMBQlnaz/uQIYfuUTzGHWclV8tUf9bBjB86SA6wEmM4yOdl2QIDAQAB"
+    kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1loLgFBTzsKLJWkbyEnZvqRN85PxK6vibQkpZf8XErnAoUF1FyYtPSc9R9+ZHnv8XpNS38Nvc5CchgMYk1uCuD5NT2Te7HtiiKImGum6Vjm9PVlJoaq4EEF7B6Yf4JV2MRwQkUodfrBG9mNF9jW+oGlG5XD1Zdo+iAeG6Fn+rcwIDAQAB"
     kauth_platform_type: str = "python_pc"
     # 报文签名算法：默认用 V2 强签名（实测服务端各类算法都返回 200）。
     # 后台把 v1 算法关掉后，只有这个客户端还能登录，相当于多一道版本闸。
