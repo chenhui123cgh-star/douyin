@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
+from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
@@ -19,35 +20,6 @@ from . import selector_keys
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
 from .video_ticket import ticket_signature, verify_ticket_signature
-
-
-def _set_app_user_model_id(app_id: str = "LocalTools.Dyops.Desktop") -> None:
-    """给进程一个显式 AppUserModelID。
-
-    Windows 任务栏是按 AppUserModelID 分组的：不设的话，即使窗口 setWindowIcon
-    了，任务栏也可能显示宿主进程（python.exe / 默认）的图标 —— 表现就是「没 logo」。
-    """
-    try:
-        import ctypes
-
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
-    except Exception:  # noqa: BLE001 - 非 Windows 或调用失败都不影响启动
-        pass
-
-
-def _print_selector_probe() -> None:
-    """打一行选择器表状态，排查「表没装好导致找不到元素」时直接看这里。"""
-    try:
-        print(
-            "[选择器] 状态={} 明细={} 条数={}".format(
-                selector_keys.status(),
-                selector_keys.detail() or "-",
-                selector_keys.counts() or "-",
-            ),
-            flush=True,
-        )
-    except (OSError, UnicodeError):
-        pass
 
 
 SINGLE_INSTANCE_NAME = "dyops-single-instance-v1"
@@ -94,6 +66,7 @@ def _other_instance_alive() -> bool:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         text = (result.stdout or b"").decode("utf-8", "ignore")
         pids = {int(item) for item in text.split() if item.strip().isdigit()}
@@ -101,6 +74,18 @@ def _other_instance_alive() -> bool:
         return False
     pids.discard(os.getpid())
     return bool(pids)
+
+
+def _resolve_app_icon() -> Optional[Path]:
+    """找程序图标：先 ico，再 png；打包后按 exe 目录找，源码按包目录找。"""
+    roots = [PROJECT_ROOT / "dyops" / "assets"] if is_frozen() else [Path(__file__).parent / "assets"]
+    roots.append(Path(__file__).parent / "assets")
+    for root in roots:
+        for name in ("whale.ico", "whale_256.png"):
+            candidate = root / name
+            if candidate.exists():
+                return candidate
+    return None
 
 
 def _claim_single_instance(app, name: str = SINGLE_INSTANCE_NAME):
@@ -233,7 +218,8 @@ def main() -> int:
     from .chat_embed import prepare_webengine_environment
 
     prepare_webengine_environment()
-    _set_app_user_model_id()
+    # 不再显式设置 AppUserModelID：没有注册快捷方式时，Windows 会用默认图标
+    # 覆盖窗口图标，任务栏就变成空白块。交给窗口自己的 HICON 更可靠。
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
     app.setOrganizationName("LocalTools")
@@ -246,14 +232,16 @@ def main() -> int:
     _theme.set_override(_theme.LIGHT)
     app.setStyleSheet(_build_stylesheet(_theme.LIGHT))
 
-    # 打包后 __file__ 指向编译机路径，assets 已随包到 <exe目录>\dyops\assets；
-    # 用 PROJECT_ROOT 定位，否则客户机上任务栏/标题栏图标会被跳过。
-    if is_frozen():
-        icon_path = PROJECT_ROOT / "dyops" / "assets" / "whale.ico"
-    else:
-        icon_path = Path(__file__).parent / "assets" / "whale.ico"
-    if icon_path.exists():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    icon_path = _resolve_app_icon()
+    icon = QIcon(str(icon_path)) if icon_path is not None else QIcon()
+    if icon.isNull() and icon_path is not None:
+        # 有的打包环境里 .ico 解不出来，PNG 一般能读：再兜底一次
+        png = icon_path.with_name("whale_256.png")
+        if png.exists():
+            icon = QIcon(str(png))
+            icon_path = png
+    if not icon.isNull():
+        app.setWindowIcon(icon)
 
     activation_server = _claim_single_instance(app)
     if activation_server is None:
@@ -297,7 +285,7 @@ def main() -> int:
     notice_text = ""
     access_guard = None
     if kauth.available():
-        act = ActivationWindow(kauth, str(icon_path) if icon_path.exists() else None)
+        act = ActivationWindow(kauth, icon if not icon.isNull() else None)
         if act.exec() != 1:
             return 0
         # 登录结束，恢复主界面用户保存的日夜主题。

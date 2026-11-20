@@ -3150,6 +3150,7 @@ class EdgeBrowserService:
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                 capture_output=True, timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             text = (result.stdout or b"").decode("utf-8", "ignore").strip()
             return int(text or 0)

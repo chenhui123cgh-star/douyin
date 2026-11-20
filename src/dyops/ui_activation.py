@@ -353,7 +353,7 @@ class ActivationWindow(QDialog):
 
     accepted = Signal(AuthSession)
 
-    def __init__(self, client: KauthClient, icon_path: Optional[str] = None):
+    def __init__(self, client: KauthClient, icon: Optional[QIcon] = None):
         super().__init__()
         self._c = client
         self._busy = False
@@ -368,10 +368,10 @@ class ActivationWindow(QDialog):
         self.notice_text = ""
 
         self.setWindowTitle("抖鲸私信助手")
-        # 图标：优先用传入的 ico，取不到就退回应用级图标（否则任务栏是白板图标）
-        icon = QIcon(icon_path) if icon_path else QApplication.windowIcon()
-        if not icon.isNull():
-            self.setWindowIcon(icon)
+        # 图标：传入的图标为空时退回应用级图标，避免把窗口图标设成 null
+        window_icon = icon if icon is not None and not icon.isNull() else QApplication.windowIcon()
+        if window_icon is not None and not window_icon.isNull():
+            self.setWindowIcon(window_icon)
         # 用 Window 而不是 Dialog：Dialog/Tool 窗口在 Windows 上不占任务栏，
         # 用户会觉得"程序开了但任务栏里没有它"，也看不到图标。
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
