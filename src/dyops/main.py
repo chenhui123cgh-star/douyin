@@ -21,6 +21,20 @@ from .ui_activation import ActivationWindow
 from .video_ticket import ticket_signature, verify_ticket_signature
 
 
+def _set_app_user_model_id(app_id: str = "LocalTools.Dyops.Desktop") -> None:
+    """给进程一个显式 AppUserModelID。
+
+    Windows 任务栏是按 AppUserModelID 分组的：不设的话，即使窗口 setWindowIcon
+    了，任务栏也可能显示宿主进程（python.exe / 默认）的图标 —— 表现就是「没 logo」。
+    """
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:  # noqa: BLE001 - 非 Windows 或调用失败都不影响启动
+        pass
+
+
 def _print_selector_probe() -> None:
     """打一行选择器表状态，排查「表没装好导致找不到元素」时直接看这里。"""
     try:
@@ -219,6 +233,7 @@ def main() -> int:
     from .chat_embed import prepare_webengine_environment
 
     prepare_webengine_environment()
+    _set_app_user_model_id()
     app = QApplication(sys.argv)
     app.setApplicationName("抖鲸私信助手")
     app.setOrganizationName("LocalTools")
