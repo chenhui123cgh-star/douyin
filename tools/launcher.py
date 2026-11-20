@@ -20,6 +20,11 @@ APP_DIR = os.path.join(
 LOG = os.path.join(os.environ.get("TEMP") or ".", "dyops_launcher.log")
 MARKER = "run_app.exe"
 VERSION_MARKER = ".release_version"
+# 载荷签名校验：make_sfx 打包时用私钥给 run_app.exe 的 sha256 签名，
+# 这里用内置公钥验签；改包/换 exe 但没有私钥 → 验签失败，拒绝启动。
+SIG_ENTRY = "_release.sig"
+PAYLOAD_ENTRY = "run_app.exe"
+PUBLIC_KEY_B64 = "R/GhqVBSnAiCUciQz1NqTnMJ72NWokT/EGQ+uEvvt/8="
 
 
 def _log(message: str) -> None:
@@ -73,6 +78,36 @@ def _installed_version() -> str:
             return handle.read().strip()
     except OSError:
         return ""
+
+
+def _verify_payload(exe: str) -> bool:
+    """校验 exe 尾部 zip 里的载荷签名；失败返回 False（调用方拒绝启动）。"""
+    try:
+        import base64
+        import hashlib
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except Exception as error:  # noqa: BLE001 - 缺少密码库时按失败处理，不能放行
+        _log("verify import failed: {}".format(error))
+        return False
+    try:
+        with zipfile.ZipFile(exe) as archive:
+            signature = archive.read(SIG_ENTRY)
+            payload = archive.read(PAYLOAD_ENTRY)
+    except KeyError as error:
+        _log("signature missing: {}".format(error))
+        return False
+    except Exception as error:  # noqa: BLE001 - 读取失败同样拒绝
+        _log("signature read failed: {}".format(error))
+        return False
+    try:
+        public_key = Ed25519PublicKey.from_public_bytes(base64.b64decode(PUBLIC_KEY_B64))
+        public_key.verify(base64.b64decode(signature), hashlib.sha256(payload).digest())
+        _log("payload signature ok")
+        return True
+    except Exception as error:  # noqa: BLE001 - 验签失败不放行
+        _log("payload signature invalid: {}".format(error))
+        return False
 
 
 def _find_payload_exe() -> str:
@@ -150,6 +185,15 @@ def main() -> int:
         _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
         target = os.path.join(APP_DIR, MARKER)
         payload_exe = _find_payload_exe()
+        if payload_exe and not _verify_payload(payload_exe):
+            _log("refused: payload signature invalid")
+            _alert(
+                "文件校验失败",
+                "安装包完整性校验未通过（文件可能被修改或损坏）。\n\n"
+                "请从官方渠道重新下载完整安装包。\n\n"
+                "详细日志：%TEMP%\\dyops_launcher.log",
+            )
+            return 4
         # 首次运行，或 payload 版本与已解压版本不一致 → 重新解压（升级）。
         # 解压只覆盖 payload 里的文件，data 目录不在 payload 里，自动保留。
         need_extract = not os.path.exists(target)

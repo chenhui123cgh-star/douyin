@@ -47,6 +47,24 @@ def _payload_marker() -> str:
     return digest.hexdigest()
 
 
+PRIVATE_KEY = ROOT / "data" / "release_signing_key.pem"
+
+
+def _payload_signature() -> bytes:
+    """给 run_app.exe 的 sha256 签名；私钥缺失直接报错，不产出无签名包。"""
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import serialization
+
+    if not PRIVATE_KEY.is_file():
+        raise SystemExit("缺少签名私钥：{}（不能产出未签名安装包）".format(PRIVATE_KEY))
+    key = serialization.load_pem_private_key(PRIVATE_KEY.read_bytes(), password=None)
+    exe = SRC / "run_app.exe"
+    digest = hashlib.sha256(exe.read_bytes()).digest()
+    return base64.b64encode(key.sign(digest))
+
+
 def pack_payload() -> int:
     count = 0
     with zipfile.ZipFile(PAYLOAD, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -62,6 +80,8 @@ def pack_payload() -> int:
                 count += 1
         # 版本标记随包：launcher 解压后它落在 app 目录，下次对比用。
         archive.writestr(VERSION_MARKER, _payload_marker())
+        # 载荷签名：私钥签 sha256(run_app.exe)，launcher 用内置公钥验签。
+        archive.writestr("_release.sig", _payload_signature())
     return count
 
 
