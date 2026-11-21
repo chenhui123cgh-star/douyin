@@ -208,6 +208,29 @@ class VideoTicketLeaseTests(unittest.TestCase):
         self.now = 539
         self.assertIsNone(lease.check())
         self.now = 540
+        # 到期必去续一次；这里续期抛的是本地异常（队列空），按抖动处理、文案不空
+        self.assertTrue(lease.check())
+
+    def test_expiry_with_transient_waits_instead_of_dying(self):
+        """票据到期那一刻碰上 502：不能判成「授权已过期」，否则任务当场死。"""
+        lease, _ = self._lease([
+            {"success": True, "lease_seconds": 300},
+            {"success": False, "transient": True, "message": "与服务器通讯失败:502"},
+        ])
+        self.assertIsNone(lease.start())
+        self.now = 301
+        reason = lease.check()
+        self.assertIn("续期暂时失败", reason)
+        self.assertNotIn("已过期", reason)
+
+    def test_expiry_with_denial_still_stops(self):
+        """服务端明确拒绝续期（不是抖动）才按到期收尾。"""
+        lease, _ = self._lease([
+            {"success": True, "lease_seconds": 300},
+            {"success": False, "message": "登录已失效，请尝试重新登录"},
+        ])
+        self.assertIsNone(lease.start())
+        self.now = 301
         self.assertIn("已过期", lease.check())
 
     def test_network_failure_uses_lease_until_expiry_then_retries(self):

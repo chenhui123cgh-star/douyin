@@ -620,6 +620,31 @@ class LeaseWaitTests(unittest.TestCase):
         self.assertEqual(result["sent"], 0)
         self.assertIn("通讯失败", result["reason"])
 
+    def test_session_invalid_does_not_wait(self):
+        """登录态失效要人工重登，等下去只会每轮再登一次、招来验证码。"""
+        result, pause = self._run(
+            self._plan(2),
+            lambda: "消息发送授权续期失败：登录已失效，请尝试重新登录；已有结果已保留。",
+        )
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(pause.waits, [])
+
+    def test_ticket_expiring_during_outage_is_waited(self):
+        """票据到期那一刻碰上 502：属于抖动，等续上就行，不能当场判死。"""
+        state = {"n": 0}
+
+        def ticket():
+            state["n"] += 1
+            if state["n"] == 1:
+                return "消息发送授权票据到期，续期暂时失败：与服务器通讯失败:502；正在等待重试。"
+            return None
+
+        result, pause = self._run(self._plan(2), ticket)
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(result["sent"], 2)
+        self.assertTrue(pause.waits)
+        self.assertEqual(result["reason"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

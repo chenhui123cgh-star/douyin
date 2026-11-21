@@ -114,21 +114,33 @@ class PrivateMessageRunner:
                     raise
                 time.sleep(self.DB_RETRY_DELAY * (attempt + 1))
 
-    @staticmethod
-    def _lease_waitable(reason) -> bool:
-        """这次授权失败值不值得等一会儿（网络抖动/续期被拒），还是干脆别等（到期/被关）。
+    # 这些一旦出现就不是「等一会儿会好」：登录态没了要人工重登，账号到期要续费，
+    # 授权被关闭等不回来。等下去只会反复登录、反复被拒（登录风暴最容易招验证码）。
+    LEASE_HARD_STOP = (
+        "账号已到期", "账号已过期", "已到期", "到期，请续费",
+        "关闭授权", "授权已关闭", "未获得", "永久",
+        "登录已失效", "登录失效", "未登录", "请重新登录", "会话已失效",
+    )
+    # 这些是链路/服务端抖动：票据到期瞬间碰上 502 也属于这里，等一会儿就能续上。
+    # 注意不要放「票据已过期」——那条只在服务端明确拒绝续期时出现，等也没用。
+    LEASE_SOFT_HINT = (
+        "通讯失败", "网络", "超时", "timed out", "502", "503", "504",
+        "续期失败", "续期暂时失败", "票据到期", "请求失败", "连接",
+    )
 
-        等到期、被关闭授权这种明确拒绝，等也等不回来，直接停更快让人知道。
+    @classmethod
+    def _lease_waitable(cls, reason) -> bool:
+        """这次授权失败值不值得等一下（链路抖动），还是立即停（需要人工）。
+
+        注意顺序：先判硬停。``票据已过期`` 与 ``账号已过期`` 都含「已过期」，
+        按账号口径关键词判硬停，票据口径（到期瞬间续不上）才允许等待。
         """
         text = str(reason or "")
         if not text:
             return False
-        if any(hint in text for hint in ("到期", "已过期", "关闭授权", "未获得", "永久")):
+        if any(hint in text for hint in cls.LEASE_HARD_STOP):
             return False
-        return any(
-            hint in text
-            for hint in ("通讯失败", "网络", "超时", "502", "503", "续期失败", "登录已失效")
-        )
+        return any(hint in text for hint in cls.LEASE_SOFT_HINT)
 
     def _wait_for_lease(self, stop_event, progress, reason):
         """授权服务短暂不可用：暂停发送等它恢复（一条都不发），恢复后从断点继续。

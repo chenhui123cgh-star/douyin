@@ -185,6 +185,51 @@ class PollThreadTests(unittest.TestCase):
         self.assertEqual(thread._gap_between_accounts(10), 2.0)
         self.assertEqual(thread._gap_between_accounts(40), 1.5)  # 下限 1.5 秒，过密反而伤账号
 
+    def test_minimum_interval_follows_setting(self):
+        """设置里能选 5 秒，线程就不能偷偷抬到 10 秒，否则用户以为设置没生效。"""
+        thread = poll.MessagePollThread(lambda: [], lambda *a: None, lambda *a: None, interval_seconds=5)
+        self.assertEqual(thread._interval, 5)
+
+    def test_cooled_callback_fires_on_rate_limit(self):
+        """进入冷却要通知界面：这几分钟接口不覆盖该账号，得由页面检测接回来。"""
+        cooled = []
+        errors = []
+        thread = poll.MessagePollThread(
+            lambda: [self._account()],
+            lambda account_id, rows: None,
+            lambda account_id, message: errors.append(message),
+            interval_seconds=10,
+            on_cooled=lambda account_id, seconds: cooled.append((account_id, seconds)),
+        )
+        with patch("dyops.message_center_poll.poll_account", side_effect=poll.RateLimited("接口限流")):
+            thread.start()
+            deadline = time.time() + 3
+            while not cooled and time.time() < deadline:
+                time.sleep(0.05)
+            thread.request_stop()
+            thread.join(3)
+        self.assertEqual(cooled[0][0], "a1")
+        self.assertGreaterEqual(cooled[0][1], 60)
+
+    def test_empty_conversations_warn_once(self):
+        """接口改版后会一直返回 0 会话；不能静静当作「没有消息」，要提示一次。"""
+        errors = []
+        thread = poll.MessagePollThread(
+            lambda: [self._account()],
+            lambda account_id, rows: None,
+            lambda account_id, message: errors.append(message),
+            interval_seconds=10,
+        )
+        thread._check_empty("a1", [])
+        thread._check_empty("a1", [])
+        self.assertEqual(errors, [])
+        thread._check_empty("a1", [])
+        thread._check_empty("a1", [])
+        self.assertEqual(len(errors), 1)      # 只提示一次，不刷屏
+        self.assertIn("0 个会话", errors[0])
+        thread._check_empty("a1", [{"conversation_id": "c1"}])   # 恢复后重新计数
+        self.assertEqual(thread._empty_streak.get("a1"), None)
+
 
 if __name__ == "__main__":
     unittest.main()

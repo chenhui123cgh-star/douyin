@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -81,6 +82,19 @@ def load_saved_credentials() -> tuple:
     return str(data.get("user") or ""), str(data.get("pass") or "")
 
 
+# 静默重登的全局冷却：四个票据 provider（视频/评论/私信/养号）各自独立计数时，
+# 一次会话失效会连登四次，等于自己把登录接口打满，很容易招来验证码。
+_RELOGIN_LOCK = threading.Lock()
+_RELOGIN_STATE = {"at": 0.0, "ok_at": 0.0}
+
+
+def reset_silent_relogin_state() -> None:
+    """清掉全局重登冷却（测试用；运行期不需要调用）。"""
+    with _RELOGIN_LOCK:
+        _RELOGIN_STATE["at"] = 0.0
+        _RELOGIN_STATE["ok_at"] = 0.0
+
+
 def with_silent_relogin(provider, relogin, on_relogin=None, cooldown_seconds: float = 60.0):
     """给票据 provider 加一层：遇到「登录态失效」先静默重登，再取一次。
 
@@ -93,7 +107,6 @@ def with_silent_relogin(provider, relogin, on_relogin=None, cooldown_seconds: fl
     """
     if provider is None:
         return None
-    last_attempt = [0.0]
 
     def wrapped():
         result = provider() or {}
@@ -102,16 +115,26 @@ def with_silent_relogin(provider, relogin, on_relogin=None, cooldown_seconds: fl
         if not looks_like_session_invalid(result.get("message")):
             return result
         now = time.monotonic()
-        if now - last_attempt[0] < cooldown_seconds:
-            # 刚试过：服务端持续拒绝时别反复登录，避免触发风控/验证码
-            return result
-        last_attempt[0] = now
+        with _RELOGIN_LOCK:
+            # 一轮里可能有好几个 provider 同时失效：冷却共用，只登一次。
+            # 若是「本周期内已经登成功」，token 已经换了，这里只重取、不再登。
+            if now - _RELOGIN_STATE["at"] < cooldown_seconds:
+                retry_only = _RELOGIN_STATE["at"] > 0 and _RELOGIN_STATE["ok_at"] >= _RELOGIN_STATE["at"]
+                if not retry_only:
+                    return result
+            else:
+                retry_only = False
+                _RELOGIN_STATE["at"] = now
+        if retry_only:
+            return provider() or result
         try:
             session = relogin()
         except Exception:  # noqa: BLE001 - 重登异常按原失败结果返回
             return result
         if not getattr(session, "success", False):
             return result
+        with _RELOGIN_LOCK:
+            _RELOGIN_STATE["ok_at"] = time.monotonic()
         if on_relogin is not None:
             try:
                 on_relogin()

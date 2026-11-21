@@ -134,14 +134,21 @@ class MessagePollThread(threading.Thread):
         on_rows,
         on_error,
         interval_seconds: int = 20,
+        on_cooled=None,
     ) -> None:
         super().__init__(daemon=True, name="dyops-message-poll")
         self._accounts_provider = accounts_provider
         self._on_rows = on_rows
         self._on_error = on_error
-        self._interval = max(10, int(interval_seconds or 20))
+        self._on_cooled = on_cooled
+        # 设置里最小 5 秒；这里跟着走，别自作主张抬到 10 秒（用户会以为设置没生效）。
+        self._interval = max(5, int(interval_seconds or 20))
         self._stop_event = threading.Event()
         self._cooldown: Dict[str, float] = {}
+        # 连续拿到 0 个会话的次数：接口改版后报文还能解但字段变了，会一直「没有消息」，
+        # 必须提示一次，否则用户以为在监控、实际一条都收不到。
+        self._empty_streak: Dict[str, int] = {}
+        self._empty_warned: set = set()
 
     # ------------------------------------------------------------ 生命周期
     def request_stop(self) -> None:
@@ -159,6 +166,35 @@ class MessagePollThread(threading.Thread):
             return 0.0
         return min(5.0, max(1.5, float(self._interval) / float(count)))
 
+    def _report(self, account_id: str, message: str) -> None:
+        """上报错误。界面对象销毁后 emit 会抛 RuntimeError，不能让它把线程打死。"""
+        try:
+            self._on_error(account_id, message)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _notify_cooled(self, account_id: str) -> None:
+        """告诉界面层这个账号进入冷却：这几分钟内它不会被接口轮询覆盖。"""
+        if self._on_cooled is None:
+            return
+        try:
+            self._on_cooled(account_id, ACCOUNT_COOLDOWN)
+        except Exception:  # noqa: BLE001 - 回调失败不影响轮询
+            pass
+
+    def _check_empty(self, account_id: str, rows) -> None:
+        """连续多轮 0 会话就提示一次：接口字段变了会表现成「一直没有消息」。"""
+        if rows:
+            self._empty_streak.pop(account_id, None)
+            self._empty_warned.discard(account_id)
+            return
+        streak = self._empty_streak.get(account_id, 0) + 1
+        self._empty_streak[account_id] = streak
+        if streak < 3 or account_id in self._empty_warned:
+            return
+        self._empty_warned.add(account_id)
+        self._report(account_id, "接口连续 {} 轮返回 0 个会话，可能接口已变更，请检查该账号".format(streak))
+
     # ---------------------------------------------------------------- 主循环
     def run(self) -> None:
         while not self._stop_event.is_set():
@@ -167,7 +203,7 @@ class MessagePollThread(threading.Thread):
             try:
                 accounts = list(self._accounts_provider() or [])
             except Exception as error:  # noqa: BLE001 - 取账号失败不该打死轮询
-                self._on_error("", "取账号失败：{}".format(error))
+                self._report("", "取账号失败：{}".format(error))
             gap = self._gap_between_accounts(len(accounts))
             for index, account in enumerate(accounts):
                 if self._stop_event.is_set():
@@ -185,19 +221,22 @@ class MessagePollThread(threading.Thread):
                     )
                 except RateLimited:
                     self._cooldown[account_id] = time.monotonic() + ACCOUNT_COOLDOWN
-                    self._on_error(account_id, "接口限流，该账号暂停 {} 分钟".format(ACCOUNT_COOLDOWN // 60))
+                    self._notify_cooled(account_id)
+                    self._report(account_id, "接口限流，该账号暂停 {} 分钟".format(ACCOUNT_COOLDOWN // 60))
                 except SessionInvalid as error:
                     self._cooldown[account_id] = time.monotonic() + ACCOUNT_COOLDOWN
-                    self._on_error(account_id, "登录态失效：{}".format(error))
+                    self._notify_cooled(account_id)
+                    self._report(account_id, "登录态失效：{}".format(error))
                 except PollError as error:
-                    self._on_error(account_id, str(error))
+                    self._report(account_id, str(error))
                 except Exception as error:  # noqa: BLE001 - 单个账号异常不能停掉整轮
-                    self._on_error(account_id, "{}: {}".format(type(error).__name__, error))
+                    self._report(account_id, "{}: {}".format(type(error).__name__, error))
                 else:
+                    self._check_empty(account_id, rows)
                     try:
                         self._on_rows(account_id, rows)
                     except Exception as error:  # noqa: BLE001
-                        self._on_error(account_id, "处理结果失败：{}".format(error))
+                        self._report(account_id, "处理结果失败：{}".format(error))
                 # 账号之间错开，避免同一秒连发多条请求
                 if index + 1 < len(accounts):
                     self._sleep(gap + random.uniform(0.0, 1.0))

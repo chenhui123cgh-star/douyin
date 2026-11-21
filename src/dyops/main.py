@@ -363,6 +363,9 @@ def main() -> int:
                     kauth.logout()
                     app.quit()
                     return
+                # 走到这里可能是「心跳失败」进来的：那条心跳线程已经退出了，
+                # 不重新挂上就再也不会检测；autoPong 自己防重复启动，多调一次安全。
+                kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
                 _theme.clear_override()
                 app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
                 # 任务级第二道校验记的是旧 token 的摘要：重登后不同步换新，

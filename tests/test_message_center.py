@@ -242,6 +242,34 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self._feed([{"name": "甲", "snippet": "你好", "unread": 3}])
         self.assertNotIn("收到新私信", self.page.footer_label.text())
 
+    def test_dom_push_resumes_while_account_is_cooled(self):
+        """接口轮询把某个账号限流冷却时，页面检测必须接回来，否则这几分钟会漏推。"""
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+            def request_stop(self):
+                pass
+
+        self.page._poll_thread = _Alive()
+        self.page._on_poll_cooled(self.account_id, 300)
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
+        self._feed([{"name": "甲", "snippet": "客户新问题", "unread": 3}])
+        self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_seen_baseline_is_trimmed(self):
+        """会话只增不减，基线要按最后活动时间裁剪，不能无限写库。"""
+        self.page._poll_seen = {
+            "a|{}".format(i): ["m{}".format(i), i] for i in range(10)
+        }
+        with patch.object(self.page, "MAX_SEEN_ENTRIES", 5), \
+                patch.object(self.page, "MAX_SEEN_KEEP", 3):
+            self.page._save_seen()
+        self.assertEqual(len(self.page._poll_seen), 3)
+        self.assertIn("a|9", self.page._poll_seen)   # 保留最近活跃的
+        self.assertNotIn("a|0", self.page._poll_seen)
+
     def test_new_account_joins_poll_without_restart(self):
         """新增账号后刷新账号列表，轮询快照要跟着变，不用重启程序。"""
         started = []

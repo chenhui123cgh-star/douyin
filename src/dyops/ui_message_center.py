@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -335,12 +336,16 @@ class _PollBridge(QObject):
 
     rows = Signal(str, object)
     error = Signal(str, str)
+    cooled = Signal(str, int)
 
 
 class MessageCenterPage(QWidget):
     """消息聚合：顶部下拉选账号，右侧就是该账号的真实抖音私信页。"""
 
     unread_changed = Signal(int)
+    # 「已见消息」基线的上限：超过就按最后活动时间裁掉最老的
+    MAX_SEEN_ENTRIES = 3000
+    MAX_SEEN_KEEP = 2000
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -366,6 +371,8 @@ class MessageCenterPage(QWidget):
         self._poll_seen: Dict[str, List[object]] = {}
         self._peer_names: Dict[str, str] = {}
         self._last_poll_error: Dict[str, str] = {}
+        # 进入冷却的账号：这期间接口不覆盖它，界面那套检测要接回来，否则会漏推
+        self._poll_cooled: Dict[str, float] = {}
         self._shutting_down = False
 
         root = QVBoxLayout(self)
@@ -511,6 +518,15 @@ class MessageCenterPage(QWidget):
     def _save_seen(self) -> None:
         if self._database is None:
             return
+        # 会话只增不减：不设上限的话，跑上几个月基线会涨到几千条，每轮都整份写库。
+        # 只留最近活跃的 3000 条，被清掉的老会话下次出现时按「首次」重建基线，不影响推送。
+        if len(self._poll_seen) > self.MAX_SEEN_ENTRIES:
+            keep = sorted(
+                self._poll_seen.items(),
+                key=lambda item: int(item[1][1] if len(item[1]) > 1 else 0),
+                reverse=True,
+            )[: self.MAX_SEEN_KEEP]
+            self._poll_seen = dict(keep)
         try:
             self._database.set_setting(
                 _SETTING_SEEN,
@@ -540,11 +556,13 @@ class MessageCenterPage(QWidget):
         bridge = _PollBridge(self)
         bridge.rows.connect(self._on_poll_rows)
         bridge.error.connect(self._on_poll_error)
+        bridge.cooled.connect(self._on_poll_cooled)
         thread = poll.MessagePollThread(
             lambda: self._poll_accounts,
             bridge.rows.emit,
             bridge.error.emit,
             interval_seconds=int(self._config.get("poll_seconds") or 20),
+            on_cooled=bridge.cooled.emit,
         )
         self._poll_bridge = bridge
         self._poll_thread = thread
@@ -615,6 +633,9 @@ class MessageCenterPage(QWidget):
     def _on_poll_rows(self, account_id: str, rows: object) -> None:
         if not isinstance(rows, list):
             return
+        # 这一轮读成功了：清掉上次的报错记录，下次再出同类错误时还能提示一次
+        self._last_poll_error.pop(account_id, None)
+        self._poll_cooled.pop(account_id, None)
         changed: List[Dict[str, object]] = []
         dirty = False
         ordered = sorted(rows, key=lambda row: -int(row.get("last_at") or 0))
@@ -650,6 +671,19 @@ class MessageCenterPage(QWidget):
             return
         self._last_poll_error[account_id] = text
         self._append_footer(text)
+
+    def _on_poll_cooled(self, account_id: str, seconds: int) -> None:
+        """该账号被接口轮询暂停：这期间页面检测必须接回来，否则消息会漏推。"""
+        until = time.monotonic() + max(1, int(seconds or 0))
+        self._poll_cooled[str(account_id)] = until
+        self._append_footer(
+            "{} 接口轮询暂停 {} 分钟，期间改由页面检测（不漏推）".format(
+                self._name_of(str(account_id)), max(1, int(seconds or 0)) // 60
+            )
+        )
+
+    def _poll_cooled_now(self, account_id: str) -> bool:
+        return time.monotonic() < self._poll_cooled.get(str(account_id), 0.0)
 
     # ------------------------------------------------------------------ 账号
     def _usable_accounts(self) -> List[AccountRecord]:
@@ -1018,9 +1052,14 @@ class MessageCenterPage(QWidget):
         return False
 
     def _notify(self, account_id: str, changed: List[Dict[str, object]], from_poll: bool = False) -> None:
-        if not from_poll and self._http_monitor_running():
+        if (
+            not from_poll
+            and self._http_monitor_running()
+            and not self._poll_cooled_now(account_id)
+        ):
             # 接口轮询开着时，推送统一由它发（它知道消息是收到的还是自己发的），
             # 内嵌页这套按未读数判断的逻辑只负责刷新界面，避免同一条推两次。
+            # 但该账号被限流/掉登录进入冷却时，接口这几分钟不看它，页面检测必须接回来。
             return
         account_name = self._name_of(account_id)
         # 飞书/钉钉的手机通知只显示第一行：把第一会话的真实内容放到首行，
@@ -1034,10 +1073,11 @@ class MessageCenterPage(QWidget):
             "· {}：{}".format(row["name"], row["snippet"] or "（图片/表情等非文本消息）")
             for row in changed[1:10]
         ]
+        # 多会话时先给个总数，再列明细；超过 10 条只列 9 条 + 剩余数量。
+        if len(changed) > 1:
+            lines.insert(0, "共 {} 个会话有新消息".format(len(changed)))
         if len(changed) > 10:
             lines.append("…另有 {} 个会话有变化".format(len(changed) - 10))
-        elif len(changed) > 1:
-            lines.insert(0, "共 {} 个会话有新消息".format(len(changed)))
         if self._config.get("sound_enabled"):
             self._player.play(str(self._config.get("sound_file") or ""))
         if str(self._config.get("webhook_type") or "none") != "none":

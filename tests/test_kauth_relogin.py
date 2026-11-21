@@ -13,6 +13,7 @@ from dyops.kauth_client import (  # noqa: E402
     KauthClient,
     looks_like_session_invalid,
     load_saved_credentials,
+    reset_silent_relogin_state,
     with_silent_relogin,
 )
 
@@ -35,6 +36,10 @@ class _Session:
 
 
 class SilentReloginTests(unittest.TestCase):
+    def setUp(self):
+        # 重登冷却在进程内共享，测试之间必须清零，否则后面用例会被前面的冷却挡住。
+        reset_silent_relogin_state()
+
     def test_transient_failure_is_passed_through(self):
         calls = []
         provider = lambda: {"success": False, "transient": True, "message": "与服务器通讯失败:502"}
@@ -116,6 +121,49 @@ class SilentReloginTests(unittest.TestCase):
 
         wrapped = with_silent_relogin(provider, lambda: _Session(True), on_relogin=boom)
         self.assertTrue(wrapped()["success"])
+
+    def test_four_providers_failing_together_login_once(self):
+        """视频/评论/私信/养号四个 provider 同一轮都失效时只能登一次。"""
+        relogins = []
+
+        def make_provider():
+            state = {"used": False}
+
+            def provider():
+                if not state["used"]:
+                    state["used"] = True
+                    return {"success": False, "transient": False, "message": "登录已失效，请尝试重新登录"}
+                return {"success": True, "lease_seconds": 3600}
+
+            return provider
+
+        wrappers = [
+            with_silent_relogin(make_provider(), lambda: relogins.append(1) or _Session(True))
+            for _ in range(4)
+        ]
+        results = [wrapped() for wrapped in wrappers]
+        self.assertEqual(len(relogins), 1)
+        # 没轮到登录的三个也要靠新 token 重取成功，不能把失败结果原样传下去
+        self.assertTrue(all(item.get("success") for item in results))
+
+    def test_no_extra_login_after_someone_else_logged_in(self):
+        """冷却期内已经有人登成功，后续 provider 只重取、不再登录。"""
+        relogins = []
+        token = {"gen": 0}
+
+        def provider_ok_after_relogin():
+            return {"success": token["gen"] > 0, "lease_seconds": 3600,
+                    "message": "" if token["gen"] else "登录已失效，请尝试重新登录"}
+
+        def relogin():
+            token["gen"] += 1
+            relogins.append(1)
+            return _Session(True)
+
+        wrapped = with_silent_relogin(provider_ok_after_relogin, relogin)
+        self.assertTrue(wrapped().get("success"))
+        self.assertTrue(wrapped().get("success"))
+        self.assertEqual(len(relogins), 1)
 
 
 class SavedCredentialTests(unittest.TestCase):

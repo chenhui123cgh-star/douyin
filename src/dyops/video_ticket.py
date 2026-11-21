@@ -104,6 +104,12 @@ class VideoTicketLease:
                 if response.get("success"):
                     self._set_lease(int(response["lease_seconds"]))
                     return None
+                if response.get("transient"):
+                    # 票据刚到期就碰上 502/断网：这不是「授权没了」，续上只是要再等一会儿。
+                    # 以前这里直接返回到期文案，任务会被当场判死（晚间 502 就是这种路径）。
+                    return "{}授权票据到期，续期暂时失败：{}；正在等待重试。".format(
+                        self._label, response.get("message") or "与服务器通讯失败"
+                    )
                 return "{}授权票据已过期，任务已暂停；已有结果已保留。".format(self._label)
             if now < self._refresh_at or now < self._retry_at:
                 return None

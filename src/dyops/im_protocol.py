@@ -435,6 +435,18 @@ def _as_text(value: object) -> str:
     return "" if value is None else str(value)
 
 
+def _as_int(value: object, default: int = 0) -> int:
+    """报文里的整型字段按 int 取；平台哪天把类型换成字符串也不能让整段解析崩掉。"""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def _payload_of(response: bytes, method: int) -> bytes:
     """回执里业务数据按「方法号」分字段，可能直接挂在顶层，也可能套在字段 6 里。"""
     fields = parse_fields(response)
@@ -740,7 +752,7 @@ def parse_init_conversations(
                 continue
             message = parse_fields(bytes(item))
             message_count += 1
-            at = int((message.get(10) or [0])[0] or 0)
+            at = _as_int((message.get(10) or [0])[0])
             if at > last_at:
                 last_at = at
                 last = message
