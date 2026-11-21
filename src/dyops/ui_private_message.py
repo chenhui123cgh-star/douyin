@@ -1791,7 +1791,7 @@ class PrivateMessagePage(QWidget):
             self._set_status("没有待发送目标，请检查状态或右键查看记录")
             return
         self.save_task_parameters()
-        self._prepare_target_assignments(valid_accounts)
+        self._prepare_target_assignments(valid_accounts, keep_existing=True)
         try:
             self._send_plan = self.build_send_plan(advance_rotation=execute)
             for entry in self._send_plan:
@@ -1903,8 +1903,14 @@ class PrivateMessagePage(QWidget):
             settings.sync()
         return plan
 
-    def _prepare_target_assignments(self, valid_accounts: Sequence[object]) -> None:
-        """Preview a fair account rotation while honoring per-account and global caps."""
+    def _prepare_target_assignments(self, valid_accounts: Sequence[object], keep_existing: bool = False) -> None:
+        """Preview a fair account rotation while honoring per-account and global caps.
+
+        默认 ``keep_existing=False``：清空后按轮询游标重排（手动重分配、新增账号走这里）。
+        启动检查传 ``keep_existing=True``：先沿用仍然有效的旧分配，只给空出来的目标补账号。
+        以前启动时也走清空重排，重启后「已分配（未发送）」全变回「待发送」，
+        用户只能再点一次重分配。
+        """
         accounts = list(valid_accounts)
         if not accounts:
             self._render_targets()
@@ -1932,12 +1938,35 @@ class PrivateMessagePage(QWidget):
         settings = self._task_settings()
         cursor = int(settings.value("private_message/account_rotation_index", 0)) % len(accounts)
         pending_targets = [target for target in self._targets if str(target.get("status") or "待发送") in READY_STATUSES]
+        # 账号 ID -> 账号池下标：沿用旧分配前先确认那个账号还在可用池里。
+        slot_by_id = {
+            str(getattr(account, "id", "") or ""): index for index, account in enumerate(accounts)
+        }
+
+        def _fits(index: int) -> bool:
+            if global_limit and assigned >= global_limit:
+                return False
+            if account_limit and per_account_counts[index] >= account_limit:
+                return False
+            quota = quotas[index]
+            return quota is None or per_account_counts[index] < quota
+
         for target in pending_targets:
+            slot = slot_by_id.get(str(target.get("sender_account_id") or ""))
+            if keep_existing and slot is not None and _fits(slot):
+                target["sender_account"] = names[slot]
+                target["sender_account_id"] = str(getattr(accounts[slot], "id", "") or "")
+                target["status"] = "已分配（未发送）"
+                per_account_counts[slot] += 1
+                assigned += 1
+                continue
             target["sender_account"] = ""
             target["sender_account_id"] = ""
             target["sent_at"] = ""
             target["status"] = "未分配（超出上限）"
         for target in pending_targets:
+            if target.get("sender_account"):
+                continue
             if global_limit and assigned >= global_limit:
                 break
             searched = 0
@@ -1946,9 +1975,7 @@ class PrivateMessagePage(QWidget):
                 candidate = cursor % len(accounts)
                 cursor += 1
                 searched += 1
-                within_account = account_limit == 0 or per_account_counts[candidate] < account_limit
-                within_daily = quotas[candidate] is None or per_account_counts[candidate] < quotas[candidate]
-                if within_account and within_daily:
+                if _fits(candidate):
                     selected = candidate
                     break
             if selected is None:
@@ -1964,6 +1991,13 @@ class PrivateMessagePage(QWidget):
         if self._database:
             self._database.update_private_message_targets(self._targets)
         self._render_targets()
+
+    def pending_target_count(self) -> int:
+        """还没发出去的目标数（待发送/已分配/未分配），供界面决定要不要提示重分配。"""
+        return sum(
+            1 for target in self._targets
+            if str(target.get("status") or "待发送") in READY_STATUSES
+        )
 
     def _valid_send_accounts(self):
         """当前可用于发送的账号：会话有效且已启用。"""
@@ -1998,7 +2032,7 @@ class PrivateMessagePage(QWidget):
             self.append_task_log("重新分配跳过：没有有效且启用的账号")
             self._set_status("没有可用账号")
             return False
-        self._prepare_target_assignments(accounts)
+        self._prepare_target_assignments(accounts, keep_existing=False)
         assigned = sum(
             1 for target in self._targets
             if str(target.get("status") or "") == "已分配（未发送）"

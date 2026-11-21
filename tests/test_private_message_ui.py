@@ -115,6 +115,24 @@ class MessageUiTests(unittest.TestCase):
         names = {t["sender_account"] for t in page._targets if t.get("status") == "已分配（未发送）"}
         self.assertIn("第二账号", names)
 
+    def test_start_preparation_keeps_existing_assignment(self):
+        """启动检查保留仍有效的旧分配；以前每启动一次就把分配重排一遍。"""
+        page = self.page
+        page.account_limit.setValue(0)
+        page.global_limit.setValue(0)
+        page.push_comments([
+            {"uid": "211", "sec_uid": "sec211", "nickname": "用户D"},
+            {"uid": "212", "sec_uid": "sec212", "nickname": "用户E"},
+        ])
+        account = self.db.list_accounts()[0]
+        page._prepare_target_assignments([account], keep_existing=True)
+        first = {t["dedup_key"]: t["sender_account_id"] for t in page._targets if t.get("sender_account_id")}
+        self.assertGreaterEqual(len(first), 2)
+        # 再跑一次（等价于重启后的启动检查）：分配必须原样保留
+        page._prepare_target_assignments([account], keep_existing=True)
+        second = {t["dedup_key"]: t["sender_account_id"] for t in page._targets if t.get("sender_account_id")}
+        self.assertEqual(first, second)
+
     def test_reassign_targets_refused_while_busy(self):
         """任务运行中不允许重分配，避免把正在发的目标改派。"""
         page = self.page
@@ -267,7 +285,8 @@ class MessageUiTests(unittest.TestCase):
             self.assertEqual(self.page.start_task_button.text(), "运行中")
             self.page.start_task_button.click()
             self.wait_until(lambda: self.window.worker is None)
-        self.assertEqual(self.db.list_private_message_targets()[0]["status"], "待发送")
+        # 停止后保留原分配：以前统一写回「待发送」，重启后用户看到分配没了、要再分配一次。
+        self.assertEqual(self.db.list_private_message_targets()[0]["status"], "已分配（未发送）")
 
     def test_unsaved_content_blocks_start_until_resolved(self):
         """私信内容页有未保存修改时，启动前必须问清楚，不能拿旧模板直接发。"""

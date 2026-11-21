@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -89,6 +90,28 @@ class MessageCenterNotifyTests(unittest.TestCase):
             {"name": "乙", "snippet": "b", "unread": 2},
         ])
         self.assertEqual(self.database.message_center_unread_total(), 5)
+
+    def test_push_text_leads_with_message_body(self):
+        """推送首行必须是客户说的话：手机通知只显示第一行，固定标题等于看不到正文。"""
+        self.page._config = dict(
+            self.page._config, webhook_type="feishu", webhook_url_feishu="https://example.invalid"
+        )
+        sent = []
+
+        def fake_send(config, title, lines):
+            sent.append((title, list(lines)))
+            return True, "ok"
+
+        self._feed([{"name": "甲", "snippet": "老内容", "unread": 0}])
+        with patch("dyops.ui_message_center.notify.send_message", fake_send):
+            self._feed([
+                {"name": "甲", "snippet": "多少钱", "unread": 2},
+                {"name": "乙", "snippet": "我也要一份", "unread": 1},
+            ])
+        title, lines = sent[0]
+        self.assertIn("甲", title)
+        self.assertIn("多少钱", title)
+        self.assertTrue(any("我也要一份" in line for line in lines))
 
     def test_account_combo_mirrors_usable_accounts_and_switches(self):
         """顶部账号下拉：只列可用账号，且与左侧列表联动。"""
@@ -177,6 +200,84 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self._feed([{"name": "甲", "snippet": "a", "unread": 1}])
         self._feed([])   # 页面还没加载完
         self.assertEqual(len(self.database.load_message_center_state(self.account_id)), 1)
+
+    # ------------------------------------------------ 接口轮询（纯 HTTP）的推送判定
+    def _poll_row(self, message_id, at, inbound=True, text="在吗", cid="0:1:1:2"):
+        return {
+            "conversation_id": cid, "peer_uid": 123456, "peer_sec_uid": "",
+            "last_message_id": message_id, "last_at": at,
+            "last_inbound": inbound, "last_text": text, "last_kind": "text",
+        }
+
+    def test_http_poll_first_snapshot_is_baseline(self):
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_poll_notifies_inbound_message_with_body(self):
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000, text="多少钱")])
+        self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_poll_skips_own_outgoing_message(self):
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000, inbound=False, text="我发的广告")])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_poll_same_message_not_pushed_twice(self):
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000)])
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000)])
+        self.assertEqual(self.page.footer_label.text().count("收到新私信"), 1)
+
+    def test_dom_push_is_silent_while_http_poll_runs(self):
+        class _Alive:
+            def is_alive(self):
+                return True
+
+            def request_stop(self):
+                pass
+
+        self.page._poll_thread = _Alive()
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 3}])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
+    def test_new_account_joins_poll_without_restart(self):
+        """新增账号后刷新账号列表，轮询快照要跟着变，不用重启程序。"""
+        started = []
+
+        class _FakeThread:
+            def __init__(self, *args, **kwargs):
+                started.append(self)
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+            def request_stop(self):
+                pass
+
+        self.page._http_accounts_snapshot = lambda: [
+            {"id": account.id, "uid": str(account.uid or ""), "storage_state": {}, "proxy": ""}
+            for account in self.page._usable_accounts()
+        ]
+        self.page._config = dict(self.page._config, http_monitor=True)
+        with patch("dyops.ui_message_center.poll.MessagePollThread", _FakeThread):
+            self.page._sync_http_monitor()
+            first_thread = self.page._poll_thread
+            self.assertEqual(len(self.page._poll_accounts), 1)
+
+            new_id = self.database.create_account(
+                "新号", b"state", AccountProfile(nickname="新号")
+            )
+            self.database.set_session_status(new_id, SessionStatus.VALID)
+            self.page.refresh_accounts()
+
+        self.assertEqual(len(self.page._poll_accounts), 2)
+        self.assertIs(self.page._poll_thread, first_thread)  # 线程没被重建
+        self.assertEqual(len(started), 1)
 
 
 if __name__ == "__main__":

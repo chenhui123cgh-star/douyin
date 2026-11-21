@@ -1064,6 +1064,11 @@ class MainWindow(QMainWindow):
         self.auto_reply_page.set_accounts(accounts)
         self.nurture_page.set_accounts(accounts)
         self.live_page.set_accounts(accounts)
+        # 新增/删除账号后立刻纳入（或移出）接口轮询，不用重启程序
+        try:
+            self.message_center_page.refresh_accounts()
+        except Exception:  # noqa: BLE001 - 消息页刷新失败不该影响账号列表
+            pass
         self._refresh_nav_badges()
 
     def _refresh_nav_badges(self) -> None:
@@ -2947,6 +2952,29 @@ class MainWindow(QMainWindow):
             surface=self.video_page,
         )
 
+    def _reassign_after_new_account(self) -> None:
+        """新增账号成功后按新账号池重排待发送目标：先问一次，避免打断手工分配。"""
+        page = self.private_message_page
+        try:
+            pending = page.pending_target_count()
+        except Exception:  # noqa: BLE001 - 计数失败不影响登录结果
+            pending = 0
+        if not pending:
+            return
+        if not show_confirm_dialog(
+            self,
+            "重新分配待发送目标",
+            "已新增账号，是否把 {} 个待发送目标按新账号池重新分配？\n\n"
+            "已有分配会被覆盖；点「取消」则保持现在的分配。".format(pending),
+            confirm_text="重新分配",
+        ):
+            page.append_task_log("新增账号：已跳过重分配，保持原分配")
+            return
+        try:
+            page.on_accounts_changed("新增账号")
+        except Exception as error:  # noqa: BLE001 - 重分配失败不能影响登录结果
+            page.append_task_log("新增账号后重分配失败：{}".format(error))
+
     def start_login(self) -> None:
         task = lambda stop, progress: self.browser_service.interactive_login(stop, progress)
 
@@ -2955,13 +2983,8 @@ class MainWindow(QMainWindow):
             encrypted = self.credentials.encrypt_json(session.storage_state)
             self.database.save_login(encrypted, session.profile)
             self.refresh_accounts()
-            # 新增账号后把私信任务里已分配的数据按新账号池重排
-            try:
-                self.private_message_page.on_accounts_changed("新增账号")
-            except Exception as error:  # noqa: BLE001 - 重分配失败不能影响登录结果
-                self.private_message_page.append_task_log(
-                    "新增账号后重分配失败：{}".format(error)
-                )
+            # 新增账号后把私信任务里已分配的数据按新账号池重排（先问一次）
+            self._reassign_after_new_account()
             message = "登录成功"
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 8000)
@@ -2979,12 +3002,7 @@ class MainWindow(QMainWindow):
             encrypted = self.credentials.encrypt_json(session.storage_state)
             self.database.save_login(encrypted, session.profile)
             self.refresh_accounts()
-            try:
-                self.private_message_page.on_accounts_changed("新增账号")
-            except Exception as error:  # noqa: BLE001 - 重分配失败不能影响导入结果
-                self.private_message_page.append_task_log(
-                    "新增账号后重分配失败：{}".format(error)
-                )
+            self._reassign_after_new_account()
             # 抖音网页版本来就有 60~90 条 Cookie（设备ID、签名、埋点、AB 分流等），
             # 粘贴的往往只是一小段。这里说清「校验后浏览器里一共多少条」，避免
             # 用户以为「我只粘了几条，怎么冒出 80 个」。

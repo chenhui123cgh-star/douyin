@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from .private_targets import utc_now, private_target_matches, private_target_strong_keys
@@ -144,6 +144,32 @@ class PrivateMessageOutboxMixin:
                 counts[row["account_id"]] = counts.get(row["account_id"], 0) + 1
         return counts
 
+    def recent_sent_message_texts(self, account_id: str, minutes: int = 10) -> list:
+        """该账号最近 N 分钟已确认发出的正文。
+
+        消息中心用它识别「列表摘要其实是我们自己刚发的私信」：私信任务发出后，
+        会话摘要会变成我们的文案，不做比对就会被我方消息触发一次推送。
+        """
+        window = max(1, int(minutes))
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=window)).isoformat(timespec="seconds")
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT snapshot_json FROM private_message_attempts "
+                "WHERE account_id = ? AND state = 'sent' AND updated_at >= ? "
+                "ORDER BY updated_at DESC LIMIT 50",
+                (str(account_id), cutoff),
+            ).fetchall()
+        texts = []
+        for row in rows:
+            try:
+                snapshot = json.loads(row["snapshot_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            text = str(snapshot.get("message") or "").strip()
+            if text:
+                texts.append(text)
+        return texts
+
     def list_private_message_attempts(self, run_id=None):
         with self.connect() as conn:
             rows = conn.execute(
@@ -212,8 +238,17 @@ class PrivateMessageOutboxMixin:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("SELECT id,dedup_key,state FROM private_message_attempts WHERE run_id=? AND state IN ('pending','preparing','dispatching')", (run_id,)).fetchall()
             for row in rows:
-                state = "unknown" if row["state"] == "dispatching" else "cancelled"
-                label = STATE_LABELS["unknown"] if state == "unknown" else "待发送"
+                if row["state"] == "dispatching":
+                    state, label = "unknown", STATE_LABELS["unknown"]
+                else:
+                    # 没提交的项按「发送账号是否还在」还原状态：以前一律写回「待发送」，
+                    # 把「已分配（未发送）」覆盖掉，重启后用户看到分配没了、要再分配一次。
+                    target = conn.execute(
+                        "SELECT sender_account_id FROM private_message_targets WHERE dedup_key=?",
+                        (row["dedup_key"],),
+                    ).fetchone()
+                    state = "cancelled"
+                    label = "已分配（未发送）" if target and str(target["sender_account_id"] or "") else "待发送"
                 conn.execute("UPDATE private_message_attempts SET state=?,error=?,updated_at=? WHERE id=?", (state, reason, utc_now(), row["id"]))
                 conn.execute("UPDATE private_message_targets SET status=?,error_message=?,updated_at=? WHERE dedup_key=? AND status <> '已发送'", (label, reason, utc_now(), row["dedup_key"]))
             conn.execute("UPDATE private_message_runs SET status=?,error=?,updated_at=? WHERE id=? AND status='running'", (status, reason, utc_now(), run_id))

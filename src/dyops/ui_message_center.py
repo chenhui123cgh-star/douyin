@@ -1,10 +1,11 @@
 """消息聚合页：顶部下拉选一个账号，右侧显示它的真实抖音私信页（QtWebEngine）。"""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import (
@@ -14,11 +15,13 @@ from PySide6.QtWidgets import (
 )
 
 from . import message_center_notify as notify
+from . import message_center_poll as poll
 from . import theme as _theme
 from .avatars import AvatarService
 from .models import AccountRecord, SessionStatus
 from .proxy import parse as parse_proxy
 from .message_center_sound import SoundPlayer
+from .sensitive_words import strip_zero_width
 from .ui_common import show_floating_toast
 
 _SETTING_POLL = "mc_poll_seconds"
@@ -32,6 +35,8 @@ _SETTING_BACKGROUND = "mc_background_monitor"
 _SETTING_LIMIT = "mc_monitor_limit"
 _SETTING_PROXY_MODE = "mc_proxy_mode"
 _SETTING_PROXY_CUSTOM = "mc_proxy_custom"
+_SETTING_HTTP = "mc_http_monitor"
+_SETTING_SEEN = "mc_poll_seen"
 
 
 def build_network_proxy(raw: str) -> QNetworkProxy:
@@ -170,6 +175,15 @@ class MessageCenterSettingsDialog(QDialog):
         self.background_box.setChecked(bool(self._config.get("background_monitor")))
         form.addRow("后台监听", self.background_box)
 
+        self.http_box = QCheckBox("用私信接口轮询所有账号（低内存，不用开页面）")
+        self.http_box.setChecked(bool(self._config.get("http_monitor", True)))
+        self.http_box.setToolTip(
+            "直接调用网页版私信首屏接口读取会话与最后一条消息，"
+            "全部账号共用一条 HTTP 连接，内存几乎不增长；"
+            "报文里带发送方，自己发出的消息不会被当成新消息推送。"
+        )
+        form.addRow("接口轮询", self.http_box)
+
         self.limit_input = QSpinBox()
         self.limit_input.setRange(1, 8)
         self.limit_input.setSuffix(" 个账号")
@@ -233,9 +247,10 @@ class MessageCenterSettingsDialog(QDialog):
         layout.addLayout(form)
 
         tip = QLabel(
-            "首次打开某账号只建立基线，之后只推新会话或未读变大。\n"
-            "浏览器代理是全局的：选「跟随当前账号」时只能同时监听当前账号（保证 IP 与该账号一致）；"
-            "要多账号后台监听请选「不使用代理」或「指定代理」（共用同一个出口）。"
+            "接口轮询：所有已启用账号由后台直接读私信接口，自己发出的消息不推送；\n"
+            "首次运行只建立基线（记住每个会话最后一条消息），之后只推新收到的消息。\n"
+            "浏览器内嵌页的代理是全局的：选「跟随当前账号」时同一时间只能看一个账号的页面，"
+            "接口轮询不受这个限制。"
         )
         tip.setObjectName("cardNote")
         tip.setWordWrap(True)
@@ -302,6 +317,7 @@ class MessageCenterSettingsDialog(QDialog):
         return {
             "poll_seconds": int(self.poll_input.value()),
             "background_monitor": bool(self.background_box.isChecked()),
+            "http_monitor": bool(self.http_box.isChecked()),
             "monitor_limit": int(self.limit_input.value()),
             "proxy_mode": str(self.proxy_combo.currentData() or "account"),
             "proxy_custom": self.proxy_input.text().strip(),
@@ -312,6 +328,13 @@ class MessageCenterSettingsDialog(QDialog):
             "webhook_url_dingtalk": self.dingtalk_input.text().strip(),
             "webhook_secret_dingtalk": self.secret_input.text().strip(),
         }
+
+
+class _PollBridge(QObject):
+    """把后台轮询线程的结果搬回界面线程（跨线程只能用信号）。"""
+
+    rows = Signal(str, object)
+    error = Signal(str, str)
 
 
 class MessageCenterPage(QWidget):
@@ -335,6 +358,15 @@ class MessageCenterPage(QWidget):
         self._proxy_desc = ""
         self._unread_by_account: Dict[str, int] = {}
         self._avatar_service: Optional[AvatarService] = None
+        # 接口轮询：线程 + 信号桥 + 已见消息基线（key 为「账号|会话」，值是消息 id/时间）
+        self._poll_thread: Optional[poll.MessagePollThread] = None
+        self._poll_bridge: Optional[_PollBridge] = None
+        self._poll_accounts: List[Dict[str, object]] = []
+        self._retired_threads: List[object] = []
+        self._poll_seen: Dict[str, List[object]] = {}
+        self._peer_names: Dict[str, str] = {}
+        self._last_poll_error: Dict[str, str] = {}
+        self._shutting_down = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -427,6 +459,7 @@ class MessageCenterPage(QWidget):
 
     def set_credentials(self, credentials) -> None:  # noqa: ANN001
         self._credentials = credentials
+        self._sync_http_monitor()
 
     def set_avatar_service(self, service) -> None:  # noqa: ANN001
         self._avatar_service = service
@@ -435,6 +468,188 @@ class MessageCenterPage(QWidget):
 
     def set_proxy_provider(self, provider) -> None:  # noqa: ANN001
         self._proxy_provider = provider
+
+    # -------------------------------------------------------------- 接口轮询
+    def _http_accounts_snapshot(self) -> List[Dict[str, object]]:
+        """在主线程里解密一次 cookie；后台线程只读这份内存快照，不碰数据库。"""
+        snapshot: List[Dict[str, object]] = []
+        if self._credentials is None:
+            return snapshot
+        for account in self._usable_accounts():
+            try:
+                state = self._credentials.decrypt_json(account.encrypted_storage_state)
+            except Exception:  # noqa: BLE001 - 单个账号解不开就跳过
+                continue
+            snapshot.append(
+                {
+                    "id": str(account.id),
+                    "uid": str(account.uid or ""),
+                    "storage_state": state,
+                    "proxy": self._proxy_for_account(str(account.id)),
+                }
+            )
+        return snapshot
+
+    def _load_seen(self) -> None:
+        if self._database is None:
+            return
+        try:
+            raw = self._database.get_setting(_SETTING_SEEN, "") or ""
+        except Exception:  # noqa: BLE001
+            raw = ""
+        if not raw:
+            return
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return
+        if isinstance(data, dict):
+            self._poll_seen = {
+                str(key): list(value) for key, value in data.items() if isinstance(value, (list, tuple))
+            }
+
+    def _save_seen(self) -> None:
+        if self._database is None:
+            return
+        try:
+            self._database.set_setting(
+                _SETTING_SEEN,
+                json.dumps(self._poll_seen, ensure_ascii=False, separators=(",", ":")),
+            )
+        except Exception:  # noqa: BLE001 - 记不住基线只影响重启后的去重
+            pass
+
+    def _sync_http_monitor(self) -> None:
+        if self._shutting_down:
+            return
+        wanted = bool(self._config.get("http_monitor", True))
+        accounts = self._http_accounts_snapshot() if wanted else []
+        if not accounts:
+            self._stop_http_monitor()
+            return
+        self._poll_accounts = accounts
+        if self._poll_thread is not None and self._poll_thread.is_alive():
+            return
+        # 上一轮改设置留下的线程可能还在收尾：等它退干净再起新的，避免两个线程同时请求
+        for old in list(self._retired_threads):
+            if old.is_alive():
+                QTimer.singleShot(1500, self._sync_http_monitor)
+                return
+            self._retired_threads.remove(old)
+        self._load_seen()
+        bridge = _PollBridge(self)
+        bridge.rows.connect(self._on_poll_rows)
+        bridge.error.connect(self._on_poll_error)
+        thread = poll.MessagePollThread(
+            lambda: self._poll_accounts,
+            bridge.rows.emit,
+            bridge.error.emit,
+            interval_seconds=int(self._config.get("poll_seconds") or 20),
+        )
+        self._poll_bridge = bridge
+        self._poll_thread = thread
+        thread.start()
+
+    def _stop_http_monitor(self) -> None:
+        thread = self._poll_thread
+        self._poll_thread = None
+        if thread is not None:
+            thread.request_stop()
+            self._retired_threads.append(thread)
+
+    def _http_monitor_running(self) -> bool:
+        thread = self._poll_thread
+        return thread is not None and thread.is_alive()
+
+    def _peer_name(self, row: Dict[str, object]) -> str:
+        uid = str(row.get("peer_uid") or "")
+        sec_uid = str(row.get("peer_sec_uid") or "")
+        cache_key = uid or sec_uid
+        if not cache_key:
+            return "客户"
+        cached = self._peer_names.get(cache_key)
+        if cached:
+            return cached
+        name = self._lookup_peer_name(uid, sec_uid)
+        if not name:
+            name = "客户{}".format(uid[-6:]) if uid else "客户"
+        self._peer_names[cache_key] = name
+        return name
+
+    def _lookup_peer_name(self, uid: str, sec_uid: str) -> str:
+        """用本机已采集的数据补昵称（视频/评论/直播观众），查不到返回空。"""
+        if self._database is None:
+            return ""
+        queries = []
+        if uid:
+            queries.append(("accounts", "uid", uid))
+            queries.append(("videos", "uid", uid))
+            queries.append(("comments", "uid", uid))
+            queries.append(("live_messages", "user_id", uid))
+        if sec_uid:
+            queries.append(("videos", "sec_uid", sec_uid))
+            queries.append(("comments", "sec_uid", sec_uid))
+            queries.append(("live_messages", "sec_uid", sec_uid))
+        try:
+            with self._database.connect() as conn:
+                for table, column, value in queries:
+                    row = conn.execute(
+                        "SELECT nickname FROM {} WHERE {} = ? AND nickname <> '' LIMIT 1".format(table, column),
+                        (value,),
+                    ).fetchone()
+                    if row and row[0]:
+                        return str(row[0])
+        except Exception:  # noqa: BLE001 - 补昵称失败不该影响推送
+            return ""
+        return ""
+
+    @staticmethod
+    def _kind_label(kind: object) -> str:
+        return {
+            "image": "（图片）",
+            "video": "（视频/卡片）",
+            "emoji": "（表情）",
+            "card": "（卡片消息）",
+        }.get(str(kind or ""), "（非文本消息）")
+
+    def _on_poll_rows(self, account_id: str, rows: object) -> None:
+        if not isinstance(rows, list):
+            return
+        changed: List[Dict[str, object]] = []
+        dirty = False
+        ordered = sorted(rows, key=lambda row: -int(row.get("last_at") or 0))
+        for row in ordered:
+            conversation_id = str(row.get("conversation_id") or "")
+            if not conversation_id:
+                continue
+            key = "{}|{}".format(account_id, conversation_id)
+            current = [str(row.get("last_message_id") or ""), int(row.get("last_at") or 0)]
+            previous = self._poll_seen.get(key)
+            if previous is None:
+                self._poll_seen[key] = current
+                dirty = True
+                continue
+            if current == previous:
+                continue
+            self._poll_seen[key] = current
+            dirty = True
+            if not row.get("last_inbound"):
+                continue  # 自己发出的消息：只更新基线，不推送
+            if current[1] < int(previous[1] or 0):
+                continue  # 更旧的会话（乱序返回）不推
+            text = str(row.get("last_text") or "").strip() or self._kind_label(row.get("last_kind"))
+            changed.append({"name": self._peer_name(row), "snippet": text, "unread": 1})
+        if dirty:
+            self._save_seen()
+        if changed:
+            self._notify(account_id, changed, from_poll=True)
+
+    def _on_poll_error(self, account_id: str, message: str) -> None:
+        text = "接口轮询 {}：{}".format(self._name_of(account_id) if account_id else "全部账号", message)
+        if self._last_poll_error.get(account_id) == text:
+            return
+        self._last_poll_error[account_id] = text
+        self._append_footer(text)
 
     # ------------------------------------------------------------------ 账号
     def _usable_accounts(self) -> List[AccountRecord]:
@@ -452,6 +667,7 @@ class MessageCenterPage(QWidget):
             self._accounts = []
         self._fill_combo()
         self._emit_unread()
+        self._sync_http_monitor()
 
     def _fill_combo(self) -> None:
         try:
@@ -744,11 +960,22 @@ class MessageCenterPage(QWidget):
         except Exception:  # noqa: BLE001
             previous = {}
         baseline = not previous
+        # 我方刚发出去的文案：私信任务发出后会话摘要会变成它，不认出来就会推自己。
+        own_texts = self._recent_own_texts(account_id)
         changed: List[Dict[str, object]] = []
         for row in prepared:
             old = previous.get(str(row["peer_key"]))
-            if old is None or int(row["unread"]) > int(old.get("unread") or 0):
-                changed.append(row)
+            unread = int(row["unread"])
+            if old is None:
+                # 会话第一次出现不等于「收到私信」：我方发起的新会话也是第一次出现，
+                # 且未读为 0。只有带回未读角标的才算候选新消息。
+                if unread <= 0:
+                    continue
+            elif unread <= int(old.get("unread") or 0):
+                continue
+            if self._looks_like_own_text(str(row["snippet"]), own_texts):
+                continue
+            changed.append(row)
         try:
             self._database.save_message_center_state(account_id, prepared)
         except Exception:  # noqa: BLE001
@@ -765,18 +992,59 @@ class MessageCenterPage(QWidget):
         if changed:
             self._notify(account_id, changed)
 
-    def _notify(self, account_id: str, changed: List[Dict[str, object]]) -> None:
-        lines = ["· {}：{}".format(row["name"], row["snippet"] or "新消息") for row in changed[:10]]
+    def _recent_own_texts(self, account_id: str) -> List[str]:
+        """最近该账号已确认发出的私信正文；读失败按空处理，不影响推送主流程。"""
+        if self._database is None:
+            return []
+        try:
+            return list(self._database.recent_sent_message_texts(account_id))
+        except Exception:  # noqa: BLE001
+            return []
+
+    @staticmethod
+    def _looks_like_own_text(snippet: str, own_texts: List[str]) -> bool:
+        """摘要是不是我们自己刚发出去的话。
+
+        列表摘要通常带「刚刚/时间」前缀，所以用包含判断；短于 8 字的文案不参与
+        比对，避免把客户回的同一句「在吗」误判成自己发的而漏推。
+        """
+        cleaned = strip_zero_width(snippet or "").strip()
+        if not cleaned:
+            return False
+        for text in own_texts:
+            candidate = strip_zero_width(text or "").strip()
+            if len(candidate) >= 8 and candidate in cleaned:
+                return True
+        return False
+
+    def _notify(self, account_id: str, changed: List[Dict[str, object]], from_poll: bool = False) -> None:
+        if not from_poll and self._http_monitor_running():
+            # 接口轮询开着时，推送统一由它发（它知道消息是收到的还是自己发的），
+            # 内嵌页这套按未读数判断的逻辑只负责刷新界面，避免同一条推两次。
+            return
+        account_name = self._name_of(account_id)
+        # 飞书/钉钉的手机通知只显示第一行：把第一会话的真实内容放到首行，
+        # 后面的会话作为明细。以前首行固定是「收到新私信（N 个会话）」，
+        # 通知栏里看不到客户到底说了什么。
+        first = changed[0]
+        title = "{} · {}：{}".format(
+            account_name, first["name"], first["snippet"] or "（图片/表情等非文本消息）"
+        )
+        lines = [
+            "· {}：{}".format(row["name"], row["snippet"] or "（图片/表情等非文本消息）")
+            for row in changed[1:10]
+        ]
         if len(changed) > 10:
             lines.append("…另有 {} 个会话有变化".format(len(changed) - 10))
-        title = "{} 收到新私信（{} 个会话）".format(self._name_of(account_id), len(changed))
+        elif len(changed) > 1:
+            lines.insert(0, "共 {} 个会话有新消息".format(len(changed)))
         if self._config.get("sound_enabled"):
             self._player.play(str(self._config.get("sound_file") or ""))
         if str(self._config.get("webhook_type") or "none") != "none":
             ok, detail = notify.send_message(self._config, title, lines)
             self._append_footer("推送{}：{}".format("成功" if ok else "失败", detail[:60]))
         else:
-            self._append_footer(title)
+            self._append_footer("{} 收到新私信（{} 个会话）".format(account_name, len(changed)))
 
     def _emit_unread(self) -> None:
         total = 0
@@ -823,7 +1091,10 @@ class MessageCenterPage(QWidget):
         return desc, changed
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self._poll_timer.stop()
+        self._stop_http_monitor()
+        self._retired_threads.clear()
         for view in list(self._views.values()):
             view.deleteLater()
         self._views.clear()
@@ -840,6 +1111,7 @@ class MessageCenterPage(QWidget):
         return {
             "poll_seconds": int(get(_SETTING_POLL, "20") or 20),
             "background_monitor": get(_SETTING_BACKGROUND, "1") == "1",
+            "http_monitor": get(_SETTING_HTTP, "1") == "1",
             "monitor_limit": int(get(_SETTING_LIMIT, "4") or 4),
             "proxy_mode": get(_SETTING_PROXY_MODE, "account"),
             "proxy_custom": get(_SETTING_PROXY_CUSTOM, ""),
@@ -861,6 +1133,7 @@ class MessageCenterPage(QWidget):
         for key, name in (
             (_SETTING_POLL, "poll_seconds"),
             (_SETTING_BACKGROUND, "background_monitor"),
+            (_SETTING_HTTP, "http_monitor"),
             (_SETTING_LIMIT, "monitor_limit"),
             (_SETTING_PROXY_MODE, "proxy_mode"),
             (_SETTING_PROXY_CUSTOM, "proxy_custom"),
@@ -885,6 +1158,9 @@ class MessageCenterPage(QWidget):
                 view.refresh()
             self._update_footer()
         self._sync_monitors()
+        # 开关或间隔变了要重开：旧线程按旧间隔跑着就停掉，下一轮按新配置起
+        self._stop_http_monitor()
+        self._sync_http_monitor()
         if self._current_id:
             self._start_polling()
         show_floating_toast(self, "提醒设置已保存", "success")

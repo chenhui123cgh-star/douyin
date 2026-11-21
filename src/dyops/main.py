@@ -13,7 +13,12 @@ from .browser import EdgeBrowserService
 from .config import AppConfig, PROJECT_ROOT, is_frozen
 from .database import Database
 from .fonts import load_chinese_ui_font
-from .kauth_client import KauthClient, evaluate_startup_gate
+from .kauth_client import (
+    KauthClient,
+    evaluate_startup_gate,
+    looks_like_session_invalid,
+    with_silent_relogin,
+)
 from .security import CredentialStore
 from .selector_keys import bootstrap as bootstrap_selectors
 from . import selector_keys
@@ -284,6 +289,9 @@ def main() -> int:
     expire_text = ""
     notice_text = ""
     access_guard = None
+    # 心跳可能在主窗口创建之前就失败：这里先占位，创建后再指向窗口，
+    # 重登逻辑据此判断有没有界面可刷新。
+    main_window = None
     if kauth.available():
         act = ActivationWindow(kauth, icon if not icon.isNull() else None)
         if act.exec() != 1:
@@ -324,12 +332,66 @@ def main() -> int:
         # 挂到 app 上，避免局部对象被回收后信号断掉。
         app._heartbeat_bridge = heartbeat_bridge
 
+        # 会话失效（token 被顶掉/过期/未登录）不是到期：不注销、不退出，就地重新登录。
+        # 两条触发路径共用这里：每 60 秒的到期探测、每 2 分钟的心跳。
+        relogin_busy = [False]
+
+        def _resolve_session_lost(reason: str) -> None:
+            if relogin_busy[0]:
+                return
+            relogin_busy[0] = True
+            try:
+                box = QMessageBox(None)
+                box.setWindowTitle("登录状态已失效")
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText("与授权服务器的登录状态已失效，这不是账号到期，续费无效。")
+                box.setInformativeText(
+                    "服务端返回：{}\n\n重新登录后，账号、目标与任务数据都会保留。".format(
+                        reason or "未说明原因"
+                    )
+                )
+                relogin_button = box.addButton("重新登录", QMessageBox.ButtonRole.AcceptRole)
+                box.addButton("退出程序", QMessageBox.ButtonRole.RejectRole)
+                box.setDefaultButton(relogin_button)
+                box.exec()
+                if box.clickedButton() is not relogin_button:
+                    kauth.logout()
+                    app.quit()
+                    return
+                relogin = ActivationWindow(kauth, icon if not icon.isNull() else None)
+                if relogin.exec() != 1:
+                    kauth.logout()
+                    app.quit()
+                    return
+                _theme.clear_override()
+                app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
+                # 任务级第二道校验记的是旧 token 的摘要：重登后不同步换新，
+                # 账号和目标都还在，任务却会一直提示「授权信息不匹配」。
+                if config.access_guard_enabled and main_window is not None:
+                    main_window._access = kauth.access_guard(config.access_guard_ttl_hours)
+                if main_window is not None:
+                    info = kauth.fetch_expire_info()
+                    if info.get("expire_time"):
+                        main_window.user_expire_label.setText("有效期至 " + info["expire_time"])
+                    main_window._apply_sidebar_styles()
+            finally:
+                relogin_busy[0] = False
+
         def _show_heartbeat_failure(reason: str) -> None:
-            QMessageBox.critical(
-                None, "连接已断开",
-                "心跳检测失败：{}，程序即将退出。".format(reason),
-            )
-            app.quit()
+            # 心跳业务失败最常见的原因是 token 被顶掉/过期，不是到期也不该直接退出。
+            # 24 小时长任务没人值守，先自己用「记住密码」静默重登并把心跳接回去；
+            # 实在登不上才弹窗让人处理。
+            if looks_like_session_invalid(reason):
+                session = kauth.relogin_saved()
+                if session.success:
+                    _after_silent_relogin()
+                    kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
+                    if main_window is not None:
+                        main_window.statusBar().showMessage(
+                            "登录状态已自动恢复，长任务继续运行", 10000
+                        )
+                    return
+            _resolve_session_lost(reason)
 
         heartbeat_bridge.failed.connect(_show_heartbeat_failure)
 
@@ -421,6 +483,25 @@ def main() -> int:
         ticket_signer = _sign_ticket
         ticket_verifier = _verify_ticket
 
+    def _after_silent_relogin() -> None:
+        """静默重登后同步「任务级第二道校验」的凭据。
+
+        注意：这段在发送线程里执行，只能改普通属性；碰控件（setText/状态栏）会跨线程
+        操作界面，可能直接崩，所以有效期标签留给下次进入页面时刷新。
+        """
+        if main_window is None or not config.access_guard_enabled:
+            return
+        try:
+            main_window._access = kauth.access_guard(config.access_guard_ttl_hours)
+        except Exception:  # noqa: BLE001 - 取凭据失败不该影响任务继续
+            pass
+
+    def _ticket_provider(fetch):
+        """票据取用统一加一层静默重登：会话失效时自己续上，别让长任务半夜停。"""
+        if not kauth.available():
+            return None
+        return with_silent_relogin(fetch, kauth.relogin_saved, on_relogin=_after_silent_relogin)
+
     window = MainWindow(
         database=database,
         credentials=credentials,
@@ -428,13 +509,14 @@ def main() -> int:
         edge_path=str(browser_path),
         notice_text=notice_text,
         access=access_guard,
-        video_ticket_provider=(kauth.fetch_video_ticket if kauth.available() else None),
-        comment_ticket_provider=(kauth.fetch_comment_ticket if kauth.available() else None),
-        message_ticket_provider=(kauth.fetch_message_ticket if kauth.available() else None),
-        nurture_ticket_provider=(kauth.fetch_nurture_ticket if kauth.available() else None),
+        video_ticket_provider=_ticket_provider(kauth.fetch_video_ticket),
+        comment_ticket_provider=_ticket_provider(kauth.fetch_comment_ticket),
+        message_ticket_provider=_ticket_provider(kauth.fetch_message_ticket),
+        nurture_ticket_provider=_ticket_provider(kauth.fetch_nurture_ticket),
         ticket_signer=ticket_signer,
         ticket_verifier=ticket_verifier,
     )
+    main_window = window
     _style_all_comboboxes(window)
     # 手动检查更新（不管是否dev模式都连接）
     def _manual_check_update():
@@ -551,6 +633,11 @@ def main() -> int:
         expire_net_fail = [0]
 
         def _on_expire_checked(info: dict) -> None:
+            # token 失效/被顶号：重新登录即可，不是到期，不能弹「请续费」并强退。
+            if info.get("session_invalid"):
+                _resolve_session_lost(info.get("message") or "")
+                QTimer.singleShot(60000, _schedule_expire_check)
+                return
             if info.get("expired"):
                 QMessageBox.warning(
                     None, "账号已到期",

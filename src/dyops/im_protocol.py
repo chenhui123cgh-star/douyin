@@ -135,16 +135,23 @@ def _standard_kvs(
     identity_token: str = "",
     device_id: str = "",
     conv_sign: str = "",
+    include_identity: bool = True,
 ) -> List[Tuple[str, str]]:
-    """浏览器指纹 KV：字段内容按网页版私信实际请求里的同一组键值。"""
+    """浏览器指纹 KV：字段内容按网页版私信实际请求里的同一组键值。
+
+    ``include_identity=False`` 时不带空的 ``identity_security_aid``：网页版首屏
+    拉取（get_message_by_init）真实请求里没有这一项，多带一个空值 KV 会被服务端
+    当成畸形报文（回执 method=0），所以按接口分别取用。
+    """
     items: List[Tuple[str, str]] = []
     if identity_token:
         items.append(("identity_security_token", json.dumps({"token": identity_token}, ensure_ascii=False)))
     if device_id:
         items.append(("identity_security_device_id", str(device_id)))
+    if include_identity:
+        items.append(("identity_security_aid", ""))
     items.extend(
         [
-            ("identity_security_aid", ""),
             ("session_aid", "6383"),
             ("session_did", "0"),
             ("app_name", APP_NAME),
@@ -353,6 +360,24 @@ def conversation_list_body(
         inner,
         kvs=_standard_kvs(user_agent=user_agent, referer=""),
         seq=seq if seq is not None else METHOD_STRANGER_CONVERSATION_LIST,
+        flag6=1,
+    )
+
+
+def init_messages_body(
+    user_agent: str = DEFAULT_USER_AGENT,
+    seq: Optional[int] = None,
+) -> bytes:
+    """拉首屏会话（method 2043）：一次返回全部会话 + 每个会话最近若干条消息。
+
+    报文按网页版私信真实请求复刻（顶层 field1=2043、内部只有一个 ``f2=0``），
+    改字段号或补 KV 都可能让服务端回 ``method=0`` 的空回执。
+    """
+    inner = bytes_field(METHOD_MESSAGE_BY_INIT, varint_field(2, 0))
+    return request_shell(
+        inner,
+        kvs=_standard_kvs(user_agent=user_agent, referer="", include_identity=False),
+        seq=seq if seq is not None else METHOD_MESSAGE_BY_INIT,
         flag6=1,
     )
 
@@ -621,6 +646,144 @@ def conversation_sort_key(conversation_id: str) -> Tuple[str, str]:
     if len(parts) >= 4:
         return parts[2], parts[3]
     return "", ""
+
+
+def envelope_status(response: bytes) -> Tuple[int, str]:
+    """回执的 (业务码, 状态文本)；拿不到就返回 (-1, "")。"""
+    if not response:
+        return -1, ""
+    fields = parse_fields(response)
+    code_raw = (fields.get(3) or [0])[0]
+    code = int(code_raw) if isinstance(code_raw, int) else -1
+    return code, _as_text((fields.get(4) or [b""])[0])
+
+
+# 内容 JSON 里能直接当正文用的键，按优先级取第一个非空的
+_TEXT_KEYS = ("text", "content", "description", "content_name", "title", "share_title")
+
+
+def _content_summary(content: bytes) -> Tuple[str, str]:
+    """从消息内容里取 (正文, 类型)。取不到正文时类型用于占位显示。"""
+    if not content:
+        return "", "other"
+    text = _as_text(content).strip()
+    if not text:
+        return "", "other"
+    if not text.startswith("{"):
+        return text, "text"
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return "", "other"
+    if not isinstance(payload, dict):
+        return "", "other"
+    for key in _TEXT_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip(), "text"
+    for key in ("awemeType", "aweType", "aweme_id"):
+        if payload.get(key):
+            return "", "video"
+    for key in ("url", "image", "image_url", "uri"):
+        if payload.get(key):
+            return "", "image"
+    if "emoji" in payload or payload.get("sticker"):
+        return "", "emoji"
+    return "", "card"
+
+
+def parse_init_conversations(
+    response: bytes,
+    self_uid: int = 0,
+) -> List[Dict[str, object]]:
+    """解析首屏接口（method 2043）的会话列表。
+
+    每个会话返回「最后一条消息」的正文、时间、发送方与方向：报文里带发送方 uid，
+    与自己的 uid 一比就知道是收到的还是自己发出的，不需要打开页面看气泡方向。
+    ``self_uid`` 传 0 时用「两个 uid 里出现次数更多的那个」猜自己，多会话时可靠。
+    """
+    payload = _payload_of(response, METHOD_MESSAGE_BY_INIT)
+    if not payload:
+        return []
+    entries = [v for v in parse_fields(payload).get(1, []) if not isinstance(v, int)]
+    parsed: List[Dict[str, object]] = []
+    uid_votes: Dict[str, int] = {}
+    for raw in entries:
+        fields = parse_fields(bytes(raw))
+        core_raw = fields.get(1) or []
+        core = parse_fields(bytes(core_raw[0])) if core_raw else {}
+        conversation_id = _as_text((core.get(1) or [b""])[0])
+        parts = conversation_id.split(":")
+        left = parts[2] if len(parts) >= 4 else ""
+        right = parts[3] if len(parts) >= 4 else ""
+        for uid in (left, right):
+            if uid:
+                uid_votes[uid] = uid_votes.get(uid, 0) + 1
+        peer_sec_uid = ""
+        participants: Dict[str, str] = {}
+        for holder in core.get(6) or []:
+            if isinstance(holder, int):
+                continue
+            for item in parse_fields(bytes(holder)).get(1, []) or []:
+                if isinstance(item, int):
+                    continue
+                person = parse_fields(bytes(item))
+                uid = str((person.get(1) or [""])[0])
+                sec = _as_text((person.get(5) or [b""])[0])
+                if uid:
+                    participants[uid] = sec
+        last: Dict[str, object] = {}
+        last_at = -1
+        message_count = 0
+        for item in fields.get(2, []) or []:
+            if isinstance(item, int):
+                continue
+            message = parse_fields(bytes(item))
+            message_count += 1
+            at = int((message.get(10) or [0])[0] or 0)
+            if at > last_at:
+                last_at = at
+                last = message
+        if not last:
+            continue
+        sender_raw = (last.get(7) or [0])[0]
+        sender = int(sender_raw) if isinstance(sender_raw, int) else 0
+        text, kind = _content_summary(bytes((last.get(8) or [b""])[0]))
+        parsed.append(
+            {
+                "conversation_id": conversation_id,
+                "peer_uid": 0,
+                "peer_uid_left": int(left) if left.isdigit() else 0,
+                "peer_uid_right": int(right) if right.isdigit() else 0,
+                "participants": participants,
+                "last_at": last_at if last_at > 0 else 0,
+                "last_message_id": str((last.get(3) or [""])[0]),
+                "last_sender_uid": sender,
+                "last_text": text,
+                "last_kind": kind,
+                "message_count": message_count,
+            }
+        )
+    # 自己 uid 未知时用出现次数最多的 uid 兜底（同一账号会出现在几乎所有会话里）
+    if not self_uid and uid_votes:
+        try:
+            self_uid = int(max(uid_votes.items(), key=lambda kv: kv[1])[0])
+        except ValueError:
+            self_uid = 0
+    for row in parsed:
+        left = int(row.pop("peer_uid_left", 0) or 0)
+        right = int(row.pop("peer_uid_right", 0) or 0)
+        if self_uid and left == self_uid:
+            row["peer_uid"] = right
+        elif self_uid and right == self_uid:
+            row["peer_uid"] = left
+        else:
+            row["peer_uid"] = right or left
+        peer = int(row["peer_uid"] or 0)
+        row["self_uid"] = int(self_uid or 0)
+        row["peer_sec_uid"] = (row.get("participants") or {}).get(str(peer), "")
+        row["last_inbound"] = bool(self_uid and int(row["last_sender_uid"] or 0) != int(self_uid))
+    return parsed
 
 
 def build_query(extra: Optional[Dict[str, object]] = None) -> str:

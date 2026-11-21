@@ -82,6 +82,15 @@ class OutboxTests(unittest.TestCase):
         result = runner.run(run_id, self.stop, lambda text: None)
         return run_id, result
 
+    def assign_targets(self):
+        """把目标标成「已分配（未发送）」，模拟界面点过分配后的落库状态。"""
+        rows = self.db.list_private_message_targets()
+        for row in rows:
+            row["sender_account"] = "同名账号"
+            row["sender_account_id"] = self.account
+            row["status"] = "已分配（未发送）"
+        self.db.update_private_message_targets(rows)
+
     def test_success_and_usage_are_committed_once(self):
         plan = self.plan(3)
         pause = FastPause()
@@ -112,6 +121,33 @@ class OutboxTests(unittest.TestCase):
         self.assertEqual(result["state"], "stopped")
         self.assertEqual(transport.calls, [])
         self.assertEqual(self.db.get_private_message_run(run_id)["status"], "stopped")
+
+    def test_stopped_run_keeps_existing_assignment(self):
+        """停止后保留「已分配（未发送）」，重启才不用重新分配一次。"""
+        plan = self.plan(1)
+        self.assign_targets()
+        run_id = self.db.create_private_message_run(plan, self.config)
+        result = PrivateMessageRunner(
+            self.db, Credentials(), Transport(), FastPause(),
+            ticket_check=lambda: "消息发送授权已关闭",
+        ).run(run_id, self.stop, lambda text: None)
+
+        self.assertEqual(result["state"], "stopped")
+        row = self.db.list_private_message_targets()[0]
+        self.assertEqual(row["status"], "已分配（未发送）")
+        self.assertEqual(row["sender_account_id"], self.account)
+
+    def test_recovered_run_keeps_existing_assignment(self):
+        """上次进程崩溃后重启：回收 run 不能把已分配状态抹成「待发送」。"""
+        plan = self.plan(1)
+        self.assign_targets()
+        self.db.create_private_message_run(plan, self.config)
+        with patch("dyops.private_message_outbox._process_alive", return_value=False):
+            self.db.recover_private_message_runs()
+
+        row = self.db.list_private_message_targets()[0]
+        self.assertEqual(row["status"], "已分配（未发送）")
+        self.assertEqual(row["sender_account_id"], self.account)
 
     def test_failed_attempt_is_retried_before_dispatch(self):
         """确定没发出去的失败会按配置重试，重试成功后只算一条已发送。"""
@@ -198,7 +234,9 @@ class OutboxTests(unittest.TestCase):
             raise MessageCancelled("stop")
         _, result = self.run_plan(plan, Transport(handler))
         self.assertEqual(result["state"], "stopped")
-        self.assertEqual([r["status"] for r in self.db.list_private_message_targets()], ["待发送"] * 2)
+        # 已认领未提交的项保留分配（不再退回「待发送」），没轮到的仍是「待发送」。
+        self.assertEqual([r["status"] for r in self.db.list_private_message_targets()],
+                         ["已分配（未发送）", "待发送"])
         self.assertFalse(self.db.list_private_message_templates()[0]["call_stats"])
 
     def test_cancel_after_dispatch_is_unknown_and_never_retried(self):
@@ -309,8 +347,9 @@ class OutboxTests(unittest.TestCase):
         self.assertEqual(self.db.get_private_message_run(run)["status"], "running")
         with patch("dyops.private_message_outbox._process_alive", return_value=False):
             self.db.recover_private_message_runs()
+        # 已提交（dispatching）→ 结果未知；已认领未提交 → 保留分配；没动过的 → 待发送
         self.assertEqual([r["status"] for r in self.db.list_private_message_targets()],
-                         ["结果未知", "待发送", "待发送"])
+                         ["结果未知", "已分配（未发送）", "待发送"])
 
     def test_stale_or_too_large_plan_rejected_atomically(self):
         plan = self.plan(2)
@@ -426,6 +465,160 @@ class ReceiptAndTextTests(unittest.TestCase):
                 pause.checkpoint(stop)
         finally:
             timer.join()
+
+
+class AccountIsolationTests(unittest.TestCase):
+    """一个账号掉登录，不能把整批任务拖停（24 小时连续发的底线）。"""
+
+    class ByAccountTransport(Transport):
+        def __init__(self, handlers):
+            super().__init__()
+            self.handlers = handlers
+
+        def send(self, account, storage, snapshot, commit, stop, pause, progress):
+            self.calls.append((account.id, snapshot))
+            handler = self.handlers.get(account.id)
+            if handler is not None:
+                return handler(snapshot, commit, stop)
+            commit()
+            return SendOutcome("sent", message_id="receipt-" + snapshot["uid"])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "db.sqlite")
+        self.db.initialize()
+        self.account_a = self.db.create_account("甲号", b"state", profile=AccountProfile(uid="100"))
+        self.account_b = self.db.create_account("乙号", b"state", profile=AccountProfile(uid="101"))
+        self.template = self.db.save_private_message_template("模板", "你好")
+        self.config = {"interval_min": 1, "interval_max": 2, "account_limit": 20, "global_limit": 20}
+        self.stop = threading.Event()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _plan(self, owners):
+        targets = [
+            {"dedup_key": "sec-{}".format(i), "sec_uid": "sec-{}".format(i),
+             "uid": str(300 + i), "nickname": "目标{}".format(i)}
+            for i in range(len(owners))
+        ]
+        self.db.upsert_private_message_targets(targets)
+        names = {self.account_a: "甲号", self.account_b: "乙号"}
+        return [
+            dict(target, sender_account=names[owner], sender_account_id=owner,
+                 template_id=self.template, line_index=0, message="正文{}".format(i),
+                 actions={}, aweme_id="123")
+            for i, (target, owner) in enumerate(zip(targets, owners))
+        ]
+
+    def _run(self, plan, transport):
+        run_id = self.db.create_private_message_run(plan, self.config)
+        runner = PrivateMessageRunner(self.db, Credentials(), transport, FastPause())
+        return run_id, runner.run(run_id, self.stop, lambda text: None)
+
+    def test_expired_account_is_skipped_and_others_keep_sending(self):
+        plan = self._plan([self.account_a, self.account_a, self.account_b, self.account_b])
+        transport = self.ByAccountTransport({
+            self.account_a: lambda *_: SendOutcome(
+                "needs_human", "登录已失效，请重新登录", halt=True, session_status="expired"
+            ),
+        })
+        _, result = self._run(plan, transport)
+        self.assertEqual(result["state"], "completed")   # 不是 attention/stopped
+        self.assertEqual(result["sent"], 2)              # 乙号两条照发
+        self.assertEqual(result["needs_human"], 1)       # 甲号第一条判待人工
+        # 甲号剩余那条被跳过，保持待发送，没有白白报失败
+        rows = {row["dedup_key"]: row for row in self.db.list_private_message_targets()}
+        self.assertEqual(rows["sec-1"]["status"], "待发送")
+        self.assertEqual(rows["sec-3"]["status"], "已发送")
+        # 失效账号被标记，后续不会再被选中
+        self.assertEqual(self.db.get_account(self.account_a).session_status, "expired")
+
+    def test_all_accounts_expired_pauses_the_run(self):
+        plan = self._plan([self.account_a, self.account_b])
+        failing = lambda *_: SendOutcome(
+            "needs_human", "登录已失效，请重新登录", halt=True, session_status="expired"
+        )
+        transport = self.ByAccountTransport({self.account_a: failing, self.account_b: failing})
+        _, result = self._run(plan, transport)
+        self.assertEqual(result["state"], "attention")
+        self.assertIn("所有发送账号", result["reason"])
+
+    def test_rate_limit_halt_still_stops_the_whole_run(self):
+        """429 这类不是「账号失效」，仍按任务级停止，避免明显被限流还硬发。"""
+        plan = self._plan([self.account_a, self.account_b])
+        transport = self.ByAccountTransport({
+            self.account_a: lambda *_: SendOutcome(
+                "needs_human", "发送回执 HTTP 429：请求过于频繁", halt=True
+            ),
+        })
+        _, result = self._run(plan, transport)
+        self.assertEqual(result["state"], "attention")
+        self.assertEqual(result["sent"], 0)  # 后面的乙号没被继续发
+
+
+class LeaseWaitTests(unittest.TestCase):
+    """授权服务短暂不可用：暂停发送等恢复，别把整批任务判死。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "db.sqlite")
+        self.db.initialize()
+        self.account = self.db.create_account("甲号", b"state", profile=AccountProfile(uid="100"))
+        self.template = self.db.save_private_message_template("模板", "你好")
+        self.config = {"interval_min": 1, "interval_max": 2, "account_limit": 20, "global_limit": 20}
+        self.stop = threading.Event()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _plan(self, count=2):
+        targets = [
+            {"dedup_key": "sec-{}".format(i), "sec_uid": "sec-{}".format(i),
+             "uid": str(400 + i), "nickname": "目标{}".format(i)}
+            for i in range(count)
+        ]
+        self.db.upsert_private_message_targets(targets)
+        return [
+            dict(target, sender_account="甲号", sender_account_id=self.account,
+                 template_id=self.template, line_index=0, message="正文{}".format(i),
+                 actions={}, aweme_id="123")
+            for i, target in enumerate(targets)
+        ]
+
+    def _run(self, plan, ticket_check, pause=None, retry=0.01, budget=0.05):
+        run_id = self.db.create_private_message_run(plan, self.config)
+        pause = pause or FastPause()
+        runner = PrivateMessageRunner(
+            self.db, Credentials(), Transport(), pause, ticket_check=ticket_check
+        )
+        with patch.object(PrivateMessageRunner, "LEASE_RETRY_SECONDS", retry), \
+                patch.object(PrivateMessageRunner, "LEASE_WAIT_SECONDS", budget):
+            return runner.run(run_id, self.stop, lambda text: None), pause
+
+    def test_waits_and_continues_after_lease_recovers(self):
+        state = {"n": 0}
+
+        def ticket():
+            state["n"] += 1
+            return "与服务器通讯失败:502" if state["n"] <= 2 else None
+
+        result, pause = self._run(self._plan(2), ticket)
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(result["sent"], 2)
+        self.assertTrue(pause.waits)          # 真的等过，不是直接跳过
+
+    def test_expired_license_stops_immediately(self):
+        result, pause = self._run(self._plan(2), lambda: "账号已过期，请续费")
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(pause.waits, [])     # 明确拒绝不等
+
+    def test_gives_up_after_wait_budget(self):
+        result, pause = self._run(self._plan(2), lambda: "与服务器通讯失败:502", budget=0.05)
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(result["sent"], 0)
+        self.assertIn("通讯失败", result["reason"])
 
 
 if __name__ == "__main__":

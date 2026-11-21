@@ -89,6 +89,10 @@ class PrivateMessageRunner:
     # 本机杀毒、同步盘、备份软件会短暂锁住 sqlite 文件；写一次失败就整轮中止太脆。
     DB_RETRY_ATTEMPTS = 4
     DB_RETRY_DELAY = 0.5
+    # 授权服务短暂不可用时（502/断网/续期被拒），先暂停发送等它恢复，别把整批任务判死。
+    # 等待期间一条都不发，所以不是放宽授权；只是把「失败即停」改成「失败即等」。
+    LEASE_RETRY_SECONDS = 60.0
+    LEASE_WAIT_SECONDS = 900.0
 
     def __init__(self, database, credentials, transport, pause=None, rng=None, ticket_check=None):
         self.database = database
@@ -109,6 +113,53 @@ class PrivateMessageRunner:
                 if not transient or attempt == self.DB_RETRY_ATTEMPTS - 1:
                     raise
                 time.sleep(self.DB_RETRY_DELAY * (attempt + 1))
+
+    @staticmethod
+    def _lease_waitable(reason) -> bool:
+        """这次授权失败值不值得等一会儿（网络抖动/续期被拒），还是干脆别等（到期/被关）。
+
+        等到期、被关闭授权这种明确拒绝，等也等不回来，直接停更快让人知道。
+        """
+        text = str(reason or "")
+        if not text:
+            return False
+        if any(hint in text for hint in ("到期", "已过期", "关闭授权", "未获得", "永久")):
+            return False
+        return any(
+            hint in text
+            for hint in ("通讯失败", "网络", "超时", "502", "503", "续期失败", "登录已失效")
+        )
+
+    def _wait_for_lease(self, stop_event, progress, reason):
+        """授权服务短暂不可用：暂停发送等它恢复（一条都不发），恢复后从断点继续。
+
+        返回 None 表示已恢复；否则返回最终失败原因，由调用方收尾。
+        """
+        if not self._lease_waitable(reason):
+            return reason
+        budget = max(1.0, float(self.LEASE_WAIT_SECONDS))
+        step = max(0.01, float(self.LEASE_RETRY_SECONDS))
+        deadline = time.monotonic() + budget
+        progress(
+            "发送授权暂时不可用，已暂停发送，最多等待 {:.0f} 分钟后重试：{}".format(
+                budget / 60.0, reason
+            )
+        )
+        while time.monotonic() < deadline:
+            if stop_event.is_set():
+                return reason
+            self.pause.wait(step, stop_event)
+            if stop_event.is_set():
+                return reason
+            error = self.ticket_check() if self.ticket_check else None
+            if not error:
+                progress("发送授权已恢复，继续发送")
+                return None
+            reason = error
+            if not self._lease_waitable(reason):
+                return reason
+        progress("等待授权超时（{:.0f} 分钟），本次任务停止；已发结果保留".format(budget / 60.0))
+        return reason
 
     def run(self, run_id, stop_event, progress):
         # gone/private 是目标侧终态，必须一起计数：缺键会让 counts[state] 抛 KeyError，
@@ -136,6 +187,13 @@ class PrivateMessageRunner:
         # 只会一条条轮流超时（实测每条卡 45 秒），白耗时间。
         goto_timeout_streak = 0
         goto_timeouts_total = 0
+        # 本轮内失效的发送账号：登录过期 / 要求人工验证时只停这一个账号，其它账号照常发。
+        # 以前只要有一台账号掉登录就 halt 整个任务，3 个账号跑通宵时等于随时可能全停。
+        disabled_accounts = set()
+        plan_accounts = {
+            str((entry.get("snapshot") or {}).get("sender_account_id") or "") for entry in entries
+        }
+        plan_accounts.discard("")
         try:
             with self.transport:
                 for index, entry in enumerate(entries):
@@ -143,11 +201,17 @@ class PrivateMessageRunner:
                     if self.ticket_check:
                         ticket_error = self.ticket_check()
                         if ticket_error:
+                            ticket_error = self._wait_for_lease(stop_event, progress, ticket_error)
+                        if ticket_error:
                             final_state, reason = "stopped", ticket_error
                             progress("发送授权已停止后续私信：{}".format(ticket_error))
                             break
                     snapshot = entry["snapshot"]
                     label = snapshot.get("nickname") or snapshot["dedup_key"]
+                    sender_id = str(snapshot.get("sender_account_id") or "")
+                    if sender_id in disabled_accounts:
+                        progress("跳过（发送账号已失效，待重新分配）：{}".format(label))
+                        continue
                     progress("准备发送 {}/{}：{}".format(index + 1, len(entries), label))
                     outcome, account = self._deliver(
                         entry, snapshot, stop_event, progress,
@@ -172,6 +236,20 @@ class PrivateMessageRunner:
                         self.database.set_session_status(account.id, status)
                         self.database.open_verification_incident(account.id, outcome.error or "私信需要人工处理")
                     if outcome.halt or outcome.state in ("unknown", "needs_human"):
+                        if self._account_level_issue(outcome):
+                            # 账号级故障：注销这一个账号的后续目标，其它账号继续跑。
+                            # 这条不能停整批——用户要的是 24 小时不断发，不是一停全停。
+                            account_id = str(getattr(account, "id", "") or sender_id)
+                            disabled_accounts.add(account_id)
+                            progress(
+                                "账号「{}」已失效，跳过它剩余的目标，其它账号继续：{}".format(
+                                    getattr(account, "display_name", "")
+                                    or getattr(account, "nickname", "")
+                                    or account_id[:8],
+                                    outcome.error or "登录状态异常",
+                                )
+                            )
+                            continue
                         final_state, reason = "attention", outcome.error
                         break
                     # 熔断按「累计失败」判定（变量名沿用 consecutive_failures）：
@@ -230,9 +308,15 @@ class PrivateMessageRunner:
                             if self.ticket_check:
                                 lease_error = self.ticket_check()
                         if lease_error:
+                            lease_error = self._wait_for_lease(stop_event, progress, lease_error)
+                        if lease_error:
                             final_state, reason = "stopped", lease_error
                             progress("发送授权已停止后续私信：{}".format(lease_error))
                             break
+            if final_state == "completed" and plan_accounts and disabled_accounts >= plan_accounts:
+                final_state = "attention"
+                reason = "所有发送账号都已失效，请重新登录账号后再继续"
+                progress("已暂停：{}".format(reason))
         except MessageCancelled as error:
             final_state, reason = "stopped", str(error)
         except QuotaStalled as error:
@@ -303,6 +387,20 @@ class PrivateMessageRunner:
         raise QuotaStalled(
             "账号 {} 的频率配额等待超过 30 轮仍未释放，已停止发送（未越过限额）".format(account_id)
         )
+
+    @staticmethod
+    def _account_level_issue(outcome) -> bool:
+        """这条失败是「这个账号不能用了」，还是「整个任务都该停」。
+
+        登录失效、页面要求验证、平台拒收都是账号级：停这个账号、其它继续发；
+        429 限流、结果未知仍按任务级处理，避免明显被限流时还硬发。
+        """
+        if outcome.state != "needs_human":
+            return False
+        if str(outcome.session_status or "") in ("expired", "needs_human"):
+            return True
+        text = str(outcome.error or "")
+        return any(hint in text for hint in ("登录", "会话", "账号已删除", "验证"))
 
     def _deliver(self, entry, snapshot, stop_event, progress, retry_times, retry_delay, label, quota=None):
         """认领一条并发送；未提交的失败按配置重试。返回 (outcome, account)，认领失败返回 (None, None)。"""

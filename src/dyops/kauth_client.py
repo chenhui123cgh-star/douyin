@@ -35,6 +35,93 @@ KILL_SWITCH_VAR = "dyops.kill_switch"
 
 _LOG = logging.getLogger("dyops.auth")
 
+# 「登录态失效」的服务端措辞各家接口不统一：票据说「登录已失效，请尝试重新登录」，
+# userInfo 说「登录失效，token不存在或已过期」。只有命中这些才值得静默重登；
+# 真正的到期、封禁、卡密作废不在其列，重登也没用。
+SESSION_INVALID_HINTS = (
+    "登录已失效",
+    "登录失效",
+    "请重新登录",
+    "重新登录",
+    "token",
+    "未登录",
+    "会话已失效",
+    "会话失效",
+)
+
+
+def looks_like_session_invalid(message: Any) -> bool:
+    """这段报错是不是「登录态没了」而不是「账号到期/被禁」。"""
+    text = str(message or "").strip().lower()
+    if not text:
+        return False
+    return any(hint.lower() in text for hint in SESSION_INVALID_HINTS)
+
+
+def saved_credentials_path() -> Path:
+    """「记住密码」凭据文件位置，规则与激活窗口保持一致。"""
+    if is_frozen():
+        from .config import DATA_DIR
+
+        return DATA_DIR / ".kauth_cred"
+    return Path(__file__).parent / ".kauth_cred"
+
+
+def load_saved_credentials() -> tuple:
+    """读回「记住密码」保存的 (账号, 密码)；没有文件或解不开时返回两个空串。"""
+    path = saved_credentials_path()
+    if not path.exists():
+        return "", ""
+    try:
+        from .security import CredentialStore
+
+        data = CredentialStore().decrypt_json(path.read_bytes())
+    except Exception:  # noqa: BLE001 - 凭据坏了按「没有」处理，走人工登录
+        return "", ""
+    return str(data.get("user") or ""), str(data.get("pass") or "")
+
+
+def with_silent_relogin(provider, relogin, on_relogin=None, cooldown_seconds: float = 60.0):
+    """给票据 provider 加一层：遇到「登录态失效」先静默重登，再取一次。
+
+    任务票据 1 小时一续、发送间隔里每 15 秒巡检一次，任何一次会话失效都会让正在
+    跑的长任务整体停下（2026-11-21 04:44 就是这么停的）。本地「记住密码」里有
+    凭据，重登后重取即可继续，不必让人半夜起来点弹窗。
+
+    ``on_relogin``：重登成功后的回调。token 变了，任务级第二道校验的凭据（在界面层）
+    必须跟着换新，否则任务会一直提示「授权信息不匹配」。
+    """
+    if provider is None:
+        return None
+    last_attempt = [0.0]
+
+    def wrapped():
+        result = provider() or {}
+        if result.get("success") or result.get("transient"):
+            return result
+        if not looks_like_session_invalid(result.get("message")):
+            return result
+        now = time.monotonic()
+        if now - last_attempt[0] < cooldown_seconds:
+            # 刚试过：服务端持续拒绝时别反复登录，避免触发风控/验证码
+            return result
+        last_attempt[0] = now
+        try:
+            session = relogin()
+        except Exception:  # noqa: BLE001 - 重登异常按原失败结果返回
+            return result
+        if not getattr(session, "success", False):
+            return result
+        if on_relogin is not None:
+            try:
+                on_relogin()
+            except Exception:  # noqa: BLE001 - 刷新界面状态失败不影响取票
+                pass
+        _LOG.info("[授权] 登录态失效已静默重登，重取票据")
+        return provider() or result
+
+    return wrapped
+
 
 def _ver_tuple(value: Any) -> tuple:
     """把 1.0.2 这类版本号转成可比较的元组；解析不了的部分按 0 处理。"""
@@ -469,6 +556,13 @@ class KauthClient:
         except Exception as exc:  # noqa: BLE001
             return AuthSession(success=False, message="网络错误：{}".format(exc))
 
+    def relogin_saved(self) -> AuthSession:
+        """用「记住密码」里的凭据静默重登；没保存过凭据就返回失败、不弹任何窗口。"""
+        user, password = load_saved_credentials()
+        if not user or not password:
+            return AuthSession(success=False, message="没有可用的已保存凭据")
+        return self.login_by_account(user, password)
+
     def login_by_card(self, card_key: str) -> AuthSession:
         if not self.available():
             return AuthSession(success=False, message=self._last_error)
@@ -549,9 +643,11 @@ class KauthClient:
     def fetch_expire_info(self) -> dict:
         """登录后获取到期时间/剩余次数。
 
-        ``expired`` 只代表「服务端明确判定到期 / 会话失效」；链路问题单独放在
-        ``network_error`` 里。两者混在一起时，一次 10 秒超时就会被界面当成到期，
-        把人直接踢下线（网络一抖就弹「账号已过期」）。
+        失败分三类，界面按类别处理，不能混：
+        - ``network_error``：链路/签名问题，重试即可；
+        - ``session_invalid``：token 被顶掉/过期/未登录，需要重新登录；
+        - ``expired``：服务端明确判定账号到期。
+        以前后两类合成 ``expired``，一次 token 失效就弹「账号已到期，请续费」。
         """
         if self._sdk is None:
             return {}
@@ -576,6 +672,20 @@ class KauthClient:
         if code_int == -1 or "通讯失败" in msg or "签名" in msg:
             return {
                 "network_error": "{}（code={}）".format(msg or "与服务器通讯失败", code)
+            }
+        # 会话失效（token 被顶掉/过期/未登录）既不是「账号到期」，也不是网络问题。
+        # 判成 expired 会弹「账号已到期，请续费」，但续费解决不了，只能重新登录。
+        session_markers = (
+            "登录失效", "登录已失效", "未登录", "请先登录", "会话已失效",
+            "token不存在", "token 不存在", "token已过期", "token 已过期",
+            "accesstoken",
+        )
+        lowered = msg.lower()
+        if code_int == 401 or any(marker.lower() in lowered for marker in session_markers):
+            return {
+                "session_invalid": True,
+                "message": msg or "登录状态已失效",
+                "code": code,
             }
         return {"expired": True, "message": msg, "code": code}
 

@@ -63,11 +63,20 @@ class FetchExpireInfoTest(unittest.TestCase):
         self.assertFalse(info.get("expired"))
         self.assertIn("network_error", info)
 
-    def test_session_invalid_is_expired(self):
+    def test_session_invalid_is_not_expired(self):
+        # token 被顶掉/过期属于「会话失效」，重新登录即可；判成到期会误导用户去续费。
         info = _client(SimpleNamespace(
             success=False, code=1050, msg="登录失效,无token",
         )).fetch_expire_info()
-        self.assertTrue(info.get("expired"))
+        self.assertFalse(info.get("expired"))
+        self.assertTrue(info.get("session_invalid"))
+
+    def test_token_gone_is_session_invalid(self):
+        info = _client(SimpleNamespace(
+            success=False, code=401, msg="登录失效，token不存在或已过期",
+        )).fetch_expire_info()
+        self.assertFalse(info.get("expired"))
+        self.assertTrue(info.get("session_invalid"))
 
     def test_card_expired_is_expired(self):
         info = _client(SimpleNamespace(
