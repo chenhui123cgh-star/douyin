@@ -27,6 +27,19 @@ from .models import (
 
 _PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)")
 
+# 实况大屏的运行日志保留天数：超过就自动删，避免库无限长。
+RUNTIME_LOG_RETENTION_DAYS = 1
+# 行数天花板：再高频的任务也最多留这么多行（按时间先删最旧的）。
+RUNTIME_LOG_MAX_ROWS = 200_000
+
+
+def _iso(ts: float) -> str:
+    """epoch 秒 → 本地时间串（库里存这个只为人工查看，比较一律用 created_ts）。"""
+    try:
+        return datetime.fromtimestamp(float(ts)).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError):
+        return ""
+
 
 class Database(
     PrivateMessageStoreMixin,
@@ -280,6 +293,7 @@ class Database(
             self.ensure_auto_reply_schema(connection)
             self.ensure_nurture_schema(connection)
             self.ensure_live_schema(connection)
+            self.ensure_runtime_log_schema(connection)
             connection.execute(
                 "UPDATE comments SET phone_status = 'matched' "
                 "WHERE phone_contact <> '' AND COALESCE(phone_status, '') IN ('', 'pending')"
@@ -349,6 +363,136 @@ class Database(
                 (utc_now(),),
             )
             connection.commit()
+
+    # ------------------------------------------------------------ 实况大屏日志
+    def ensure_runtime_log_schema(self, connection: sqlite3.Connection) -> None:
+        """运行日志表：实况大屏里的轨迹要能跨重启保留（默认 2 天）。"""
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS runtime_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT '信息',
+                message TEXT NOT NULL DEFAULT '',
+                created_ts REAL NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runtime_logs_ts ON runtime_logs(created_ts)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runtime_logs_source_ts "
+            "ON runtime_logs(source, created_ts)"
+        )
+
+    def append_runtime_logs(self, rows: Sequence[Tuple[str, str, str, float]]) -> int:
+        """批量写运行日志：(source, level, message, created_ts)。"""
+        payload = [
+            (str(source), str(level), str(message), float(ts), _iso(ts))
+            for source, level, message, ts in rows
+        ]
+        if not payload:
+            return 0
+        with self.connect() as connection:
+            connection.executemany(
+                "INSERT INTO runtime_logs(source, level, message, created_ts, created_at) "
+                "VALUES(?, ?, ?, ?, ?)",
+                payload,
+            )
+            connection.commit()
+        return len(payload)
+
+    def list_runtime_logs(
+        self, since_ts: float = 0.0, limit: int = 5000, newest_first: bool = False
+    ) -> List[Tuple[str, str, str, float]]:
+        """取运行日志；newest_first=True 时先取最近 limit 条再按时间正序返回。"""
+        order = "DESC" if newest_first else "ASC"
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT source, level, message, created_ts FROM runtime_logs "
+                "WHERE created_ts >= ? ORDER BY created_ts {0}, id {0} LIMIT ?".format(order),
+                (float(since_ts), int(limit)),
+            ).fetchall()
+        result = [
+            (str(row["source"]), str(row["level"]), str(row["message"]), float(row["created_ts"]))
+            for row in rows
+        ]
+        if newest_first:
+            result.reverse()
+        return result
+
+    def purge_runtime_logs(self, before_ts: float, max_rows: int = 0) -> int:
+        """删掉 before_ts 之前的日志；再按行数上限从最旧的开始删。
+
+        max_rows=0 表示只按时间删。删完顺手把 WAL 截断，避免文件一直涨。
+        """
+        removed = 0
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM runtime_logs WHERE created_ts < ?", (float(before_ts),)
+            )
+            removed += int(cursor.rowcount or 0)
+            if max_rows > 0:
+                row = connection.execute(
+                    "SELECT created_ts FROM runtime_logs ORDER BY created_ts DESC, id DESC "
+                    "LIMIT 1 OFFSET ?",
+                    (int(max_rows) - 1,),
+                ).fetchone()
+                if row is not None:
+                    cursor = connection.execute(
+                        "DELETE FROM runtime_logs WHERE created_ts < ?", (float(row["created_ts"]),)
+                    )
+                    removed += int(cursor.rowcount or 0)
+            connection.commit()
+            try:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+        return removed
+
+    def maybe_vacuum(self, free_ratio: float = 0.2) -> bool:
+        """空闲页占比够高才 VACUUM：删了很多日志后把文件真正缩小。
+
+        运行中做会锁库，所以在启动时调用；阈值不到就不动，省得每次开机都扫一遍。
+        """
+        try:
+            with self.connect() as connection:
+                page_count = int(connection.execute("PRAGMA page_count").fetchone()[0] or 0)
+                free_count = int(connection.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+        except sqlite3.Error:
+            return False
+        if page_count <= 0 or free_count <= 0:
+            return False
+        if free_count / page_count < free_ratio:
+            return False
+        try:
+            raw = sqlite3.connect(str(self.path), timeout=30, isolation_level=None)
+            try:
+                raw.execute("VACUUM")
+            finally:
+                raw.close()
+            return True
+        except sqlite3.Error:
+            return False
+
+    def delete_runtime_logs(self, source: Optional[str] = None) -> int:
+        """删掉某个任务（或全部）的运行日志；界面上的「清空」用它，免得重启又冒出来。"""
+        with self.connect() as connection:
+            if source:
+                cursor = connection.execute(
+                    "DELETE FROM runtime_logs WHERE source = ?", (str(source),)
+                )
+            else:
+                cursor = connection.execute("DELETE FROM runtime_logs")
+            connection.commit()
+            return int(cursor.rowcount or 0)
+
+    def count_runtime_logs(self) -> int:
+        with self.connect() as connection:
+            row = connection.execute("SELECT COUNT(*) AS n FROM runtime_logs").fetchone()
+        return int(row["n"] if row is not None else 0)
 
     def get_setting(self, key: str, default: str = "") -> str:
         """读取应用设置；未设置时返回 default。"""

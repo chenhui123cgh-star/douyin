@@ -296,7 +296,11 @@ class LivePill(QFrame):
         layout.addWidget(self._label)
 
     def set_text(self, text: str) -> None:
-        self._label.setText(str(text))
+        text = str(text)
+        # 实况大屏每 150ms 刷一次指标：内容没变就别重排，省得界面一卡一卡
+        if text == self._label.text():
+            return
+        self._label.setText(text)
 
     def refresh_theme(self) -> None:
         # 颜色由全局 QSS 的 #livePill / #livePillDot / #livePillText 控制，
@@ -325,9 +329,15 @@ class PillBadge(QFrame):
         self.refresh_theme()
 
     def set_text(self, text: str) -> None:
-        self._label.setText(str(text))
+        text = str(text)
+        # 实况大屏每 150ms 刷一次指标：内容没变就别重排，省得界面一卡一卡
+        if text == self._label.text():
+            return
+        self._label.setText(text)
 
     def set_tone(self, tone: str) -> None:
+        if tone == self._tone:
+            return
         self._tone = tone
         self.refresh_theme()
 
@@ -436,6 +446,7 @@ STATUS_COLORS: Dict[str, QColor] = {
 
 NAVIGATION_ICONS = {
     "概览": '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+    "实况大屏": '<rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20.5h8"/><path d="M12 16.5v4"/><path d="m8.5 12 2.2-3 2.1 2.2 2.7-3.7"/>',
     "账号管理": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
     "视频采集": '<path d="m16 13 5 3V8l-5 3"/><rect width="13" height="12" x="3" y="6" rx="2"/>',
     "评论采集": '<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8"/><path d="M8 13h6"/>',
@@ -1177,6 +1188,10 @@ class CollectionLogPanel(QFrame):
         self._draggable = draggable
         self._count = 0
         self._drag_offset = None
+        # 统一日志总线：面板挂到哪个任务键上（由页面调用 set_source 注册），
+        # 日志会同时发一份给「实况大屏」。面板本身不再常驻显示。
+        self._source_key = ""
+        self._source_label = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
@@ -1233,6 +1248,27 @@ class CollectionLogPanel(QFrame):
         self.close_button.hide()
         self.close_button.clicked.connect(self.hide)
         self.hide()
+
+    def set_source(self, key: str, label: str = "") -> None:
+        """把该面板挂到统一日志总线的某个任务键上（实况大屏按这个键分组）。"""
+        self._source_key = str(key or "")
+        self._source_label = str(label or self._source_key)
+        if not self._source_key:
+            return
+        try:
+            from .log_bus import LOG_BUS
+            LOG_BUS.register(self._source_key, self._source_label)
+        except Exception:  # noqa: BLE001 - 总线不可用不能拖垮日志输出
+            pass
+
+    def _publish_to_bus(self, level: str, timestamp: str, message: str) -> None:
+        if not self._source_key:
+            return
+        try:
+            from .log_bus import LOG_BUS
+            LOG_BUS.publish(self._source_key, message, level, timestamp)
+        except Exception:  # noqa: BLE001 - 同上
+            pass
 
     def set_max_lines(self, lines: int) -> None:
         """日志面板最多保留多少行（系统设置里的「日志保留条数」）。"""
@@ -1302,6 +1338,8 @@ class CollectionLogPanel(QFrame):
             body_default, ts_color = "#334155", "#64748b"
 
         level = self._level_for(message)
+        # 先发总线：大屏不依赖面板是否可见，面板隐藏时日志照样能汇总过去。
+        self._publish_to_bus(level, timestamp, message)
         accent = {
             "错误": danger, "警告": warn, "成功": success, "信息": info,
         }.get(level, info)
@@ -1372,6 +1410,13 @@ class CollectionLogPanel(QFrame):
         self.output.clear()
         self._count = 0
         self.count_label.setText("| 0")
+        # 面板清空要同步清掉总线里的同一任务，否则大屏还留着旧轨迹。
+        if self._source_key:
+            try:
+                from .log_bus import LOG_BUS
+                LOG_BUS.clear(self._source_key)
+            except Exception:  # noqa: BLE001
+                pass
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1665,6 +1710,9 @@ class NavButton(QPushButton):
         super().__init__(text, parent)
         self._badge = 0
         self._hint = ""
+        # 文字状态角标（如实况大屏的「运行中 / 未运行」）
+        self._state_text = ""
+        self._state_tone = "neutral"
 
     def set_badge(self, count: int, hint: str = "") -> None:
         """设置角标数量；hint 是鼠标停留时显示的说明（为空则只显示数量）。"""
@@ -1684,8 +1732,19 @@ class NavButton(QPushButton):
     def badge(self) -> int:
         return self._badge
 
+    def set_state_badge(self, text: str, tone: str = "neutral") -> None:
+        """右侧文字状态角标：tone = ok（绿）/ neutral（灰）。"""
+        text = str(text or "")
+        if text == self._state_text and tone == self._state_tone:
+            return
+        self._state_text = text
+        self._state_tone = tone
+        self.update()
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().paintEvent(event)
+        if self._state_text:
+            self._paint_state_badge()
         if not self._badge:
             return
         painter = QPainter(self)
@@ -1705,4 +1764,35 @@ class NavButton(QPushButton):
         painter.drawRoundedRect(QRectF(x, y, width, height), 8, 8)
         painter.setPen(QColor("#ffffff"))
         painter.drawText(QRectF(x, y, width, height), Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()
+
+    def _paint_state_badge(self) -> None:
+        """右侧「运行中 / 未运行」小胶囊：颜色按白天/夜间各配一套。"""
+        from . import theme as _theme
+
+        tone = self._state_tone
+        dark = _theme.is_dark()
+        # 用实色不用半透明：菜单选中时底色是蓝的，半透明会糊成一块深色
+        if tone == "ok":
+            fg = "#4ade80" if dark else "#0f8a5f"
+            bg = "#12301f" if dark else "#e4f4ec"
+        else:
+            fg = "#9db1c7" if dark else "#647b99"
+            bg = "#1a2740" if dark else "#eef2f7"
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(painter.font())
+        font.setBold(False)
+        font.setPointSizeF(max(7.5, font.pointSizeF() - 1.5))
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        width = metrics.horizontalAdvance(self._state_text) + 18
+        height = 18
+        x = self.width() - width - 10
+        y = (self.height() - height) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg))
+        painter.drawRoundedRect(QRectF(x, y, width, height), 9, 9)
+        painter.setPen(QColor(fg))
+        painter.drawText(QRectF(x, y, width, height), Qt.AlignmentFlag.AlignCenter, self._state_text)
         painter.end()

@@ -39,6 +39,7 @@ from .private_message_verification import (
     hide_trust_login,
 )
 from .selector_keys import sel
+from .frame_bus import attach as attach_frame
 
 
 # 实测（2026-10-28 无头浏览器）：`/` 与 `/jingxuan` 只出框架不出视频，
@@ -583,6 +584,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
     def open_recommend(self, account_id: str, stop, pause, progress) -> Dict[str, object]:
         """回首页 → 等推荐流渲染 → 需要时点左侧「推荐」；点不到就带参数直接打开。"""
         page = self._contexts[account_id][1]
+        attach_frame("nurture", page)
         try:
             page.goto(HOME_URL, wait_until="commit", timeout=self.timeout_ms)
             if pause:
@@ -737,6 +739,7 @@ class NurtureBrowserTransport(MessageVerificationMixin):
             if stop is not None and stop.is_set():
                 raise MessageCancelled("养号已停止")
             page = self._page_of(account_id) or page
+            attach_frame("nurture", page)
             if self.has_playable_video(account_id):
                 return True
             if self._dismiss_dialogs(page):

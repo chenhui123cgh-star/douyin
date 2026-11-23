@@ -412,8 +412,8 @@ class CommentCollectionPage(QWidget):
         result_layout.addWidget(self.result_table, 1)
         root.addWidget(result_panel, 1)
 
+        # 运行日志不再显示在功能页：内容照写，统一由「实况大屏」展示。
         self.log_panel = CollectionLogPanel(self, draggable=False)
-        self.log_panel.show()
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         queue_panel = QFrame()
@@ -455,13 +455,12 @@ class CommentCollectionPage(QWidget):
         self.queue_table.verticalHeader().hide()
         self.queue_table.horizontalHeader().setStretchLastSection(False)
         # 序号同样要放得下三位数，窄了会显示成「12…」
-        self.queue_table.setColumnWidth(0, 56)
-        # Keep the identifier and URL compact so status and comment count
-        # remain visible in the queue card at the normal window width.
-        self.queue_table.setColumnWidth(1, 116)
-        self.queue_table.setColumnWidth(2, 126)
-        self.queue_table.setColumnWidth(3, 72)
-        self.queue_table.setColumnWidth(4, 54)
+        # 视频 ID 是 19 位数字，太窄就只剩省略号；链接也给它留够位置
+        self.queue_table.setColumnWidth(0, 46)
+        self.queue_table.setColumnWidth(1, 168)
+        self.queue_table.setColumnWidth(2, 158)
+        self.queue_table.setColumnWidth(3, 68)
+        self.queue_table.setColumnWidth(4, 60)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         bottom.addWidget(queue_panel, 2)
@@ -574,6 +573,12 @@ class CommentCollectionPage(QWidget):
             show_floating_toast(self, "请先从视频结果推送视频到评论采集", "warning")
             return
         self.start_requested.emit(limit)
+
+    def task_progress(self) -> tuple:
+        """评论采集进度：已完成的视频 / 队列总数（给实况大屏的进度条用）。"""
+        rows = self._queue_rows or []
+        done = sum(1 for row in rows if str(row.get("status") or "") == "completed")
+        return done, len(rows)
 
     def _update_queue_stats(self, rows: Sequence[Dict[str, object]]) -> None:
         """刷新视频ID列表上方的四个计数（总数 / 已完成 / 未采集 / 失败）。
@@ -1128,17 +1133,11 @@ class CommentCollectionPage(QWidget):
         self.stop_requested.emit()
 
     def begin_collection_logs(self, message: str = "评论采集已启动") -> None:
-        # 先显示再写内容，避免首条日志落在还没校正过的位置
-        self.log_panel.show()
         self.log_panel.clear()
         self.log_panel.append(message)
-        self.log_panel.raise_()
 
     def append_collection_log(self, message: str) -> None:
         self.log_panel.append(message)
-        if not self.log_panel.isVisible():
-            self.log_panel.show()
-        self.log_panel.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

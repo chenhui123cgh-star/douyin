@@ -70,6 +70,38 @@ class ChatEmbedView(QWebEngineView):
         self._inject_cookies()
         self.reload()
 
+    # ------------------------------------------------------------------ 省电
+    def set_backgrounded(self, backgrounded: bool, resume_refresh_seconds: float = 30.0) -> None:
+        """切走这个页面就冻结它（停 JS 定时器与渲染），回来再激活。
+
+        冻结期间不刷新界面，但消息数据本身还在服务端；回来超过 30 秒会顺手
+        reload 一次，保证看到的是最新会话，而不是离开那一刻的旧画面。
+        """
+        import time as _time
+
+        if backgrounded:
+            if getattr(self, "_frozen_at", 0.0):
+                return
+            self._frozen_at = _time.monotonic()
+            try:
+                self.page().setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
+            except Exception:  # noqa: BLE001 - 老内核不支持就保持原样
+                self._frozen_at = 0.0
+            return
+        frozen_at = getattr(self, "_frozen_at", 0.0)
+        if not frozen_at:
+            return
+        self._frozen_at = 0.0
+        try:
+            self.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)
+        except Exception:  # noqa: BLE001
+            pass
+        if _time.monotonic() - frozen_at >= resume_refresh_seconds:
+            try:
+                self.refresh()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _inject_cookies(self) -> None:
         if not self._cookie_provider:
             return

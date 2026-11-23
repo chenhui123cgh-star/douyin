@@ -461,11 +461,10 @@ class NurturePage(QWidget):
         records_pager.addWidget(self.run_fail_badge)
         form.addLayout(records_pager)
 
-        # 运行日志固定在底部，长卡片形态（与「私信任务」页的任务日志一致）。
+        # 运行日志只写不显示：完整轨迹统一在「实况大屏」看，功能页把整屏留给表格。
         self.log_panel = CollectionLogPanel(self, draggable=False)
         self.log_panel.title_label.setText("运行日志")
         self.log_panel.setFixedHeight(self.LOG_CARD_HEIGHT)
-        self.log_panel.show()
         root.addWidget(self.log_panel, 0)
         self._apply_log_card_height(self.LOG_CARD_HEIGHT)
 
@@ -555,8 +554,6 @@ class NurturePage(QWidget):
     def append_collection_log(self, message: str) -> None:
         self.log_panel.append(message)
         self._update_counter(message)
-        if not self.log_panel.isVisible():
-            self.log_panel.show()
 
     def begin_collection_logs(self, message: str = "") -> None:
         self.log_panel.clear()

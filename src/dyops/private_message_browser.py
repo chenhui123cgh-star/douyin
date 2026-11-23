@@ -27,6 +27,7 @@ from .private_message_identity import (
     href_identity, evaluate_chat_evidence, collect_chat_evidence,
 )
 from .selector_keys import sel
+from .frame_bus import capture as capture_frame
 
 
 def identity_matches(payload, target):
@@ -555,7 +556,32 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             out["tcp443_error"] = "{}: {}".format(type(error).__name__, str(error)[:60])
         return out
 
-    def _goto_diagnostics(self, page, url: str, error: BaseException, elapsed: float) -> dict:
+    def _probe_proxy(self, account_id: str = "") -> dict:
+        """账号实际走的代理能不能连上：直连 DNS/TCP 正常但代理挂了，goto 一样会卡死。"""
+        out: dict = {}
+        try:
+            address = self.service.proxy_for(account_id or "")
+        except Exception as error:  # noqa: BLE001
+            out["proxy_error"] = "{}: {}".format(type(error).__name__, str(error)[:60])
+            return out
+        if not address:
+            out["proxy"] = "direct"
+            return out
+        parsed = urlsplit(address if "://" in address else "http://" + address)
+        host = parsed.hostname or ""
+        default_port = 1080 if parsed.scheme.startswith("socks") else 8080
+        port = parsed.port or default_port
+        out["proxy"] = "{}:{}".format(host, port)   # 不带账号密码，日志可外发
+        try:
+            started = time.monotonic()
+            probe = socket.create_connection((host, port), timeout=3)
+            probe.close()
+            out["proxy_tcp_ms"] = int((time.monotonic() - started) * 1000)
+        except Exception as error:  # noqa: BLE001
+            out["proxy_tcp_error"] = "{}: {}".format(type(error).__name__, str(error)[:60])
+        return out
+
+    def _goto_diagnostics(self, page, url: str, error: BaseException, elapsed: float, account_id: str = "") -> dict:
         """goto 失败时的现场快照。
 
         只收集不会二次阻塞的信息：页面 URL / 浏览器连接状态 / 独立 DNS+TCP 探测。
@@ -578,11 +604,14 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             diag["browser_connected"] = None
         host = urlsplit(url).hostname or "www.douyin.com"
         diag.update(self._probe_network(host))
+        diag.update(self._probe_proxy(account_id))
         return diag
 
-    def _record_goto_failure(self, page, url: str, error: BaseException, elapsed: float, progress) -> None:
+    def _record_goto_failure(
+        self, page, url: str, error: BaseException, elapsed: float, progress, account_id: str = ""
+    ) -> None:
         """把 goto 失败的现场打进日志并落盘（界面日志会被刷掉，文件才能事后取回）。"""
-        diag = self._goto_diagnostics(page, url, error, elapsed)
+        diag = self._goto_diagnostics(page, url, error, elapsed, account_id=account_id)
         progress("[私信诊断] 打开页面失败：{}".format(
             " | ".join("{}={}".format(key, value) for key, value in diag.items())
         ))
@@ -596,6 +625,54 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             progress("[私信诊断] 现场已保存：{}".format(path))
         except Exception:  # noqa: BLE001 - 诊断写不进去也不能影响主流程
             pass
+
+    def _recover_navigation(
+        self, page, url: str, stop, pause, timeout_ms: int = 0, allow_any_origin: bool = False
+    ) -> bool:
+        """goto 卡在 commit 时的兜底：改用 CDP 导航，再轮询等 URL 就位。
+
+        抖音偶发「响应迟迟不 commit」（代理慢 / 服务端限速 / HTTP2 连接卡住），
+        这时 Playwright 的 goto 会一直等到超时，而浏览器本身还能跳过去。
+        CDP 的 Page.navigate 不参与 Playwright 的导航等待，实测能在这种状态下把页面推过去；
+        CDP 不可用时退回脚本跳转。返回 True 表示已经到这个地址。
+        """
+        if stop is not None and stop.is_set():
+            return False
+        # 只在真·抖音上做这套兜底：本地测试/自建服务走不到"慢 commit"，
+        # 兜一次要多等 8 秒，会把测试和本地验证拖成龟速。
+        if not allow_any_origin and self.origin != DOUYIN_ORIGIN:
+            return False
+        wait_ms = timeout_ms or max(8000, min(self.timeout_ms, 20000))
+        started = False
+        try:
+            cdp = page.context.new_cdp_session(page)
+            try:
+                cdp.send("Page.navigate", {"url": url})
+                started = True
+            finally:
+                try:
+                    cdp.detach()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 - 老内核 / 页面已关
+            started = False
+        if not started:
+            try:
+                page.evaluate("(u) => { window.location.href = u; }", url)
+            except Exception:  # noqa: BLE001 - 上一个导航还没结束 / 上下文已销毁
+                return False
+        deadline = time.monotonic() + wait_ms / 1000.0
+        while time.monotonic() < deadline:
+            try:
+                if str(page.url or "").startswith(url):
+                    return True
+            except Exception:  # noqa: BLE001
+                return False
+            try:
+                page.wait_for_timeout(150)
+            except Exception:  # noqa: BLE001
+                return False
+        return False
 
     def _classify_unreachable(self, page) -> SendOutcome:
         """私信按钮找不到时做分类，**只在有明确证据时**判目标侧终态。
@@ -739,6 +816,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if failure:
                 return failure
             context, page = session
+            # 私信这条链路对时延敏感（发送确认有硬超时），画面用低频截图，不开屏幕流。
+            capture_frame("private", page, min_interval=2.0)
             correction = self._identity_corrections.pop(account.id, "")
             if correction:
                 progress(correction)
@@ -765,12 +844,17 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 try:
                     page.goto(profile_url, wait_until="commit", timeout=self.timeout_ms)
                 except Exception as goto_error:
-                    # 记录现场再抛：上层会转成 failed 并等待重试，这里只负责留证据。
-                    self._record_goto_failure(
-                        page, profile_url, goto_error,
-                        time.monotonic() - goto_started, progress,
-                    )
-                    raise
+                    # 先兜一次脚本跳转：真机上有相当一部分是「响应迟迟不 commit」，
+                    # 页面本身没坏；兜失败再记录现场并抛出（上层会转 failed 重试）。
+                    if self._recover_navigation(page, profile_url, stop, pause):
+                        progress("[私信] 主页首次跳转超时，已改用脚本跳转接管，继续执行")
+                    else:
+                        self._record_goto_failure(
+                            page, profile_url, goto_error,
+                            time.monotonic() - goto_started, progress,
+                            account_id=account.id,
+                        )
+                        raise
                 # commit 只代表开始收到响应；抖音是 SPA，整页替换期间任何定位器调用
                 # 都可能撞上已销毁的 execution context。先等文档可交互再判断。
                 self._wait_document_ready(page, stop, pause)
@@ -1137,7 +1221,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         for attempt in (1, 2):
             try:
                 if attempt == 1:
-                    page.goto(url, wait_until="commit", timeout=self.timeout_ms)
+                    try:
+                        page.goto(url, wait_until="commit", timeout=self.timeout_ms)
+                    except Exception:
+                        # 同 _send_once：先试脚本跳转，成功就不算这次失败
+                        if not self._recover_navigation(page, url, stop, pause):
+                            return None, "", "用户主页打开失败"
                 else:
                     page.reload(wait_until="commit", timeout=self.timeout_ms)
             except Exception:

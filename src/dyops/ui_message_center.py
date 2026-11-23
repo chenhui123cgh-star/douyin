@@ -353,6 +353,8 @@ class MessageCenterPage(QWidget):
         self._credentials = None
         self._accounts: List[AccountRecord] = []
         self._views: Dict[str, object] = {}
+        # 不在这个页面时冻结内嵌私信页：QtWebEngine 一直渲染抖音页很吃 CPU
+        self._backgrounded = False
         self._current_id = ""
         self._chat_profile_root: Optional[Path] = None
         self._config: Dict[str, object] = {}
@@ -691,6 +693,20 @@ class MessageCenterPage(QWidget):
             account for account in self._accounts
             if account.enabled and str(account.session_status) == SessionStatus.VALID.value
         ]
+
+    def set_backgrounded(self, backgrounded: bool) -> None:
+        """离开消息聚合页就冻结所有内嵌私信页，省 CPU；回来再激活。"""
+        backgrounded = bool(backgrounded)
+        if backgrounded == self._backgrounded:
+            return
+        self._backgrounded = backgrounded
+        for view in list(self._views.values()):
+            setter = getattr(view, "set_backgrounded", None)
+            if callable(setter):
+                try:
+                    setter(backgrounded)
+                except Exception:  # noqa: BLE001 - 单个页面出错不影响其它账号
+                    pass
 
     def refresh_accounts(self) -> None:
         if self._database is None:

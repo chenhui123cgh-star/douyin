@@ -82,6 +82,9 @@ from .avatars import AvatarService
 from .ui_accounts import AccountsPage
 from .ui_auto_reply import AutoReplyPage
 from .ui_comment import CommentCollectionPage
+from .ui_dashboard import DashboardPage
+from .frame_bus import stop_screencast
+from .log_persist import LogPersister
 from .ui_guide import GuidePage
 from .ui_live import LivePage
 from . import live_accounts
@@ -461,6 +464,8 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.overview_page = OverviewPage(database=database)
+        # 实况大屏：任务运行 + 运行日志合到一页，各功能页的日志卡不再显示。
+        self.dashboard_page = DashboardPage()
         self.accounts_page = AccountsPage()
         self.video_page = VideoCollectionPage(keyword_suggester=self._suggest_keywords)
         self.comment_page = CommentCollectionPage()
@@ -505,6 +510,7 @@ class MainWindow(QMainWindow):
         self.message_center_page.unread_changed.connect(self._on_message_center_unread)
         pages: List[Tuple[str, QWidget]] = [
             ("概览", self.overview_page),
+            ("实况大屏", self.dashboard_page),
             ("账号管理", self.accounts_page),
             ("消息聚合", self.message_center_page),
             ("视频采集", self.video_page),
@@ -554,6 +560,23 @@ class MainWindow(QMainWindow):
         # 就会在 MainWindow.__init__ 里抛 ValueError，整个程序起不来，
         # 连「设置坏了请重置」的提示都给不出 —— 交给 _apply_log_retention 内部兜底。
         self._apply_log_retention(None, trim=False)
+        # 页面都建好后把各页日志挂到统一总线，并让实况大屏知道有哪几个任务。
+        self._register_dashboard_sources()
+        self.dashboard_page.stop_requested.connect(self._on_dashboard_stop)
+        # 实况大屏的运行状态直接挂在侧边栏菜单右侧（运行中 / 未运行）。
+        self.dashboard_page.running_count_changed.connect(self._on_dashboard_running_state)
+        self._on_dashboard_running_state(len(self.dashboard_page.running_keys()))
+        # 进度条：从各页面已有的计数里取（不动 runner 接口），2.5 秒同步一次
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(2500)
+        self._progress_timer.timeout.connect(self._sync_task_progress)
+        self._progress_timer.start()
+        # 运行日志落库：默认保留 2 天；启动时先清过期、再把最近两天回灌给大屏。
+        self.log_persister = LogPersister(database, parent=self)
+        self.log_persister.start()
+        app_instance = QApplication.instance()
+        if app_instance is not None:
+            app_instance.aboutToQuit.connect(self.log_persister.stop)
 
         sidebar_layout.addStretch(1)
 
@@ -722,6 +745,7 @@ class MainWindow(QMainWindow):
         self._apply_sidebar_styles()
         self.notice_bar.refresh_theme()
         self.overview_page.refresh_theme()
+        self.dashboard_page.refresh_theme()
         self.accounts_page.refresh_theme()
         self.video_page.refresh_theme()
         self.auto_reply_page.refresh_theme()
@@ -1022,6 +1046,14 @@ class MainWindow(QMainWindow):
     def _select_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
+        # 消息聚合页内嵌的是真抖音页面，一直渲染很吃 CPU：
+        # 切走就冻结，回来再激活（数据在服务端，回来会刷新）。
+        try:
+            self.message_center_page.set_backgrounded(
+                self.stack.widget(index) is not self.message_center_page
+            )
+        except Exception:  # noqa: BLE001 - 省电失败不能影响切页
+            pass
         if self.stack.widget(index) is self.overview_page:
             # 概览页只在切进来时重算一次；后台靠它自己的 60 秒定时器，
             # 页面不可见时定时器不查库。
@@ -1835,6 +1867,11 @@ class MainWindow(QMainWindow):
                     panel.set_max_lines(keep)
                 except Exception:
                     pass
+        # 大屏的日志侧栏与统一总线用同一个上限。
+        try:
+            self.dashboard_page.set_max_lines(keep)
+        except Exception:
+            pass
         if not trim or self.database is None:
             return
         try:
@@ -3461,6 +3498,94 @@ class MainWindow(QMainWindow):
             except Exception:
                 continue
 
+    # ------------------------------------------------------------ 实况大屏
+    # 任务键 → 页面属性 → 显示名。大屏的卡片、日志分组、停止按钮都按这张表走。
+    _DASHBOARD_SOURCES = (
+        ("video", "video_page", "视频采集"),
+        ("comment", "comment_page", "评论采集"),
+        ("live", "live_page", "直播截流"),
+        ("private", "private_message_page", "私信任务"),
+        ("auto_reply", "auto_reply_page", "自动回复"),
+        ("nurture", "nurture_page", "自动养号"),
+    )
+
+    def _register_dashboard_sources(self) -> None:
+        """把各页日志面板挂到统一总线上，并告诉大屏有哪些任务键。"""
+        sources = []
+        for key, attr, label in self._DASHBOARD_SOURCES:
+            page = getattr(self, attr, None)
+            if page is None:
+                continue
+            panel = getattr(page, "log_panel", None) or getattr(page, "task_log_panel", None)
+            if panel is not None and hasattr(panel, "set_source"):
+                panel.set_source(key, label)
+            sources.append((key, label))
+        self.dashboard_page.bind_sources(sources)
+        # 大屏上「清空」= 内存 + 库里同一任务的记录一起清，避免重启又冒出来。
+        self.dashboard_page.set_log_eraser(self.database.delete_runtime_logs)
+
+    def _dashboard_key_for(self, surface: object) -> str:
+        for key, attr, _label in self._DASHBOARD_SOURCES:
+            if getattr(self, attr, None) is surface:
+                return key
+        return ""
+
+    def _on_dashboard_stop(self, key: str) -> None:
+        """大屏卡片上的「停止」：自动回复走自己的槽，其余走主任务槽。"""
+        self.stop_current_task("auto_reply" if key == "auto_reply" else "main")
+
+    def _open_dashboard(self) -> None:
+        """状态栏入口：切到实况大屏，优先选中正在跑的那个任务。"""
+        for index, button in enumerate(self.nav_buttons):
+            if button.text() == "实况大屏":
+                self._select_page(index)
+                break
+        running = self.dashboard_page.running_keys()
+        if running:
+            self.dashboard_page.select_task(running[0])
+
+    def _focus_dashboard_on_start(self, key: str) -> None:
+        """任务一启动就切到实况大屏，并给一条悬浮提示，别让人找不到日志。"""
+        label = next(
+            (text for source_key, _attr, text in self._DASHBOARD_SOURCES if source_key == key),
+            key,
+        )
+        self._open_dashboard()
+        self.dashboard_page.select_task(key)
+        show_floating_toast(
+            self.dashboard_page,
+            "已进入实况大屏：{} 的运行轨迹都在这里".format(label),
+            "info",
+        )
+
+    def _sync_task_progress(self) -> None:
+        """把各页面自己算出来的「第几个 / 共几个」喂给实况大屏的进度条。"""
+        for key, attr in (
+            ("comment", "comment_page"),
+            ("private", "private_message_page"),
+            ("live", "live_page"),
+        ):
+            if not self.dashboard_page.is_running(key):
+                continue
+            page = getattr(self, attr, None)
+            getter = getattr(page, "task_progress", None)
+            if not callable(getter):
+                continue
+            try:
+                done, total = getter()
+            except Exception:  # noqa: BLE001 - 单页取不到不影响其它任务
+                continue
+            self.dashboard_page.set_task_progress(key, int(done), int(total))
+
+    def _on_dashboard_running_state(self, count: int) -> None:
+        """侧边栏「实况大屏」右侧显示运行中 / 未运行。"""
+        for button in self.nav_buttons:
+            if button.text() == "实况大屏":
+                set_state = getattr(button, "set_state_badge", None)
+                if callable(set_state):
+                    set_state("运行中" if count else "未运行", "ok" if count else "neutral")
+                break
+
     def stop_current_task(self, slot: str = "main") -> None:
         if slot == "auto_reply":
             worker = self.auto_reply_worker
@@ -3682,6 +3807,10 @@ class MainWindow(QMainWindow):
         worker.cancelled.connect(lambda message, s=slot: self._on_cancelled(message, s))
         worker.finished.connect(lambda s=slot: self._on_worker_finished(s))
         active_surface.set_busy(True, initial_message)
+        dashboard_key = self._dashboard_key_for(active_surface)
+        if dashboard_key:
+            self.dashboard_page.set_task_running(dashboard_key, True)
+            self._focus_dashboard_on_start(dashboard_key)
         if active_surface in (self.video_page, self.comment_page, self.live_page):
             active_surface.begin_collection_logs(initial_message)
         self.statusBar().showMessage(initial_message)
@@ -3822,6 +3951,11 @@ class MainWindow(QMainWindow):
         # 托盘图标可能来自「任务结束提醒」那条路径，菜单要确认装过（幂等）
         self._install_tray_menu(tray)
         self.hide()
+        # 收进托盘就冻结内嵌私信页，别在后台空转
+        try:
+            self.message_center_page.set_backgrounded(True)
+        except Exception:  # noqa: BLE001
+            pass
         if not self._tray_hint_shown:
             self._tray_hint_shown = True
             # 只提示一次：Win11 默认把托盘图标折叠进「^」里，不提示用户会以为程序退出了
@@ -3844,6 +3978,11 @@ class MainWindow(QMainWindow):
             self.auto_reply_worker.wait(5000)
         if self._tray_icon is not None:
             self._tray_icon.hide()
+        # 退出前把还没写库的那批日志刷掉（单例上还有 aboutToQuit 兜底）
+        try:
+            self.log_persister.stop()
+        except Exception:  # noqa: BLE001
+            pass
         QApplication.quit()
 
     def _restore_from_tray(self, reason) -> None:
@@ -3861,6 +4000,13 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        # 从托盘回来：只有当前就在「消息聚合」才恢复渲染，其它页面继续冻结
+        try:
+            self.message_center_page.set_backgrounded(
+                self.stack.currentWidget() is not self.message_center_page
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_worker_finished(self, slot: str = "main") -> None:
         # worker 已结束：停掉停止看门狗，避免它误把下一个任务当「卡死」。
@@ -3881,6 +4027,11 @@ class MainWindow(QMainWindow):
             current_message = ""
             self.statusBar().showMessage("就绪", 3000)
         surface.set_busy(False, current_message)
+        dashboard_key = self._dashboard_key_for(surface)
+        if dashboard_key:
+            self.dashboard_page.set_task_running(dashboard_key, False)
+            # 任务结束就停掉屏幕流（最后一张画面留在界面上）
+            stop_screencast(dashboard_key)
         if slot == "auto_reply":
             # 自动回复槽结束：只清理自己的引用，主任务（可能正在并行跑）不受影响。
             if self.auto_reply_worker:

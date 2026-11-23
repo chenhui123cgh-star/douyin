@@ -303,9 +303,10 @@ class _MarqueeLabel(QWidget):
         super().__init__(parent)
         self._text = ""
         self._off = 0.0
-        self._speed = 0.9          # 每 30ms 左移 0.9px ≈ 30px/s，慢速
+        # 30ms 一步太费电（登录窗挂着不动也吃 CPU）；50ms 走 1.5px 速度一样，刷新少四成
+        self._speed = 1.5          # 每 50ms 左移 1.5px ≈ 30px/s，观感不变
         self._timer = QTimer(self)
-        self._timer.setInterval(30)
+        self._timer.setInterval(50)
         self._timer.timeout.connect(self._step)
 
     def set_text(self, t: str):
@@ -346,6 +347,11 @@ class _MarqueeLabel(QWidget):
             self._timer.start()
         else:
             self._timer.stop()
+
+    def hideEvent(self, e):
+        # 窗口收起来就停表，别在后台空转
+        self._timer.stop()
+        super().hideEvent(e)
 
 
 class ActivationWindow(QDialog):

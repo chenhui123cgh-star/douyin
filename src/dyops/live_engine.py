@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 from . import live_barrage
 from .browser import _playwright_cookies
+from .frame_bus import attach as attach_frame
 
 SEARCH_URL = "https://www.douyin.com/search/{}?type=live"
 LIVE_SEARCH_API = "/aweme/v1/web/live/search/"
@@ -901,6 +902,9 @@ class LiveEngine:
                         session["ended"] = True
                         sessions.remove(session)
                         status(str(session["room_id"]), "error", "页面已关闭")
+                if sessions:
+                    # 实况大屏：给主房间开实时屏幕流（页面换了会自动重开）
+                    attach_frame("live", sessions[0].get("page"))
                 if stop is not None and stop.is_set():
                     break
                 if time.time() - last_check >= 15:

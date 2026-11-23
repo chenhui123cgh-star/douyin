@@ -28,8 +28,10 @@ from dyops.database import Database
 from dyops.fonts import load_chinese_ui_font
 from dyops.models import AccountProfile, AccountRecord, CommentRecord, SessionStatus, VideoRecord
 from dyops.security import CredentialStore
+from dyops.log_bus import LOG_BUS
 from dyops.ui import CollectionLogPanel, MainWindow
 from dyops.ui_accounts import AccountsPage
+from dyops.ui_dashboard import DashboardPage
 from dyops.ui_private_message import PrivateMessagePage
 
 
@@ -487,7 +489,8 @@ class CollectionLogShowTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         load_chinese_ui_font(cls.app)
 
-    def test_first_begin_shows_panel_with_content(self) -> None:
+    def test_first_begin_keeps_panel_hidden_but_writes_content(self) -> None:
+        """功能页不再显示日志卡：内容照写，完整轨迹统一去「实况大屏」看。"""
         page = VideoCollectionPage()
         page.resize(900, 620)
         page.show()
@@ -495,7 +498,7 @@ class CollectionLogShowTests(unittest.TestCase):
         self.assertTrue(page.log_panel.isHidden(), "初始应为隐藏")
 
         page.begin_collection_logs("第一次点开始")
-        self.assertFalse(page.log_panel.isHidden(), "首次点开始面板必须可见")
+        self.assertTrue(page.log_panel.isHidden(), "点开始也不再把日志卡拉出来")
         self.assertIn("第一次点开始", page.log_panel.output.toPlainText())
         self.assertEqual(page.log_panel.output.document().blockCount(), 1)
 
@@ -548,18 +551,20 @@ class CollectionLogTests(unittest.TestCase):
                 browser_service=EdgeBrowserService(config),
                 edge_path=str(edge_path),
             )
-            self.assertEqual(window.stack.count(), 12)
+            self.assertEqual(window.stack.count(), 13)
             self.assertEqual(window.windowTitle(), "抖鲸私信助手")
-            # 「消息聚合」放在「账号管理」下面，其后的页面整体后移一位；
-            # 「直播截流」接在「评论采集」后面，再往后各页再后移一位。
-            self.assertEqual(window.stack.widget(2), window.message_center_page)
-            self.assertEqual(window.stack.widget(3), window.video_page)
-            self.assertEqual(window.stack.widget(4), window.comment_page)
-            self.assertEqual(window.stack.widget(5), window.live_page)
-            self.assertEqual(window.stack.widget(6), window.private_message_page)
-            self.assertEqual(window.stack.widget(7), window.private_message_content_page)
-            self.assertEqual(window.stack.widget(8), window.auto_reply_page)
-            self.assertEqual(window.stack.widget(9), window.nurture_page)
+            # 「实况大屏」跟在「概览」后面，其后各页整体后移一位；
+            # 「消息聚合」放在「账号管理」下面，「直播截流」接在「评论采集」后面。
+            self.assertEqual(window.stack.widget(1), window.dashboard_page)
+            self.assertEqual(window.stack.widget(3), window.message_center_page)
+            self.assertEqual(window.stack.widget(4), window.video_page)
+            self.assertEqual(window.stack.widget(5), window.comment_page)
+            self.assertEqual(window.stack.widget(6), window.live_page)
+            self.assertEqual(window.stack.widget(7), window.private_message_page)
+            self.assertEqual(window.stack.widget(8), window.private_message_content_page)
+            self.assertEqual(window.stack.widget(9), window.auto_reply_page)
+            self.assertEqual(window.stack.widget(10), window.nurture_page)
+            self.assertIn("实况大屏", [button.text() for button in window.nav_buttons])
             self.assertIn("直播截流", [button.text() for button in window.nav_buttons])
             self.assertNotIn("用户筛选", [button.text() for button in window.nav_buttons])
             self.assertIn("私信任务", [button.text() for button in window.nav_buttons])
@@ -904,7 +909,7 @@ class CollectionLogTests(unittest.TestCase):
             window.video_page.begin_collection_logs("正在启动无头 Edge...")
             window.video_page.append_collection_log("关键词：风景，已收到搜索结果")
             window.video_page.log_panel.flush()
-            self.assertFalse(window.video_page.log_panel.isHidden())
+            self.assertTrue(window.video_page.log_panel.isHidden(), "功能页日志卡保持隐藏")
             self.assertEqual(window.video_page.log_panel.count_label.text(), "| 2")
             self.assertIn("关键词：风景", window.video_page.log_panel.output.toPlainText())
             window.video_page.log_panel.close_button.click()
@@ -1011,7 +1016,7 @@ class CollectionLogTests(unittest.TestCase):
             window.comment_page.begin_collection_logs("评论队列已启动")
             window.comment_page.append_collection_log("视频 v-1：评论批次新增 3，重复 1")
             window.comment_page.log_panel.flush()
-            self.assertFalse(window.comment_page.log_panel.isHidden())
+            self.assertTrue(window.comment_page.log_panel.isHidden(), "功能页日志卡保持隐藏")
             self.assertEqual(window.comment_page.log_panel.count_label.text(), "| 2")
             self.assertIn("新增 3", window.comment_page.log_panel.output.toPlainText())
             window.comment_page.log_panel.close_button.click()
@@ -1225,6 +1230,46 @@ class AccountEnableToggleTests(unittest.TestCase):
         self.assertEqual(seen, [False, True])
 
 
+class DashboardStartNoticeTests(unittest.TestCase):
+    """启动任务要自动切到实况大屏，并弹一条「已进入实况大屏」。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def test_focus_dashboard_shows_toast(self) -> None:
+        edge_path = find_edge_executable()
+        self.assertIsNotNone(edge_path)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = AppConfig(
+                database_path=Path(temp_dir) / "notice.db",
+                edge_executable=edge_path,
+            )
+            database = Database(config.database_path)
+            database.initialize()
+            window = MainWindow(
+                database=database,
+                credentials=CredentialStore(),
+                browser_service=EdgeBrowserService(config),
+                edge_path=str(edge_path),
+            )
+            try:
+                window.resize(1360, 840)
+                window.show()
+                self.app.processEvents()
+                window._focus_dashboard_on_start("video")
+                self.app.processEvents()
+                self.assertIs(window.stack.currentWidget(), window.dashboard_page)
+                toast = getattr(window.dashboard_page, "_active_toast", None)
+                self.assertIsNotNone(toast, "启动任务后要有悬浮提示")
+                self.assertIn("已进入实况大屏", toast.text())
+                self.assertEqual(window.dashboard_page._current, "video")
+            finally:
+                window.log_persister.stop()
+                window.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1342,3 +1387,152 @@ class CollectionSessionStatusTests(unittest.TestCase):
 
     def test_canceled_keeps_previous_state(self) -> None:
         self.assertEqual(self._status("canceled", "valid"), SessionStatus.VALID)
+
+
+class DashboardScreenTests(unittest.TestCase):
+    """实况大屏：任务运行 + 运行日志合并到一页，功能页不再显示日志卡。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        load_chinese_ui_font(cls.app)
+
+    def setUp(self) -> None:
+        from dyops.ui_dashboard import _save_scope
+
+        # 「看当前 / 看全部」是持久化偏好，测试里先归位，免得被上一次运行影响。
+        _save_scope("current")
+        LOG_BUS.clear_all()
+        self.page = DashboardPage()
+        self.page.bind_sources([("video", "视频采集"), ("live", "直播截流")])
+        self.page.resize(1120, 800)
+        self.page.show()
+        QTest.qWait(30)
+
+    def tearDown(self) -> None:
+        self.page.close()
+        self.page.deleteLater()
+        LOG_BUS.clear_all()
+
+    def test_running_task_card_and_sidebar_follow_bus(self) -> None:
+        self.page.set_task_running("video", True)
+        LOG_BUS.publish("video", "开始采集：风景", "信息")
+        LOG_BUS.publish("video", "采集失败：未收到搜索接口响应", "错误")
+        self.page._flush_cards()
+
+        card = self.page._cards["video"]
+        self.assertFalse(card.isHidden(), "运行中的任务要在卡片区显示")
+        self.assertIn("开始采集", card._terminal.toPlainText())
+        # 选中后右侧栏拿全部轨迹，序号跟卡片对齐
+        self.page.select_task("video")
+        text = self.page._side_terminal.toPlainText()
+        self.assertIn("开始采集", text)
+        self.assertIn("采集失败", text)
+        self.assertEqual(self.page._index_label.text(), "第 1 / 1")
+        export_text = self.page._export_text()
+        self.assertIn("日志条数：2", export_text)
+        self.assertIn("[", export_text)
+        # 任务画面只显示选中的那个任务，说明行跟着它走
+        self.assertEqual(self.page._preview_name.text(), "视频采集")
+        self.assertIn("日志 2 条", self.page._preview_detail.text())
+
+    def test_finished_task_leaves_current_view(self) -> None:
+        self.page.set_task_running("video", True)
+        LOG_BUS.publish("video", "采集完成：新增 12 条", "成功")
+        self.page._flush_cards()
+        self.page.set_task_running("video", False)
+        self.page.select_task("")
+        self.page._apply_filter()
+        self.assertTrue(self.page._cards["video"].isHidden(), "看当前模式下已结束的卡不占位")
+        self.page._set_mode("all")
+        self.assertFalse(self.page._cards["video"].isHidden(), "看全部模式下仍能翻到已结束的任务")
+
+    def test_clear_and_copy_operate_on_selected_task(self) -> None:
+        self.page.set_task_running("live", True)
+        LOG_BUS.publish("live", "进入直播间 123", "信息")
+        self.page.select_task("live")
+        self.assertIn("进入直播间 123", self.page._side_terminal.toPlainText())
+        self.page._clear_logs()
+        self.assertEqual(LOG_BUS.count("live"), 0)
+        self.assertEqual(self.page._side_terminal.toPlainText().strip(), "")
+
+    def test_running_count_and_uptime_track_task_lifecycle(self) -> None:
+        counts = []
+        self.page.running_count_changed.connect(counts.append)
+        self.page.set_task_running("video", True)
+        self.page._tick_uptime()
+        card = self.page._cards["video"]
+        self.assertFalse(card._uptime_pill.isHidden(), "运行中的卡片要显示运行时长")
+        self.assertIn("运行 ", card._uptime_pill._label.text())
+        self.assertEqual(counts[-1], 1, "运行数变化要发信号给状态栏入口")
+
+        self.page.set_task_running("video", False)
+        self.assertTrue(card._uptime_pill.isHidden(), "结束后收起运行时长")
+        self.assertEqual(counts[-1], 0)
+        self.assertEqual(self.page.running_keys(), [])
+
+    def test_restored_history_creates_cards(self) -> None:
+        LOG_BUS.restore([
+            ("live", "信息", "昨天的轨迹", time.time() - 3600),
+        ])
+        self.page._materialize_cards()
+        self.assertIn("live", self.page._cards, "回灌的历史要能变成卡片")
+        self.assertIn("昨天的轨迹", self.page._side_terminal.toPlainText())
+
+    def test_theme_switch_repaints_dashboard_chrome(self) -> None:
+        """深/浅切换后，分段控件、侧栏头、指标胶囊必须跟着换色（以前会留白块/黑胶囊）。"""
+        from dyops import theme
+
+        theme.set_override(theme.DARK)
+        try:
+            self.page.refresh_theme()
+            self.assertIn("rgba(255,255,255,0.05)", self.page._mode_host.styleSheet())
+            dark_pill = self.page._log_total_pill.styleSheet()
+
+            theme.set_override(theme.LIGHT)
+            self.page.refresh_theme()
+            self.assertIn("rgba(15,23,42,0.04)", self.page._mode_host.styleSheet())
+            self.assertIn("f6f9fc", self.page._side_terminal.styleSheet())
+            light_pill = self.page._log_total_pill.styleSheet()
+            self.assertNotEqual(dark_pill, light_pill, "浅色下胶囊必须重新上色")
+            self.assertIn("#f5f9ff", light_pill)
+        finally:
+            theme.clear_override()
+            theme.set_theme(theme.DARK)
+            self.page.refresh_theme()
+
+    def test_scope_choice_survives_reopen(self) -> None:
+        from dyops.ui_dashboard import _save_scope
+
+        try:
+            self.page._set_mode("all")
+            reopened = DashboardPage()
+            try:
+                self.assertEqual(reopened._mode, "all", "看全部的选择要记住")
+            finally:
+                reopened.close()
+                reopened.deleteLater()
+        finally:
+            _save_scope("current")
+
+    def test_clear_erases_database_rows_too(self) -> None:
+        erased = []
+        self.page.set_log_eraser(erased.append)
+        self.page.set_task_running("video", True)
+        LOG_BUS.publish("video", "要清掉的一条", "信息")
+        self.page.select_task("video")
+        self.page._clear_logs()
+        self.assertEqual(erased, ["video"], "清空要连库里那份一起删，否则重启又回来")
+        self.assertEqual(LOG_BUS.count("video"), 0)
+
+    def test_log_panel_publishes_to_bus_without_showing(self) -> None:
+        panel = CollectionLogPanel()
+        panel.set_source("video", "视频采集")
+        panel.show()
+        panel.hide()
+        panel.append("总线里的第一条")
+        panel.flush()
+        self.assertTrue(panel.isHidden(), "日志面板不能自己弹出来")
+        self.assertEqual(LOG_BUS.count("video"), 1)
+        self.assertEqual(LOG_BUS.history("video")[0].message, "总线里的第一条")
+

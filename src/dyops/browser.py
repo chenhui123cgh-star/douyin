@@ -33,6 +33,7 @@ from .models import (
 )
 from .profile_manager import ProfileManager, executable_version, user_agent_for
 from .selector_keys import sel
+from .frame_bus import attach as attach_frame
 
 
 ProgressCallback = Callable[[str], None]
@@ -2058,6 +2059,7 @@ class EdgeBrowserService:
                     deadline = time.monotonic() + 180
                     stop_reason = "timeout"
                     while time.monotonic() < deadline:
+                        attach_frame("video", page)
                         ticket_error = ticket_check() if ticket_check else None
                         if ticket_error:
                             context.remove_listener("response", collector.observe)
@@ -2590,6 +2592,7 @@ class EdgeBrowserService:
                 while (time.monotonic() < deadline or pending_sec_uids) and (
                     inserted < limit or pending_sec_uids
                 ):
+                    attach_frame("comment", page)
                     ticket_error = ticket_check() if ticket_check else None
                     if ticket_error:
                         context.remove_listener("response", collector.observe)

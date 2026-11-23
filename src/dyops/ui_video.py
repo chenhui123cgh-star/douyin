@@ -499,21 +499,15 @@ class VideoCollectionPage(QWidget):
         self._sync_action_state()
 
     def begin_collection_logs(self, message: str = "采集任务已启动") -> None:
-        # 先显示再写内容：面板首次 show() 时才会做一次布局校正，
-        # 若先写后显示，首条日志可能落在还没摆正的区域里，看起来像"没有日志"。
-        self.log_panel.show()
+        # 日志面板不再显示：内容照写（统一日志总线会转给「实况大屏」）。
         self.log_panel.clear()
         self.log_panel.append(message)
-        self.log_panel.raise_()
 
     def show_toast(self, message: str) -> None:
         show_floating_toast(self, message)
 
     def append_collection_log(self, message: str) -> None:
         self.log_panel.append(message)
-        if not self.log_panel.isVisible():
-            self.log_panel.show()
-        self.log_panel.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

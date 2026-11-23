@@ -904,13 +904,13 @@ class LivePageTests(unittest.TestCase):
         self.assertTrue(hasattr(self.page, "export_btn"))
 
     def test_two_tabs_and_log(self) -> None:
-        """页面是「直播间 / 弹幕」两个页签 + 底部日志，不再有配置页签。"""
+        """页面是「直播间 / 采集记录」两个页签；日志卡不再显示（统一去实况大屏看）。"""
         self.assertTrue(hasattr(self.page, "tabs"))
         self.assertEqual(self.page.tabs.count(), 2)
         self.assertIn("直播间", self.page.tabs.tabText(0))
         self.assertIn("采集记录", self.page.tabs.tabText(1))
         self.assertEqual(self.page.rooms_table.rowCount(), 2)
-        self.assertTrue(self.page.log_panel.isVisibleTo(self.page))
+        self.assertFalse(self.page.log_panel.isVisibleTo(self.page), "功能页不再显示日志卡")
 
     def test_select_all_toggles(self) -> None:
         """全选按钮要能反选：全勾时再点是取消。"""

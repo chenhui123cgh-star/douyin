@@ -41,6 +41,7 @@ from .private_message_verification import (
     hide_trust_login,
 )
 from .selector_keys import sel
+from .frame_bus import attach as attach_frame
 
 
 CHAT_URL = DOUYIN_ORIGIN + "/chat"
@@ -364,6 +365,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         if failure:
             return {"ok": False, "outcome": failure}
         context, page = session
+        attach_frame("auto_reply", page)
         try:
             # 每次扫描都重新加载 /chat：页面停在旧 DOM 上时，客户新发来的消息和
             # 未读角标不会自己刷出来（无头环境的 WebSocket 推送不可靠），扫描读到的
@@ -469,6 +471,7 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         if not session:
             return {"ok": False, "error": "会话窗口未就绪"}
         _context, page = session
+        attach_frame("auto_reply", page)
         try:
             # 点击前记下当前会话 id：点开后 store 的 curConversationId 更新有滞后，
             # 若它还是点击前那个旧 id，说明「还没切过去」，此时若拿它去协议直发，

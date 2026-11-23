@@ -388,7 +388,6 @@ class LivePage(QWidget):
         self.log_panel.setMinimumHeight(120)
         self.log_panel.setMaximumHeight(170)
         self.log_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.log_panel.show()
         root.addWidget(self.log_panel, 0)
 
     # ------------------------------------------------------------- 构造
@@ -770,13 +769,20 @@ class LivePage(QWidget):
             self.append_collection_log(message)
 
     def begin_collection_logs(self, message: str = "") -> None:
-        self.log_panel.show()
         self.log_panel.clear()
         if message:
             self.log_panel.append(message)
 
     def append_collection_log(self, message: str) -> None:
         self.log_panel.append(message)
+
+    def task_progress(self) -> tuple:
+        """直播采集/监控进度：已完成房间 / 房间总数。"""
+        rows = self._rooms or []
+        done = sum(
+            1 for row in rows if str(row.get("status") or "") in ("done", "collected")
+        )
+        return done, len(rows)
 
     def update_room_status(self, room_id: str, status: str, note: str = "") -> None:
         for room in self._rooms:

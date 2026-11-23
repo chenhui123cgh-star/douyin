@@ -1175,7 +1175,6 @@ class PrivateMessagePage(QWidget):
         self.task_log_panel = CollectionLogPanel(self, draggable=False)
         self.task_log_panel.setFixedHeight(self.BOTTOM_CARD_HEIGHT)
         self.task_log_panel.title_label.setText("任务日志")
-        self.task_log_panel.show()
         root.addWidget(self.task_log_panel, 0)
         self._apply_bottom_card_height(self.BOTTOM_CARD_HEIGHT)
 
@@ -1195,9 +1194,8 @@ class PrivateMessagePage(QWidget):
         self._restore_task_parameters()
 
     def append_task_log(self, message: str) -> None:
+        # 日志只写不显示：界面上的运行轨迹统一在「实况大屏」看。
         self.task_log_panel.append(message)
-        if not self.task_log_panel.isVisible():
-            self.task_log_panel.show()
 
     def _sync_bottom_card_height(self) -> None:
         """Pick the tall or compact log-card height for the current page size.
@@ -1495,6 +1493,14 @@ class PrivateMessagePage(QWidget):
                 reason=result.get("reason", ""),
             )
         )
+
+    def task_progress(self) -> tuple:
+        """私信进度：已发送 / 目标总数（给实况大屏的进度条用）。"""
+        rows = self._targets or []
+        done = sum(
+            1 for row in rows if str(row.get("status") or "") in ("已发送", "sent")
+        )
+        return done, len(rows)
 
     def load_targets(self, preserve_status: bool = False) -> None:
         if not self._database:

@@ -403,7 +403,7 @@ class MessageUiTests(unittest.TestCase):
             page._sync_bottom_card_height()
         self.assertEqual(page.task_log_panel.maximumHeight(), page.BOTTOM_CARD_HEIGHT_COMPACT)
 
-        # 参数卡已撤掉，日志卡宽度跟目标预览卡对齐
+        # 日志卡不再显示：目标表自己铺满，运行轨迹统一在「实况大屏」看
         self.window.resize(1360, 840)
         self.window.show()
         self.window._select_page(
@@ -412,11 +412,12 @@ class MessageUiTests(unittest.TestCase):
         self.app.processEvents()
         page._sync_bottom_card_height()
         self.app.processEvents()
-        self.assertGreaterEqual(page.task_log_panel.height(), page.BOTTOM_CARD_HEIGHT_COMPACT)
         self.assertFalse(hasattr(page, "config_panel"))
-        target_panel = page.target_table.parentWidget()
-        self.assertAlmostEqual(page.task_log_panel.width(), target_panel.width(), delta=2)
-        self.assertAlmostEqual(page.task_log_panel.x(), target_panel.x(), delta=2)
+        self.assertTrue(page.task_log_panel.isHidden(), "私信任务页不再显示任务日志卡")
+        page.append_task_log("测试写入")
+        page.task_log_panel.flush()
+        self.assertTrue(page.task_log_panel.isHidden())
+        self.assertIn("测试写入", page.task_log_panel.output.toPlainText())
 
     def test_action_buttons_live_in_the_filter_row(self):
         """搜索框收窄；配置参数/立即启动/暂停跟状态下拉框同一水平线、位于其右侧。"""
