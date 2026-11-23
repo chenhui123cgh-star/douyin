@@ -370,17 +370,18 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("抖鲸私信助手")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1120, 700)
-        # 默认 1360x840 在 1366x768 这类笔记本上会顶出屏幕底部（标题栏 + 状态栏
-        # 一并被切掉）。按当前屏幕可用区域收一下，窗口整体留在屏幕内。
+        # 卡片 + 任务画面 + 日志侧栏一起看时 840 太矮，默认拉高到 980；
+        # 但在 1366x768 这类屏幕仍要按可用区域收（否则标题栏/状态栏被切掉）。
+        default_width, default_height = 1360, 980
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
             self.resize(
-                min(1360, max(1120, available.width() - 80)),
-                min(840, max(700, available.height() - 60)),
+                min(default_width, max(1120, available.width() - 80)),
+                min(default_height, max(700, available.height() - 40)),
             )
         else:
-            self.resize(1360, 840)
+            self.resize(default_width, default_height)
 
         central = WorkspaceSurface()
         central.setObjectName("workspace")

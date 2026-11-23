@@ -1432,9 +1432,9 @@ class DashboardScreenTests(unittest.TestCase):
         export_text = self.page._export_text()
         self.assertIn("日志条数：2", export_text)
         self.assertIn("[", export_text)
-        # 任务画面只显示选中的那个任务，说明行跟着它走
-        self.assertEqual(self.page._preview_name.text(), "视频采集")
-        self.assertIn("日志 2 条", self.page._preview_detail.text())
+        # 画面区不再显示任务名/统计行，只读提示并入标题右侧
+        self.assertIn("画面只读", self.page._canvas_note.text())
+        self.assertFalse(hasattr(self.page, "_preview_detail"))
 
     def test_finished_task_leaves_current_view(self) -> None:
         self.page.set_task_running("video", True)

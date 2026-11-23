@@ -27,12 +27,12 @@ from PySide6.QtWidgets import (
 from . import theme
 from .frame_bus import FRAME_BUS
 from .log_bus import LOG_BUS, LogEntry
-from .ui_common import PillBadge, card_head, show_floating_toast
+from .ui_common import CardGlyph, PillBadge, card_head, show_floating_toast
 
 # 卡片尺寸对齐同类产品：300x188，卡内终端气泡 85px，日志侧栏 350px。
 CARD_WIDTH = 320
 # 多了进度条 + 一行说明，卡片给足高度，卡内日志才不会挤成一团
-CARD_HEIGHT = 244
+CARD_HEIGHT = 208
 BUBBLE_HEIGHT = 84
 SIDEBAR_WIDTH = 350
 # 卡内只显示最近几条轨迹，完整轨迹在右侧栏 / 放大后看。
@@ -165,8 +165,8 @@ def _close_button_style(dim: bool = False) -> str:
     if dim:
         fg = "rgba(148,163,184,0.55)" if dark else "rgba(100,123,153,0.55)"
     return (
-        "QPushButton{font-size:11px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:0 12px;}"
+        "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
+        "border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:0 7px;}"
         "QPushButton:hover{color:%s;border-color:rgba(148,163,184,0.5);}"
         % (fg, bg, theme.color("text"))
     )
@@ -180,8 +180,8 @@ def _pause_button_style() -> str:
     border = "rgba(251,191,36,0.40)" if dark else "rgba(169,96,10,0.30)"
     hover = "rgba(180,83,9,0.30)" if dark else "rgba(169,96,10,0.16)"
     return (
-        "QPushButton{font-size:11px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid %s;border-radius:6px;padding:0 10px;}"
+        "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
+        "border:1px solid %s;border-radius:6px;padding:0 6px;}"
         "QPushButton:hover{background:%s;}"
         % (fg, bg, border, hover)
     )
@@ -408,6 +408,35 @@ class TaskCard(QFrame):
         state_layout.addWidget(self._dot, 0, Qt.AlignmentFlag.AlignVCenter)
         state_layout.addWidget(self._state_label, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self._state_pill)
+
+        # 动作按钮：缩小后贴在标题右侧，不再单占一行
+        self._pause_button = QPushButton("暂停")
+        self._pause_button.setObjectName("secondaryButton")
+        self._pause_button.setFixedHeight(20)
+        self._pause_button.setMinimumWidth(42)
+        self._pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pause_button.setStyleSheet(_pause_button_style())
+        self._pause_button.clicked.connect(lambda: self.pause_clicked.emit(self.key))
+        top.addWidget(self._pause_button)
+
+        self._stop_button = QPushButton("停止")
+        self._stop_button.setObjectName("secondaryButton")
+        self._stop_button.setFixedHeight(20)
+        self._stop_button.setMinimumWidth(42)
+        self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._stop_button.setStyleSheet(_stop_button_style())
+        self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
+        top.addWidget(self._stop_button)
+
+        self._close_button = QPushButton("关闭")
+        self._close_button.setObjectName("secondaryButton")
+        self._close_button.setFixedHeight(20)
+        self._close_button.setMinimumWidth(42)
+        self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
+        self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_button.setStyleSheet(_close_button_style())
+        self._close_button.clicked.connect(lambda: self.close_clicked.emit(self.key))
+        top.addWidget(self._close_button)
         root.addLayout(top)
 
         # ② 细分隔线：把标题和内容分开，卡片层次更清楚
@@ -473,39 +502,7 @@ class TaskCard(QFrame):
         self._terminal = _TerminalView(7.0)
         bubble_layout.addWidget(self._terminal, 1)
         root.addWidget(self._bubble, 1)
-
-        # ⑥ 动作行：暂停（仅支持暂停的任务）/ 停止（运行中）/ 关闭
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
-        actions.addStretch(1)
-        self._pause_button = QPushButton("暂停")
-        self._pause_button.setObjectName("secondaryButton")
-        self._pause_button.setFixedHeight(24)
-        self._pause_button.setMinimumWidth(52)
-        self._pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pause_button.setStyleSheet(_pause_button_style())
-        self._pause_button.clicked.connect(lambda: self.pause_clicked.emit(self.key))
-        actions.addWidget(self._pause_button)
-
-        self._stop_button = QPushButton("停止")
-        self._stop_button.setObjectName("secondaryButton")
-        self._stop_button.setFixedHeight(24)
-        self._stop_button.setMinimumWidth(52)
-        self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._stop_button.setStyleSheet(_stop_button_style())
-        self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
-        actions.addWidget(self._stop_button)
-
-        self._close_button = QPushButton("关闭")
-        self._close_button.setObjectName("secondaryButton")
-        self._close_button.setFixedHeight(24)
-        self._close_button.setMinimumWidth(52)
-        self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
-        self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._close_button.setStyleSheet(_close_button_style())
-        self._close_button.clicked.connect(lambda: self.close_clicked.emit(self.key))
-        actions.addWidget(self._close_button)
-        root.addLayout(actions)
+        # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         for widget in (self._bubble, self._terminal, self._terminal.viewport()):
             widget.installEventFilter(self)
@@ -870,7 +867,15 @@ class DashboardPage(QFrame):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        head.addLayout(card_head("任务画面", "点哪张卡就看哪个任务的实时画面", "list"))
+        head.addWidget(CardGlyph("list"))
+        canvas_title = QLabel("任务画面")
+        canvas_title.setObjectName("panelTitle")
+        head.addWidget(canvas_title)
+        # 只读提示并到标题右侧，不再单独占一行
+        self._canvas_note = QLabel("点哪张卡就看哪个任务 · 画面只读，不能点击或输入")
+        self._canvas_note.setObjectName("cardNote")
+        self._canvas_note.setToolTip("画面只是实时预览，点击和输入都不会传到浏览器；要操作请到对应功能页")
+        head.addWidget(self._canvas_note)
         head.addStretch(1)
         self._frames_button = QPushButton("显示画面")
         self._frames_button.setObjectName("secondaryButton")
@@ -890,25 +895,6 @@ class DashboardPage(QFrame):
         self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._preview.setStyleSheet(_preview_style())
         layout.addWidget(self._preview, 1)
-
-        caption = QHBoxLayout()
-        caption.setSpacing(6)
-        self._preview_name = QLabel("—")
-        self._preview_name.setStyleSheet(
-            "font-size:12px;font-weight:600;color:%s;" % theme.color("muted")
-        )
-        self._preview_detail = QLabel("")
-        self._preview_detail.setStyleSheet(
-            "font-size:11px;color:%s;" % theme.color("subtext")
-        )
-        caption.addWidget(self._preview_name)
-        caption.addStretch(1)
-        caption.addWidget(self._preview_detail)
-        layout.addLayout(caption)
-        # 明确写清楚：这里是只读画面，点不了
-        self._preview_hint = QLabel("画面只读：不能点击或输入；要操作请到对应功能页")
-        self._preview_hint.setObjectName("cardNote")
-        layout.addWidget(self._preview_hint)
 
         self._canvas_empty = QLabel(
             "还没有选中任务：点上面任意一张任务卡，这里就显示它的实时画面"
@@ -943,21 +929,9 @@ class DashboardPage(QFrame):
             self._scaled_signature = None
         has_task = bool(key)
         self._preview.setVisible(has_task)
-        self._preview_name.setVisible(has_task)
-        self._preview_detail.setVisible(has_task)
         self._canvas_empty.setVisible(not has_task)
         if not has_task:
             return
-        now = time.monotonic()
-        total = LOG_BUS.count(key)
-        errors = LOG_BUS.error_count(key)
-        started = self._started_at.get(key)
-        uptime = _format_uptime(now - started) if started else "--:--"
-        self._preview_name.setText(LOG_BUS.label(key) or key)
-        # 原来右下角是个光秃秃的数字，没人看得懂；改成带单位的一行说明。
-        self._preview_detail.setText(
-            "日志 %d 条 · 错误 %d · 运行 %s" % (total, errors, uptime)
-        )
         self._load_frame(key)
 
     def _load_frame(self, key: str) -> None:
@@ -1494,12 +1468,6 @@ class DashboardPage(QFrame):
             "font-size:11px;font-weight:600;color:%s;" % theme.color("subtext")
         )
         self._preview.setStyleSheet(_preview_style())
-        self._preview_name.setStyleSheet(
-            "font-size:12px;font-weight:600;color:%s;" % theme.color("muted")
-        )
-        self._preview_detail.setStyleSheet(
-            "font-size:11px;color:%s;" % theme.color("subtext")
-        )
         self._side_terminal.setStyleSheet(
             "QTextBrowser#dashboardTerminal{background:%s;border:none;padding:8px;}"
             % _terminal_bg()
