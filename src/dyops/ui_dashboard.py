@@ -18,7 +18,7 @@ import time
 from PySide6.QtCore import (
     QEvent, QObject, QRunnable, QSettings, QThreadPool, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QFont, QGuiApplication, QImage, QPixmap
+from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
@@ -166,7 +166,8 @@ def _close_button_style(dim: bool = False) -> str:
         fg = "rgba(148,163,184,0.55)" if dark else "rgba(100,123,153,0.55)"
     return (
         "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:0 7px;}"
+        "border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:0 7px;"
+        "min-height:18px;max-height:18px;}"
         "QPushButton:hover{color:%s;border-color:rgba(148,163,184,0.5);}"
         % (fg, bg, theme.color("text"))
     )
@@ -181,7 +182,8 @@ def _pause_button_style() -> str:
     hover = "rgba(180,83,9,0.30)" if dark else "rgba(169,96,10,0.16)"
     return (
         "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid %s;border-radius:6px;padding:0 6px;}"
+        "border:1px solid %s;border-radius:6px;padding:0 6px;"
+        "min-height:18px;max-height:18px;}"
         "QPushButton:hover{background:%s;}"
         % (fg, bg, border, hover)
     )
@@ -195,7 +197,8 @@ def _stop_button_style() -> str:
     border = "rgba(248,113,113,0.45)" if dark else "rgba(192,57,43,0.35)"
     return (
         "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid %s;border-radius:6px;padding:0 7px;}"
+        "border:1px solid %s;border-radius:6px;padding:0 7px;"
+        "min-height:18px;max-height:18px;}"
         "QPushButton:hover{background:%s;}"
         % (fg, bg, border, "rgba(153,27,27,0.38)" if dark else "rgba(192,57,43,0.18)")
     )
@@ -220,10 +223,12 @@ def _side_head_style() -> str:
 
 
 def _preview_style() -> str:
+    # 底色用页面底色而不是近黑：画面按比例完整显示，多出来的边和面板同色，
+    # 不会像黑边那样扎眼（真正避免裁切）。
     return (
         "QLabel{background:%s;color:%s;border:1px solid %s;"
         "border-radius:6px;font-size:11px;}"
-        % (_appearance_bg(), theme.color("muted"), theme.color("card_border"))
+        % (theme.color("bg"), theme.color("muted"), theme.color("card_border"))
     )
 
 
@@ -375,9 +380,12 @@ class TaskCard(QFrame):
         self._rendered_version = -1
 
         self.setObjectName("taskCard")
-        self.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
+        self.setFixedWidth(CARD_WIDTH)
+        self.setMinimumHeight(CARD_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._build()
+        # 高度按内容算：150% 缩放时字体变大，写死 208 会把轨迹气泡压成只剩一行
+        self.setFixedHeight(max(CARD_HEIGHT, self.sizeHint().height()))
         self._apply_style()
 
     # ---------------------------------------------------------------- 构造
@@ -411,31 +419,31 @@ class TaskCard(QFrame):
         # 动作按钮：缩小后贴在标题右侧，不再单占一行
         self._pause_button = QPushButton("暂停")
         self._pause_button.setObjectName("secondaryButton")
-        self._pause_button.setFixedHeight(18)
-        self._pause_button.setMinimumWidth(38)
+        self._pause_button.setFixedHeight(20)
+        self._pause_button.setMinimumWidth(40)
         self._pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pause_button.setStyleSheet(_pause_button_style())
         self._pause_button.clicked.connect(lambda: self.pause_clicked.emit(self.key))
-        top.addWidget(self._pause_button)
+        top.addWidget(self._pause_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._stop_button = QPushButton("停止")
         self._stop_button.setObjectName("secondaryButton")
-        self._stop_button.setFixedHeight(18)
-        self._stop_button.setMinimumWidth(38)
+        self._stop_button.setFixedHeight(20)
+        self._stop_button.setMinimumWidth(40)
         self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_button.setStyleSheet(_stop_button_style())
         self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
-        top.addWidget(self._stop_button)
+        top.addWidget(self._stop_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._close_button = QPushButton("关闭")
         self._close_button.setObjectName("secondaryButton")
-        self._close_button.setFixedHeight(18)
-        self._close_button.setMinimumWidth(38)
+        self._close_button.setFixedHeight(20)
+        self._close_button.setMinimumWidth(40)
         self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
         self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_button.setStyleSheet(_close_button_style())
         self._close_button.clicked.connect(lambda: self.close_clicked.emit(self.key))
-        top.addWidget(self._close_button)
+        top.addWidget(self._close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(top)
 
         # ② 细分隔线：把标题和内容分开，卡片层次更清楚
@@ -486,6 +494,14 @@ class TaskCard(QFrame):
         head.addWidget(self._make_label("双击放大", 9, 400, theme.color("muted")))
         bubble_layout.addLayout(head)
         self._terminal = _TerminalView(7.0)
+        # 文本视图的内容高度会顶起 sizeHint，卡片高度就失控了；这里让它"不参与撑高"
+        self._terminal.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        # 按当前字体实测行高，保证 3 条轨迹在任何缩放比例下都完整露出来
+        line_height = QFontMetrics(self._terminal.font()).lineSpacing()
+        self._terminal.setMinimumHeight(line_height * CARD_LINES + 6)
+        self._bubble.setMinimumHeight(
+            max(BUBBLE_HEIGHT, line_height * CARD_LINES + 34)
+        )
         bubble_layout.addWidget(self._terminal, 1)
         root.addWidget(self._bubble, 1)
 
@@ -1247,6 +1263,9 @@ class DashboardPage(QFrame):
         self._order.append(key)
         # 插到 stretch 之前，保持左对齐
         self._card_row.insertWidget(self._card_row.count() - 1, card)
+        # 卡片高度是按内容算的（高 DPI 会更高），卡片区跟着长，别把卡裁掉
+        if card.height() + 26 > self._card_area.height():
+            self._card_area.setFixedHeight(card.height() + 26)
         return card
 
     def _dismiss(self, key: str) -> None:
