@@ -279,13 +279,15 @@ class _FrameDecodeJob(QRunnable):
             if not image.isNull():
                 width, height = self._target
                 if width > 0 and height > 0:
-                    # KeepAspectRatio（完整显示）：16:9 的帧塞进更方的预览区时
-                    # 以前用"填满裁边"，左右会被切掉，看着像画面超出屏幕。
+                    # 铺满预览区（不出现空旷的留边），并且**从左上角对齐裁切**：
+                    # 抖音页面左侧是导航、上方是搜索栏，裁掉右边/底部不会丢关键内容；
+                    # 居中裁会把左侧菜单一起切掉（之前就是这样被骂的）。
                     image = image.scaled(
                         width, height,
-                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.SmoothTransformation,
                     )
+                    image = image.copy(0, 0, width, height)
         except Exception:  # noqa: BLE001 - 坏帧不能让"解码中"一直卡住
             image = QImage()
         finally:
@@ -987,14 +989,14 @@ class DashboardPage(QFrame):
         signature = (key, self._frame_version, target.width(), target.height())
         if signature == self._scaled_signature:
             return
-        # 完整显示整帧（等比缩放，不裁切）：画面里每一处都要看得见。
+        # 铺满 + 左上角对齐裁切（和后台解码保持一致）
         filled = self._preview_pixmap.scaled(
             target,
-            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
             Qt.TransformationMode.SmoothTransformation,
         )
         self._preview.setText("")
-        self._preview.setPixmap(filled)
+        self._preview.setPixmap(filled.copy(0, 0, target.width(), target.height()))
         self._scaled_signature = signature
 
     def _on_frame(self, key: str, data: bytes) -> None:
