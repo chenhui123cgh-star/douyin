@@ -453,14 +453,20 @@ class CommentCollectionPage(QWidget):
         self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_table.verticalHeader().hide()
-        self.queue_table.horizontalHeader().setStretchLastSection(False)
-        # 序号同样要放得下三位数，窄了会显示成「12…」
-        # 视频 ID 是 19 位数字，太窄就只剩省略号；链接也给它留够位置
+        header = self.queue_table.horizontalHeader()
+        header.setStretchLastSection(False)
+        # 视频 ID 是 19 位、链接也长：这两列**跟着表格拉伸**（各留 200 起步），
+        # 窗口拉宽就一起变宽，永远不再显示成「7675727048612345…」。
+        header.setMinimumSectionSize(60)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
         self.queue_table.setColumnWidth(0, 46)
-        self.queue_table.setColumnWidth(1, 168)
-        self.queue_table.setColumnWidth(2, 158)
         self.queue_table.setColumnWidth(3, 68)
         self.queue_table.setColumnWidth(4, 60)
+        self.queue_table.setMinimumWidth(46 + 200 + 200 + 68 + 60 + 24)
         self.queue_table.cellDoubleClicked.connect(self._open_queue_video)
         queue_layout.addWidget(self.queue_table)
         bottom.addWidget(queue_panel, 2)
