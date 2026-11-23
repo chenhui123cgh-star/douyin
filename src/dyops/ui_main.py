@@ -1913,6 +1913,8 @@ class MainWindow(QMainWindow):
             self._private_pause.paused.set()
             self.private_message_page.pause_task_button.setText("继续")
             self.private_message_page._set_status("私信任务已暂停；当前发送项会完成回执核验")
+        # 从功能页触发时，大屏卡片上的按钮文字也要跟着变
+        self.dashboard_page.set_task_paused("private", self._private_pause.paused.is_set())
 
     # ------------------------------------------------------------ 自动回复
 
@@ -2054,6 +2056,7 @@ class MainWindow(QMainWindow):
             paused.set()
             self.auto_reply_page.pause_toggle_label(True)
             self.auto_reply_page.append_collection_log("自动回复已暂停；当前这条回复会先做完")
+        self.dashboard_page.set_task_paused("auto_reply", paused.is_set())
 
     def pause_nurture_task(self) -> None:
         """养号暂停/继续：PauseControl 在循环里 checkpoint 处生效，当前这条视频会先看完。"""
@@ -2070,6 +2073,7 @@ class MainWindow(QMainWindow):
             paused.set()
             self.nurture_page.pause_toggle_label(True)
             self.nurture_page.append_collection_log("养号已暂停；当前这条视频会先看完再停")
+        self.dashboard_page.set_task_paused("nurture", paused.is_set())
 
     # ------------------------------------------------------------ 自动养号
 
