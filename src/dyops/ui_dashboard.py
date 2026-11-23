@@ -32,7 +32,7 @@ from .ui_common import PillBadge, card_head, show_floating_toast
 # 卡片尺寸对齐同类产品：300x188，卡内终端气泡 85px，日志侧栏 350px。
 CARD_WIDTH = 320
 # 多了进度条 + 一行说明，卡片给足高度，卡内日志才不会挤成一团
-CARD_HEIGHT = 210
+CARD_HEIGHT = 224
 BUBBLE_HEIGHT = 92
 SIDEBAR_WIDTH = 350
 # 卡内只显示最近几条轨迹，完整轨迹在右侧栏 / 放大后看。
@@ -122,6 +122,37 @@ def _terminal_bg() -> str:
     return "#0b1622" if theme.is_dark() else "#f6f9fc"
 
 
+def _name_pill_style() -> str:
+    """任务名胶囊：浅蓝底 + 品牌蓝字，一眼区分"标题"和"数据"。"""
+    dark = theme.is_dark()
+    bg = "rgba(59,130,246,0.16)" if dark else "#e8f1ff"
+    fg = "#93c5fd" if dark else "#1d4ed8"
+    return (
+        "background:%s;border-radius:8px;padding:3px 9px;"
+        "font-size:13px;font-weight:700;color:%s;" % (bg, fg)
+    )
+
+
+def _divider_color() -> str:
+    return "rgba(148,163,184,0.14)" if theme.is_dark() else "rgba(15,23,42,0.08)"
+
+
+def _bubble_style() -> str:
+    return (
+        "QFrame{background:%s;border:1px solid %s;border-radius:8px;}"
+        % (_terminal_bg(), theme.color("card_border"))
+    )
+
+
+def _state_pill_style(running: bool) -> str:
+    dark = theme.is_dark()
+    if running:
+        bg = "rgba(34,197,94,0.14)" if dark else "#e6f6ee"
+    else:
+        bg = "rgba(148,163,184,0.10)" if dark else "#f1f5f9"
+    return "QFrame{background:%s;border:none;border-radius:10px;}" % bg
+
+
 def _progress_style() -> str:
     accent = theme.color("accent")
     track = "rgba(255,255,255,0.10)" if theme.is_dark() else "rgba(15,23,42,0.10)"
@@ -193,6 +224,18 @@ def _terminal_font(point_size: float) -> QFont:
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setPointSizeF(float(point_size))
     return font
+
+
+_DECODE_POOL: Optional[QThreadPool] = None
+
+
+def _decode_pool() -> QThreadPool:
+    """进程级解码线程池（只建一次）。"""
+    global _DECODE_POOL
+    if _DECODE_POOL is None:
+        _DECODE_POOL = QThreadPool()
+        _DECODE_POOL.setMaxThreadCount(1)
+    return _DECODE_POOL
 
 
 class _FrameDecodeSignals(QObject):
@@ -328,33 +371,39 @@ class TaskCard(QFrame):
     # ---------------------------------------------------------------- 构造
     def _build(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(7)
 
+        # ① 标题行：任务名 + 状态胶囊 + 停止 / 关闭
         top = QHBoxLayout()
         top.setSpacing(6)
         self._name_pill = QLabel(self.label)
         self._name_pill.setMaximumWidth(150)
         self._name_pill.setToolTip(self.label)
-        self._name_pill.setStyleSheet(
-            "background:rgba(148,163,184,0.14);border-radius:9px;"
-            "padding:2px 8px;font-size:12px;font-weight:600;color:%s;"
-            % theme.color("text")
-        )
+        self._name_pill.setStyleSheet(_name_pill_style())
         top.addWidget(self._name_pill)
         top.addStretch(1)
+
+        self._state_pill = QFrame()
+        self._state_pill.setFixedHeight(20)
+        state_layout = QHBoxLayout(self._state_pill)
+        state_layout.setContentsMargins(7, 0, 8, 0)
+        state_layout.setSpacing(4)
+        self._dot = QLabel("●")
+        self._dot.setStyleSheet("font-size:8px;color:%s;" % theme.color("muted"))
         self._state_label = QLabel("空闲")
-        self._state_label.setStyleSheet(
-            "font-size:10px;font-weight:600;color:%s;" % theme.color("muted")
-        )
-        top.addWidget(self._state_label)
-        self._stop_button = QPushButton("■ 停止")
+        state_layout.addWidget(self._dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        state_layout.addWidget(self._state_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self._state_pill)
+
+        self._stop_button = QPushButton("停止")
         self._stop_button.setObjectName("secondaryButton")
         self._stop_button.setFixedHeight(22)
         self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_button.setStyleSheet(_stop_button_style())
         self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
         top.addWidget(self._stop_button)
+
         self._close_button = QPushButton("×")
         self._close_button.setObjectName("secondaryButton")
         self._close_button.setFixedSize(22, 22)
@@ -365,6 +414,13 @@ class TaskCard(QFrame):
         top.addWidget(self._close_button)
         root.addLayout(top)
 
+        # ② 细分隔线：把标题和内容分开，卡片层次更清楚
+        self._divider = QFrame()
+        self._divider.setFixedHeight(1)
+        self._divider.setStyleSheet("background:%s;border:none;" % _divider_color())
+        root.addWidget(self._divider)
+
+        # ③ 指标胶囊
         metrics = QHBoxLayout()
         metrics.setSpacing(4)
         self._log_pill = PillBadge("日志 0", "neutral")
@@ -377,36 +433,50 @@ class TaskCard(QFrame):
         metrics.addStretch(1)
         root.addLayout(metrics)
 
+        # ④ 进度：细条 + 右侧百分比
+        self._progress_row = QWidget()
+        progress_layout = QHBoxLayout(self._progress_row)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(8)
         self._progress = QProgressBar()
         self._progress.setObjectName("taskProgress")
-        self._progress.setFixedHeight(4)
+        self._progress.setFixedHeight(3)
         self._progress.setTextVisible(False)
         self._progress.setRange(0, 100)
-        self._progress.hide()
         self._progress.setStyleSheet(_progress_style())
-        root.addWidget(self._progress)
-
-        self._bubble = QFrame()
-        self._bubble.setFixedHeight(BUBBLE_HEIGHT)
-        self._bubble.setStyleSheet(
-            "QFrame{background:%s;border:1px solid %s;border-radius:6px;}"
-            % (_terminal_bg(), theme.color("card_border"))
+        self._progress_text = QLabel("")
+        self._progress_text.setFixedWidth(64)
+        self._progress_text.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
+        self._progress_text.setStyleSheet(
+            "font-size:10px;font-weight:600;color:%s;" % theme.color("muted")
+        )
+        progress_layout.addWidget(self._progress, 1)
+        progress_layout.addWidget(self._progress_text)
+        self._progress_row.hide()
+        root.addWidget(self._progress_row)
+
+        # ⑤ 卡内轨迹气泡
+        self._bubble = QFrame()
+        self._bubble.setMinimumHeight(BUBBLE_HEIGHT)
+        self._bubble.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._bubble.setStyleSheet(_bubble_style())
         bubble_layout = QVBoxLayout(self._bubble)
-        bubble_layout.setContentsMargins(6, 4, 6, 4)
-        bubble_layout.setSpacing(2)
+        bubble_layout.setContentsMargins(7, 5, 7, 5)
+        bubble_layout.setSpacing(3)
         head = QHBoxLayout()
         head.setSpacing(5)
-        self._dot = QLabel("●")
-        self._dot.setStyleSheet("font-size:8px;color:%s;" % theme.color("muted"))
-        head.addWidget(self._dot)
+        self._bubble_dot = QLabel("●")
+        self._bubble_dot.setStyleSheet("font-size:7px;color:%s;" % theme.color("muted"))
+        head.addWidget(self._bubble_dot)
         head.addWidget(self._make_label("运行轨迹", 9, 600, theme.color("muted")))
         head.addStretch(1)
         head.addWidget(self._make_label("双击放大", 9, 400, theme.color("muted")))
         bubble_layout.addLayout(head)
         self._terminal = _TerminalView(7.0)
         bubble_layout.addWidget(self._terminal, 1)
-        root.addWidget(self._bubble)
+        root.addWidget(self._bubble, 1)
         # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         for widget in (self._bubble, self._terminal, self._terminal.viewport()):
             widget.installEventFilter(self)
@@ -437,9 +507,15 @@ class TaskCard(QFrame):
         return label
 
     def _apply_style(self) -> None:
-        border = theme.color("accent") if self._selected else theme.color("card_border")
+        dark = theme.is_dark()
+        if self._selected:
+            border = theme.color("accent")
+        elif self._running:
+            border = "rgba(74,222,128,0.45)" if dark else "rgba(15,138,95,0.35)"
+        else:
+            border = theme.color("card_border")
         self.setStyleSheet(
-            "QFrame#taskCard{background:%s;border:1px solid %s;border-radius:10px;}"
+            "QFrame#taskCard{background:%s;border:1px solid %s;border-radius:12px;}"
             % (theme.color("card"), border)
         )
 
@@ -472,29 +548,43 @@ class TaskCard(QFrame):
         total = max(0, int(total or 0))
         if total <= 0:
             self._progress.hide()
+            self._progress_row.hide()
             return
+        percent = round(done * 100 / total)
         self._progress.setRange(0, total)
         self._progress.setValue(min(done, total))
-        self._progress.setToolTip("第 %d / 共 %d（%d%%）" % (done, total, round(done * 100 / total)))
+        self._progress.setToolTip("第 %d / 共 %d（%d%%）" % (done, total, percent))
+        self._progress_text.setText("%d/%d · %d%%" % (done, total, percent))
         self._progress.show()
+        self._progress_text.show()
+        self._progress_row.show()
 
     def clear_progress(self) -> None:
         self._progress.hide()
+        self._progress_text.hide()
+        self._progress_row.hide()
         self._progress.setRange(0, 100)
         self._progress.setValue(0)
 
     def _refresh_state(self) -> None:
+        dark = theme.is_dark()
         if self._running:
-            text, color = "● 运行中", theme.color("success")
+            text, color = "运行中", "#4ade80" if dark else "#0f8a5f"
         elif self._total:
-            text, color = "已结束", theme.color("warning") if self._errors else theme.color("muted")
+            text = "已结束"
+            color = ("#fbbf24" if dark else "#a9600a") if self._errors else theme.color("muted")
         else:
             text, color = "空闲", theme.color("muted")
         self._state_label.setText(text)
         self._state_label.setStyleSheet(
-            "font-size:10px;font-weight:600;color:%s;" % color
+            "font-size:10px;font-weight:650;color:%s;" % color
         )
         self._dot.setStyleSheet("font-size:8px;color:%s;" % color)
+        self._state_pill.setStyleSheet(_state_pill_style(self._running))
+        self._bubble_dot.setStyleSheet(
+            "font-size:7px;color:%s;" % (color if self._running else theme.color("muted"))
+        )
+        self._apply_style()
 
     def refresh_stats(self) -> None:
         self._total = LOG_BUS.count(self.key)
@@ -539,16 +629,13 @@ class TaskCard(QFrame):
     def refresh_theme(self) -> None:
         """主题切换：卡片描边、任务名胶囊、气泡底色和日志行颜色都跟着换。"""
         self._apply_style()
-        self._name_pill.setStyleSheet(
-            "background:rgba(148,163,184,0.14);border-radius:9px;"
-            "padding:2px 8px;font-size:12px;font-weight:600;color:%s;"
-            % theme.color("text")
-        )
-        self._bubble.setStyleSheet(
-            "QFrame{background:%s;border:1px solid %s;border-radius:6px;}"
-            % (_terminal_bg(), theme.color("card_border"))
-        )
+        self._name_pill.setStyleSheet(_name_pill_style())
+        self._divider.setStyleSheet("background:%s;border:none;" % _divider_color())
+        self._bubble.setStyleSheet(_bubble_style())
         self._progress.setStyleSheet(_progress_style())
+        self._progress_text.setStyleSheet(
+            "font-size:10px;font-weight:600;color:%s;" % theme.color("muted")
+        )
         self._stop_button.setStyleSheet(_stop_button_style())
         self._close_button.setStyleSheet(_close_button_style(dim=self._running))
         # 指标胶囊是 PillBadge，颜色是内联的：切主题必须自己刷一遍，
@@ -588,8 +675,9 @@ class DashboardPage(QFrame):
         # 异步解码：一次只解一帧，新帧来了覆盖旧的（宁可掉帧也不要堆积）
         self._decode_signals = _FrameDecodeSignals()
         self._decode_signals.done.connect(self._on_decoded)
-        self._decode_pool = QThreadPool(self)
-        self._decode_pool.setMaxThreadCount(1)
+        # 用进程级线程池：每个页面各建一个时，页面销毁会等池里的任务收尾，
+        # 在测试里（事件循环被频繁创建销毁）会撞成死锁。
+        self._decode_pool = _decode_pool()
         self._decode_seq = 0
         self._applied_seq = -1
         self._decode_busy = False
