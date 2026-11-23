@@ -274,14 +274,13 @@ class _FrameDecodeJob(QRunnable):
             if not image.isNull():
                 width, height = self._target
                 if width > 0 and height > 0:
-                    scaled = image.scaled(
+                    # KeepAspectRatio（完整显示）：16:9 的帧塞进更方的预览区时
+                    # 以前用"填满裁边"，左右会被切掉，看着像画面超出屏幕。
+                    image = image.scaled(
                         width, height,
-                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
-                    left = max(0, (scaled.width() - width) // 2)
-                    top = max(0, (scaled.height() - height) // 2)
-                    image = scaled.copy(left, top, width, height)
         except Exception:  # noqa: BLE001 - 坏帧不能让"解码中"一直卡住
             image = QImage()
         finally:
@@ -412,8 +411,8 @@ class TaskCard(QFrame):
         # 动作按钮：缩小后贴在标题右侧，不再单占一行
         self._pause_button = QPushButton("暂停")
         self._pause_button.setObjectName("secondaryButton")
-        self._pause_button.setFixedHeight(20)
-        self._pause_button.setMinimumWidth(42)
+        self._pause_button.setFixedHeight(18)
+        self._pause_button.setMinimumWidth(38)
         self._pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pause_button.setStyleSheet(_pause_button_style())
         self._pause_button.clicked.connect(lambda: self.pause_clicked.emit(self.key))
@@ -421,8 +420,8 @@ class TaskCard(QFrame):
 
         self._stop_button = QPushButton("停止")
         self._stop_button.setObjectName("secondaryButton")
-        self._stop_button.setFixedHeight(20)
-        self._stop_button.setMinimumWidth(42)
+        self._stop_button.setFixedHeight(18)
+        self._stop_button.setMinimumWidth(38)
         self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_button.setStyleSheet(_stop_button_style())
         self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
@@ -430,8 +429,8 @@ class TaskCard(QFrame):
 
         self._close_button = QPushButton("关闭")
         self._close_button.setObjectName("secondaryButton")
-        self._close_button.setFixedHeight(20)
-        self._close_button.setMinimumWidth(42)
+        self._close_button.setFixedHeight(18)
+        self._close_button.setMinimumWidth(38)
         self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
         self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_button.setStyleSheet(_close_button_style())
@@ -444,19 +443,6 @@ class TaskCard(QFrame):
         self._divider.setFixedHeight(1)
         self._divider.setStyleSheet("background:%s;border:none;" % _divider_color())
         root.addWidget(self._divider)
-
-        # ③ 指标胶囊
-        metrics = QHBoxLayout()
-        metrics.setSpacing(4)
-        self._log_pill = PillBadge("日志 0", "neutral")
-        self._error_pill = PillBadge("错误 0", "neutral")
-        self._time_pill = PillBadge("最后 --:--:--", "neutral")
-        self._uptime_pill = PillBadge("运行 00:00", "info")
-        self._uptime_pill.setVisible(False)
-        for pill in (self._log_pill, self._error_pill, self._time_pill, self._uptime_pill):
-            metrics.addWidget(pill)
-        metrics.addStretch(1)
-        root.addLayout(metrics)
 
         # ④ 进度：细条 + 右侧百分比
         self._progress_row = QWidget()
@@ -502,6 +488,19 @@ class TaskCard(QFrame):
         self._terminal = _TerminalView(7.0)
         bubble_layout.addWidget(self._terminal, 1)
         root.addWidget(self._bubble, 1)
+
+        # ③ 指标胶囊：放到「运行轨迹」下面（不再占标题下方那一行）
+        metrics = QHBoxLayout()
+        metrics.setSpacing(4)
+        self._log_pill = PillBadge("日志 0", "neutral")
+        self._error_pill = PillBadge("错误 0", "neutral")
+        self._time_pill = PillBadge("最后 --:--:--", "neutral")
+        self._uptime_pill = PillBadge("运行 00:00", "info")
+        self._uptime_pill.setVisible(False)
+        for pill in (self._log_pill, self._error_pill, self._time_pill, self._uptime_pill):
+            metrics.addWidget(pill)
+        metrics.addStretch(1)
+        root.addLayout(metrics)
         # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         for widget in (self._bubble, self._terminal, self._terminal.viewport()):
@@ -972,16 +971,14 @@ class DashboardPage(QFrame):
         signature = (key, self._frame_version, target.width(), target.height())
         if signature == self._scaled_signature:
             return
-        # 按比例"填满"再居中裁掉多出来的边：避免画面左右两条黑框。
+        # 完整显示整帧（等比缩放，不裁切）：画面里每一处都要看得见。
         filled = self._preview_pixmap.scaled(
             target,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        left = max(0, (filled.width() - target.width()) // 2)
-        top = max(0, (filled.height() - target.height()) // 2)
         self._preview.setText("")
-        self._preview.setPixmap(filled.copy(left, top, target.width(), target.height()))
+        self._preview.setPixmap(filled)
         self._scaled_signature = signature
 
     def _on_frame(self, key: str, data: bytes) -> None:
