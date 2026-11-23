@@ -190,17 +190,26 @@ def _pause_button_style() -> str:
 
 
 def _stop_button_style() -> str:
-    """卡片上的「停止」：红色描边的小方块按钮，和「×」同高同圆角。"""
+    """卡片上的「停止」：红色描边的小方块按钮，和「×」同高同圆角。
+
+    点下去变暗（disabled = 停止中），避免用户以为没点上而反复点。
+    """
     dark = theme.is_dark()
     fg = "#f87171" if dark else "#c0392b"
     bg = "rgba(127,29,29,0.22)" if dark else "rgba(192,57,43,0.10)"
     border = "rgba(248,113,113,0.45)" if dark else "rgba(192,57,43,0.35)"
+    dim_fg = "rgba(248,113,113,0.55)" if dark else "rgba(192,57,43,0.55)"
     return (
         "QPushButton{font-size:10px;font-weight:600;color:%s;background:%s;"
         "border:1px solid %s;border-radius:6px;padding:0 7px;"
         "min-height:18px;max-height:18px;}"
         "QPushButton:hover{background:%s;}"
-        % (fg, bg, border, "rgba(153,27,27,0.38)" if dark else "rgba(192,57,43,0.18)")
+        "QPushButton:disabled{color:%s;border-color:rgba(148,163,184,0.24);}"
+        % (
+            fg, bg, border,
+            "rgba(153,27,27,0.38)" if dark else "rgba(192,57,43,0.18)",
+            dim_fg,
+        )
     )
 
 
@@ -373,6 +382,8 @@ class TaskCard(QFrame):
         # 暂停只管真能暂停的任务（私信 / 自动回复 / 自动养号）
         self._pause_supported = False
         self._paused = False
+        # 已点「停止」、worker 还没退出的中间态：按钮变暗防连点
+        self._stopping = False
         self._total = 0
         self._errors = 0
         self._last = ""
@@ -572,11 +583,18 @@ class TaskCard(QFrame):
         self._refresh_state()
         if not self._running:
             self._paused = False
+        # 新一轮开始 / 这一轮结束，都不该还挂着上一轮的「停止中」
+        self._stopping = False
         self._refresh_actions()
         self._uptime_pill.setVisible(self._running)
         # 运行中显示"运行 mm:ss"，就别再挤一个"最后 hh:mm:ss"——卡片就这么宽，
         # 125% 缩放下四个胶囊会顶出去。
         self._time_pill.setVisible(not self._running)
+
+    def set_stopping(self, stopping: bool) -> None:
+        """点了「停止」但任务还没退干净：停止按钮变「停止中」且不可再点。"""
+        self._stopping = bool(stopping)
+        self._refresh_actions()
 
     def set_pause_supported(self, supported: bool) -> None:
         """这个任务到底有没有暂停能力：没有就不显示「暂停」，不摆假按钮。"""
@@ -588,12 +606,20 @@ class TaskCard(QFrame):
         self._refresh_actions()
 
     def _refresh_actions(self) -> None:
+        stopping = self._stopping and self._running
         self._pause_button.setVisible(self._running and self._pause_supported)
+        self._pause_button.setEnabled(not stopping)
         self._pause_button.setText("继续" if self._paused else "暂停")
         self._pause_button.setToolTip(
             "继续这个任务" if self._paused else "暂停这个任务（当前这一条会先做完）"
         )
         self._stop_button.setVisible(self._running)
+        # 点了停止先给反馈：文字变「停止中」并禁用，否则用户以为没点上，反复点。
+        self._stop_button.setText("停止中" if stopping else "停止")
+        self._stop_button.setEnabled(not stopping)
+        self._stop_button.setToolTip(
+            "正在停止，已提交的这一条会先做完" if stopping else "停止这个任务"
+        )
         # 运行中不给删，但按钮保留并可点：点下去会提示"先停止"，点了没反应才是 bug
         self._close_button.setToolTip(
             "任务运行中不能移除，先点「停止」" if self._running else "从大屏移除这张卡（不影响任务）"
@@ -660,7 +686,10 @@ class TaskCard(QFrame):
 
     def push_entry(self, entry: LogEntry) -> None:
         # 只入队，等批量刷新时再重排：采集期一秒几十条，每行都重排会卡界面。
+        # 版本号必须在这里加：render_terminal 靠它判断"内容变了没有"，
+        # 不加的话第一次渲染之后版本就一直相等，卡内轨迹再也不刷新。
         self._lines.append(entry)
+        self._lines_version += 1
 
     def seed_from_history(self, entries) -> None:
         """从历史里补出卡内气泡（开机回灌的轨迹没有逐条信号可接）。"""
@@ -706,7 +735,9 @@ class TaskCard(QFrame):
         for pill in (self._log_pill, self._error_pill, self._time_pill, self._uptime_pill):
             pill.refresh_theme()
         self._refresh_state()
-        self.render_terminal()
+        # 卡内轨迹的每一行颜色是渲染时写死的内联色，必须强制重画一遍，
+        # 否则切主题后只有外框变了、日志行还是旧配色。
+        self.render_terminal(force=True)
 
 
 class DashboardPage(QFrame):
@@ -753,6 +784,8 @@ class DashboardPage(QFrame):
         # 直到这个任务下次重新启动（那是新的一轮，理应出现）。存进设置，跨重启有效。
         self._dismissed: set = _load_dismissed()
         self._auto_selected = False
+        # 「停止中」兜底定时器：worker 没有按预期退出时，按钮不能永久卡死
+        self._stop_timers: List[QTimer] = []
 
         self._build()
         self._flush_timer = QTimer(self)
@@ -1254,7 +1287,7 @@ class DashboardPage(QFrame):
             return None
         card = TaskCard(key, LOG_BUS.label(key) or key, self._card_host)
         card.clicked.connect(self._select)
-        card.stop_clicked.connect(self.stop_requested.emit)
+        card.stop_clicked.connect(self._request_stop)
         card.pause_clicked.connect(self.pause_requested.emit)
         card.close_clicked.connect(self._dismiss)
         card.zoom_requested.connect(self._open_zoom)
@@ -1269,6 +1302,33 @@ class DashboardPage(QFrame):
         if card.height() + 26 > self._card_area.height():
             self._card_area.setFixedHeight(card.height() + 26)
         return card
+
+    def _request_stop(self, key: str) -> None:
+        """卡片上点「停止」：立刻变成「停止中」，再交给主窗口去停真正的任务。
+
+        以前这里是直接 emit，按钮不变化 —— 用户看着像没点上，会连点好几次。
+        """
+        key = str(key or "")
+        if not self._running.get(key):
+            return
+        card = self._cards.get(key)
+        if card is not None:
+            card.set_stopping(True)
+        self.stop_requested.emit(key)
+        # 兜底：worker 因故没退出（或根本没有 worker）时按钮要能恢复，不能永久卡死
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda k=key, t=timer: self._reset_stopping(k, t))
+        timer.start(20000)
+        self._stop_timers.append(timer)
+
+    def _reset_stopping(self, key: str, timer: QTimer) -> None:
+        if timer in self._stop_timers:
+            self._stop_timers.remove(timer)
+        timer.deleteLater()
+        card = self._cards.get(key)
+        if card is not None and self._running.get(key):
+            card.set_stopping(False)
 
     def _dismiss(self, key: str) -> None:
         key = str(key or "")
