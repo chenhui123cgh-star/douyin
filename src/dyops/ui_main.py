@@ -563,6 +563,7 @@ class MainWindow(QMainWindow):
         # 页面都建好后把各页日志挂到统一总线，并让实况大屏知道有哪几个任务。
         self._register_dashboard_sources()
         self.dashboard_page.stop_requested.connect(self._on_dashboard_stop)
+        self.dashboard_page.pause_requested.connect(self._on_dashboard_pause)
         # 实况大屏的运行状态直接挂在侧边栏菜单右侧（运行中 / 未运行）。
         self.dashboard_page.running_count_changed.connect(self._on_dashboard_running_state)
         self._on_dashboard_running_state(len(self.dashboard_page.running_keys()))
@@ -3523,6 +3524,8 @@ class MainWindow(QMainWindow):
         self.dashboard_page.bind_sources(sources)
         # 大屏上「清空」= 内存 + 库里同一任务的记录一起清，避免重启又冒出来。
         self.dashboard_page.set_log_eraser(self.database.delete_runtime_logs)
+        # 只有这三个任务真有暂停能力，其余任务卡上不显示「暂停」
+        self.dashboard_page.set_pause_keys({"private", "auto_reply", "nurture"})
 
     def _dashboard_key_for(self, surface: object) -> str:
         for key, attr, _label in self._DASHBOARD_SOURCES:
@@ -3533,6 +3536,26 @@ class MainWindow(QMainWindow):
     def _on_dashboard_stop(self, key: str) -> None:
         """大屏卡片上的「停止」：自动回复走自己的槽，其余走主任务槽。"""
         self.stop_current_task("auto_reply" if key == "auto_reply" else "main")
+
+    def _on_dashboard_pause(self, key: str) -> None:
+        """大屏卡片上的「暂停 / 继续」：转发到各任务自己的暂停开关，再把状态回显。"""
+        handlers = {
+            "private": self.pause_private_message_task,
+            "auto_reply": self.pause_auto_reply_task,
+            "nurture": self.pause_nurture_task,
+        }
+        handler = handlers.get(str(key or ""))
+        if handler is None:
+            return
+        handler()
+        control = {
+            "private": self._private_pause,
+            "auto_reply": self._auto_reply_pause,
+            "nurture": self._nurture_pause,
+        }.get(str(key or ""))
+        self.dashboard_page.set_task_paused(
+            key, bool(control is not None and control.paused.is_set())
+        )
 
     def _open_dashboard(self) -> None:
         """状态栏入口：切到实况大屏，优先选中正在跑的那个任务。"""

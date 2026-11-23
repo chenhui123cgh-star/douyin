@@ -226,6 +226,26 @@ class DashboardFrameTests(unittest.TestCase):
             reopened.close()
             reopened.deleteLater()
 
+    def test_pause_button_only_for_pause_capable_tasks(self) -> None:
+        self.page.set_pause_keys({"private"})
+        self.page.set_task_running("private", True)
+        self.page.set_task_running("video", True)
+        private = self.page._cards["private"]
+        video = self.page._cards["video"]
+        self.assertFalse(private._pause_button.isHidden(), "私信任务有暂停，就该显示按钮")
+        self.assertEqual(private._pause_button.text(), "暂停")
+        self.assertTrue(video._pause_button.isHidden(), "视频采集没有暂停，不许摆假按钮")
+
+        got = []
+        self.page.pause_requested.connect(got.append)
+        QTest.mouseClick(private._pause_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(got, ["private"], "卡片暂停要能通知主窗口")
+
+        self.page.set_task_paused("private", True)
+        self.assertEqual(private._pause_button.text(), "继续")
+        self.page.set_task_running("private", False)
+        self.assertTrue(private._pause_button.isHidden(), "任务结束后收起暂停按钮")
+
     def test_progress_bar_follows_page_numbers(self) -> None:
         self.page.set_task_running("video", True)
         self.page.set_task_progress("video", 3, 10)

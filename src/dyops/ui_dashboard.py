@@ -32,8 +32,8 @@ from .ui_common import PillBadge, card_head, show_floating_toast
 # 卡片尺寸对齐同类产品：300x188，卡内终端气泡 85px，日志侧栏 350px。
 CARD_WIDTH = 320
 # 多了进度条 + 一行说明，卡片给足高度，卡内日志才不会挤成一团
-CARD_HEIGHT = 224
-BUBBLE_HEIGHT = 92
+CARD_HEIGHT = 244
+BUBBLE_HEIGHT = 84
 SIDEBAR_WIDTH = 350
 # 卡内只显示最近几条轨迹，完整轨迹在右侧栏 / 放大后看。
 CARD_LINES = 3
@@ -123,14 +123,8 @@ def _terminal_bg() -> str:
 
 
 def _name_pill_style() -> str:
-    """任务名胶囊：浅蓝底 + 品牌蓝字，一眼区分"标题"和"数据"。"""
-    dark = theme.is_dark()
-    bg = "rgba(59,130,246,0.16)" if dark else "#e8f1ff"
-    fg = "#93c5fd" if dark else "#1d4ed8"
-    return (
-        "background:%s;border-radius:8px;padding:3px 9px;"
-        "font-size:13px;font-weight:700;color:%s;" % (bg, fg)
-    )
+    """任务名：小号加粗纯文字（不再用大胶囊，标题不该比内容抢眼）。"""
+    return "font-size:12px;font-weight:700;color:%s;" % theme.color("text")
 
 
 def _divider_color() -> str:
@@ -164,17 +158,32 @@ def _progress_style() -> str:
 
 
 def _close_button_style(dim: bool = False) -> str:
-    """卡片右上角「×」：和「停止」同一套圆角/高度，必须 padding:0（否则字被挤出去）。"""
+    """「关闭」文字按钮：和暂停/停止同宽同高，运行中变暗但仍可点（点了给提示）。"""
     dark = theme.is_dark()
-    bg = "rgba(148,163,184,0.14)" if dark else "rgba(148,163,184,0.10)"
+    bg = "rgba(148,163,184,0.10)" if dark else "rgba(148,163,184,0.08)"
     fg = theme.color("muted")
     if dim:
         fg = "rgba(148,163,184,0.55)" if dark else "rgba(100,123,153,0.55)"
     return (
-        "QPushButton{font-size:12px;font-weight:600;color:%s;background:%s;"
-        "border:1px solid rgba(148,163,184,0.30);border-radius:6px;padding:0;}"
-        "QPushButton:hover{color:%s;border-color:rgba(148,163,184,0.55);}"
+        "QPushButton{font-size:11px;font-weight:600;color:%s;background:%s;"
+        "border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:0 12px;}"
+        "QPushButton:hover{color:%s;border-color:rgba(148,163,184,0.5);}"
         % (fg, bg, theme.color("text"))
+    )
+
+
+def _pause_button_style() -> str:
+    """「暂停 / 继续」：琥珀色描边，和停止（红）、关闭（灰）区分开。"""
+    dark = theme.is_dark()
+    fg = "#fbbf24" if dark else "#a9600a"
+    bg = "rgba(180,83,9,0.16)" if dark else "rgba(169,96,10,0.08)"
+    border = "rgba(251,191,36,0.40)" if dark else "rgba(169,96,10,0.30)"
+    hover = "rgba(180,83,9,0.30)" if dark else "rgba(169,96,10,0.16)"
+    return (
+        "QPushButton{font-size:11px;font-weight:600;color:%s;background:%s;"
+        "border:1px solid %s;border-radius:6px;padding:0 10px;}"
+        "QPushButton:hover{background:%s;}"
+        % (fg, bg, border, hover)
     )
 
 
@@ -345,6 +354,7 @@ class TaskCard(QFrame):
 
     clicked = Signal(str)
     stop_clicked = Signal(str)
+    pause_clicked = Signal(str)
     close_clicked = Signal(str)
     zoom_requested = Signal(str)
 
@@ -354,6 +364,9 @@ class TaskCard(QFrame):
         self.label = str(label or key)
         self._running = False
         self._selected = False
+        # 暂停只管真能暂停的任务（私信 / 自动回复 / 自动养号）
+        self._pause_supported = False
+        self._paused = False
         self._total = 0
         self._errors = 0
         self._last = ""
@@ -374,11 +387,11 @@ class TaskCard(QFrame):
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(7)
 
-        # ① 标题行：任务名 + 状态胶囊 + 停止 / 关闭
+        # ① 标题行：小号任务名 + 状态胶囊（按钮统一放到底部一行）
         top = QHBoxLayout()
         top.setSpacing(6)
         self._name_pill = QLabel(self.label)
-        self._name_pill.setMaximumWidth(150)
+        self._name_pill.setMaximumWidth(160)
         self._name_pill.setToolTip(self.label)
         self._name_pill.setStyleSheet(_name_pill_style())
         top.addWidget(self._name_pill)
@@ -395,23 +408,6 @@ class TaskCard(QFrame):
         state_layout.addWidget(self._dot, 0, Qt.AlignmentFlag.AlignVCenter)
         state_layout.addWidget(self._state_label, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self._state_pill)
-
-        self._stop_button = QPushButton("停止")
-        self._stop_button.setObjectName("secondaryButton")
-        self._stop_button.setFixedHeight(22)
-        self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._stop_button.setStyleSheet(_stop_button_style())
-        self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
-        top.addWidget(self._stop_button)
-
-        self._close_button = QPushButton("×")
-        self._close_button.setObjectName("secondaryButton")
-        self._close_button.setFixedSize(22, 22)
-        self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
-        self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._close_button.setStyleSheet(_close_button_style())
-        self._close_button.clicked.connect(lambda: self.close_clicked.emit(self.key))
-        top.addWidget(self._close_button)
         root.addLayout(top)
 
         # ② 细分隔线：把标题和内容分开，卡片层次更清楚
@@ -477,6 +473,39 @@ class TaskCard(QFrame):
         self._terminal = _TerminalView(7.0)
         bubble_layout.addWidget(self._terminal, 1)
         root.addWidget(self._bubble, 1)
+
+        # ⑥ 动作行：暂停（仅支持暂停的任务）/ 停止（运行中）/ 关闭
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        actions.addStretch(1)
+        self._pause_button = QPushButton("暂停")
+        self._pause_button.setObjectName("secondaryButton")
+        self._pause_button.setFixedHeight(24)
+        self._pause_button.setMinimumWidth(52)
+        self._pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pause_button.setStyleSheet(_pause_button_style())
+        self._pause_button.clicked.connect(lambda: self.pause_clicked.emit(self.key))
+        actions.addWidget(self._pause_button)
+
+        self._stop_button = QPushButton("停止")
+        self._stop_button.setObjectName("secondaryButton")
+        self._stop_button.setFixedHeight(24)
+        self._stop_button.setMinimumWidth(52)
+        self._stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._stop_button.setStyleSheet(_stop_button_style())
+        self._stop_button.clicked.connect(lambda: self.stop_clicked.emit(self.key))
+        actions.addWidget(self._stop_button)
+
+        self._close_button = QPushButton("关闭")
+        self._close_button.setObjectName("secondaryButton")
+        self._close_button.setFixedHeight(24)
+        self._close_button.setMinimumWidth(52)
+        self._close_button.setToolTip("从大屏移除这张卡（不影响任务本身）")
+        self._close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_button.setStyleSheet(_close_button_style())
+        self._close_button.clicked.connect(lambda: self.close_clicked.emit(self.key))
+        actions.addWidget(self._close_button)
+        root.addLayout(actions)
         # 卡内日志气泡是独立的文本框，会吃掉鼠标事件；点它也要能选中这个任务。
         for widget in (self._bubble, self._terminal, self._terminal.viewport()):
             widget.installEventFilter(self)
@@ -527,16 +556,35 @@ class TaskCard(QFrame):
     def set_running(self, running: bool) -> None:
         self._running = bool(running)
         self._refresh_state()
+        if not self._running:
+            self._paused = False
+        self._refresh_actions()
+        self._uptime_pill.setVisible(self._running)
+        # 运行中显示"运行 mm:ss"，就别再挤一个"最后 hh:mm:ss"——卡片就这么宽，
+        # 125% 缩放下四个胶囊会顶出去。
+        self._time_pill.setVisible(not self._running)
+
+    def set_pause_supported(self, supported: bool) -> None:
+        """这个任务到底有没有暂停能力：没有就不显示「暂停」，不摆假按钮。"""
+        self._pause_supported = bool(supported)
+        self._refresh_actions()
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        self._refresh_actions()
+
+    def _refresh_actions(self) -> None:
+        self._pause_button.setVisible(self._running and self._pause_supported)
+        self._pause_button.setText("继续" if self._paused else "暂停")
+        self._pause_button.setToolTip(
+            "继续这个任务" if self._paused else "暂停这个任务（当前这一条会先做完）"
+        )
         self._stop_button.setVisible(self._running)
         # 运行中不给删，但按钮保留并可点：点下去会提示"先停止"，点了没反应才是 bug
         self._close_button.setToolTip(
             "任务运行中不能移除，先点「停止」" if self._running else "从大屏移除这张卡（不影响任务）"
         )
         self._close_button.setStyleSheet(_close_button_style(dim=self._running))
-        self._uptime_pill.setVisible(self._running)
-        # 运行中显示"运行 mm:ss"，就别再挤一个"最后 hh:mm:ss"——卡片就这么宽，
-        # 125% 缩放下四个胶囊会顶出去。
-        self._time_pill.setVisible(not self._running)
 
     def set_uptime(self, seconds: float) -> None:
         """卡片上的运行时长：只看数字就知道这个任务跑了多久。"""
@@ -637,6 +685,7 @@ class TaskCard(QFrame):
             "font-size:10px;font-weight:600;color:%s;" % theme.color("muted")
         )
         self._stop_button.setStyleSheet(_stop_button_style())
+        self._pause_button.setStyleSheet(_pause_button_style())
         self._close_button.setStyleSheet(_close_button_style(dim=self._running))
         # 指标胶囊是 PillBadge，颜色是内联的：切主题必须自己刷一遍，
         # 否则浅色主题下会出现一排黑底胶囊。
@@ -651,12 +700,15 @@ class DashboardPage(QFrame):
 
     stop_requested = Signal(str)
     running_count_changed = Signal(int)
+    pause_requested = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("dashboardPage")
         self._cards: Dict[str, TaskCard] = {}
         self._order: List[str] = []
+        # 有暂停能力的任务键（私信 / 自动回复 / 自动养号），其它任务不显示「暂停」
+        self._pause_keys: set = set()
         self._running: Dict[str, bool] = {}
         self._started_at: Dict[str, float] = {}
         self._current: Optional[str] = None
@@ -1108,6 +1160,17 @@ class DashboardPage(QFrame):
         self._refresh_summary()
         self._apply_filter()
 
+    def set_pause_keys(self, keys) -> None:
+        """告诉大屏哪些任务真有暂停能力（没能力的别摆假按钮）。"""
+        self._pause_keys = {str(key or "") for key in (keys or ())}
+        for key, card in self._cards.items():
+            card.set_pause_supported(key in self._pause_keys)
+
+    def set_task_paused(self, key: str, paused: bool) -> None:
+        card = self._cards.get(str(key or ""))
+        if card is not None:
+            card.set_paused(bool(paused))
+
     def set_task_progress(self, key: str, done: int, total: int) -> None:
         """主窗口定时喂进来的进度（第几个 / 共几个）。"""
         card = self._cards.get(str(key or ""))
@@ -1203,8 +1266,10 @@ class DashboardPage(QFrame):
         card = TaskCard(key, LOG_BUS.label(key) or key, self._card_host)
         card.clicked.connect(self._select)
         card.stop_clicked.connect(self.stop_requested.emit)
+        card.pause_clicked.connect(self.pause_requested.emit)
         card.close_clicked.connect(self._dismiss)
         card.zoom_requested.connect(self._open_zoom)
+        card.set_pause_supported(key in self._pause_keys)
         card.set_running(self._running.get(key, False))
         card.refresh_stats()
         self._cards[key] = card
