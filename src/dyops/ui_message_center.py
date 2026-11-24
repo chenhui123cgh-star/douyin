@@ -375,6 +375,17 @@ class MessageCenterPage(QWidget):
         self._last_poll_error: Dict[str, str] = {}
         # 进入冷却的账号：这期间接口不覆盖它，界面那套检测要接回来，否则会漏推
         self._poll_cooled: Dict[str, float] = {}
+        # 接口轮询的真实健康度：「线程活着」不等于「在读消息」——代理不支持、
+        # 登录态失效、接口改版时会一直报错，这时不能再压着页面检测。
+        # 用布尔标记最近一次是成功还是失败，不用时间戳比较（Windows 时钟分辨率
+        # 会让连续的成功/失败落在同一 tick，时间戳判断会误判成「仍然健康」）。
+        self._poll_healthy: Dict[str, bool] = {}
+        self._poll_ready: set = set()
+        self._poll_resync: set = set()
+        self._poll_started_at = 0.0
+        self._poll_unavailable_noted = False
+        self._dom_empty_streak: Dict[str, int] = {}
+        self._dom_empty_warned: set = set()
         self._shutting_down = False
 
         root = QVBoxLayout(self)
@@ -455,6 +466,11 @@ class MessageCenterPage(QWidget):
 
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll_once)
+        # 接口轮询起不来（凭据解密失败等）时定期重试：只在设置页/刷新账号时试一次，
+        # 失败后就永远不推了，用户只会觉得「有消息但不推送」。
+        self._poll_retry_timer = QTimer(self)
+        self._poll_retry_timer.setSingleShot(True)
+        self._poll_retry_timer.timeout.connect(self._sync_http_monitor)
 
     # ------------------------------------------------------------------ 依赖
     def set_database(self, database) -> None:  # noqa: ANN001
@@ -544,7 +560,20 @@ class MessageCenterPage(QWidget):
         accounts = self._http_accounts_snapshot() if wanted else []
         if not accounts:
             self._stop_http_monitor()
+            self._poll_accounts = []
+            # 有可用账号却拿不到 cookie（凭据读不出来）＝接口轮询根本没跑。
+            # 不提示也不重试的话，推送就永久静默失效了。
+            if wanted and self._usable_accounts():
+                if not self._poll_unavailable_noted:
+                    self._poll_unavailable_noted = True
+                    self._append_footer(
+                        "接口轮询未启动：读取不到账号登录凭据，请检查授权或重新登录"
+                    )
+                if not self._poll_retry_timer.isActive():
+                    self._poll_retry_timer.start(30000)
             return
+        self._poll_unavailable_noted = False
+        self._poll_retry_timer.stop()
         self._poll_accounts = accounts
         if self._poll_thread is not None and self._poll_thread.is_alive():
             return
@@ -568,6 +597,7 @@ class MessageCenterPage(QWidget):
         )
         self._poll_bridge = bridge
         self._poll_thread = thread
+        self._poll_started_at = time.monotonic()
         thread.start()
 
     def _stop_http_monitor(self) -> None:
@@ -638,6 +668,12 @@ class MessageCenterPage(QWidget):
         # 这一轮读成功了：清掉上次的报错记录，下次再出同类错误时还能提示一次
         self._last_poll_error.pop(account_id, None)
         self._poll_cooled.pop(account_id, None)
+        self._poll_healthy[str(account_id)] = True
+        # 启动后（或接口报错恢复后）的第一轮只建基线：否则会把历史会话全推一遍。
+        # 但「新会话」必须在之后真正推送，那是客户第一次私信，最该提醒的一条。
+        first_round = account_id not in self._poll_ready or account_id in self._poll_resync
+        self._poll_ready.add(account_id)
+        self._poll_resync.discard(account_id)
         changed: List[Dict[str, object]] = []
         dirty = False
         ordered = sorted(rows, key=lambda row: -int(row.get("last_at") or 0))
@@ -651,6 +687,11 @@ class MessageCenterPage(QWidget):
             if previous is None:
                 self._poll_seen[key] = current
                 dirty = True
+                if first_round or not row.get("last_inbound"):
+                    continue
+                # 新出现的会话 + 最后一条是客户发的 = 新客户来私信，要推。
+                text = str(row.get("last_text") or "").strip() or self._kind_label(row.get("last_kind"))
+                changed.append({"name": self._peer_name(row), "snippet": text, "unread": 1})
                 continue
             if current == previous:
                 continue
@@ -668,6 +709,12 @@ class MessageCenterPage(QWidget):
             self._notify(account_id, changed, from_poll=True)
 
     def _on_poll_error(self, account_id: str, message: str) -> None:
+        if account_id:
+            account_id = str(account_id)
+            self._poll_healthy[account_id] = False
+            # 下一轮成功时按「重建基线」处理：报错期间漏掉的消息由页面检测负责推，
+            # 恢复后不要再把同一批消息推第二遍。
+            self._poll_resync.add(account_id)
         text = "接口轮询 {}：{}".format(self._name_of(account_id) if account_id else "全部账号", message)
         if self._last_poll_error.get(account_id) == text:
             return
@@ -686,6 +733,25 @@ class MessageCenterPage(QWidget):
 
     def _poll_cooled_now(self, account_id: str) -> bool:
         return time.monotonic() < self._poll_cooled.get(str(account_id), 0.0)
+
+    def _http_covers_account(self, account_id: str) -> bool:
+        """接口轮询这一轮是否真的在覆盖这个账号。
+
+        线程活着不等于在读消息：代理不支持、登录态失效、接口改版时它会一直报错。
+        以前只看线程是否存活就压掉页面检测，等于接口一坏、全局推送就完全静默。
+        """
+        account_id = str(account_id)
+        thread = self._poll_thread
+        if thread is None or not thread.is_alive():
+            return False
+        if self._poll_cooled_now(account_id):
+            return False
+        last_ok = self._poll_healthy.get(account_id)
+        if last_ok is None:
+            # 还没有任何一轮结果：启动初期给接口一个窗口，避免和页面检测重复推；
+            # 窗口过后仍没成功，说明这条链有问题，页面检测必须接回来。
+            return (time.monotonic() - self._poll_started_at) < 120.0
+        return last_ok
 
     # ------------------------------------------------------------------ 账号
     def _usable_accounts(self) -> List[AccountRecord]:
@@ -993,8 +1059,13 @@ class MessageCenterPage(QWidget):
             )
 
     def _on_conversations(self, account_id: str, rows: List[Dict[str, object]]) -> None:
-        if self._database is None or not rows:
+        if self._database is None:
             return
+        if not rows:
+            self._note_dom_empty(account_id)
+            return
+        self._dom_empty_streak.pop(account_id, None)
+        self._dom_empty_warned.discard(account_id)
         prepared = [
             {
                 "peer_key": str(row.get("name") or ""),
@@ -1042,6 +1113,19 @@ class MessageCenterPage(QWidget):
         if changed:
             self._notify(account_id, changed)
 
+    def _note_dom_empty(self, account_id: str) -> None:
+        """页面连续读不到会话列表时提示一次：未读状态全靠它刷新，读不到就永远不掉。"""
+        streak = self._dom_empty_streak.get(account_id, 0) + 1
+        self._dom_empty_streak[account_id] = streak
+        if streak < 3 or account_id in self._dom_empty_warned:
+            return
+        self._dom_empty_warned.add(account_id)
+        self._append_footer(
+            "{}：连续 {} 次读不到会话列表，未读角标可能不刷新（页面可能改版或登录失效）".format(
+                self._name_of(account_id), streak
+            )
+        )
+
     def _recent_own_texts(self, account_id: str) -> List[str]:
         """最近该账号已确认发出的私信正文；读失败按空处理，不影响推送主流程。"""
         if self._database is None:
@@ -1070,12 +1154,11 @@ class MessageCenterPage(QWidget):
     def _notify(self, account_id: str, changed: List[Dict[str, object]], from_poll: bool = False) -> None:
         if (
             not from_poll
-            and self._http_monitor_running()
-            and not self._poll_cooled_now(account_id)
+            and self._http_covers_account(account_id)
         ):
-            # 接口轮询开着时，推送统一由它发（它知道消息是收到的还是自己发的），
-            # 内嵌页这套按未读数判断的逻辑只负责刷新界面，避免同一条推两次。
-            # 但该账号被限流/掉登录进入冷却时，接口这几分钟不看它，页面检测必须接回来。
+            # 接口轮询确实在这个账号上正常工作时，推送统一由它发（它知道消息是
+            # 收到的还是自己发的），内嵌页这套按未读数判断的逻辑只负责刷新界面，
+            # 避免同一条推两次。接口报错/限流/掉登录时页面检测必须接回来。
             return
         account_name = self._name_of(account_id)
         # 飞书/钉钉的手机通知只显示第一行：把第一会话的真实内容放到首行，
@@ -1149,6 +1232,7 @@ class MessageCenterPage(QWidget):
     def shutdown(self) -> None:
         self._shutting_down = True
         self._poll_timer.stop()
+        self._poll_retry_timer.stop()
         self._stop_http_monitor()
         self._retired_threads.clear()
         for view in list(self._views.values()):

@@ -146,7 +146,10 @@ class ChatEmbedView(QWebEngineView):
         self, callback: Callable[[List[Dict[str, object]]], None]
     ) -> None:
         """读会话列表（昵称/摘要/未读数）。页面没加载好时回调空列表。"""
-        self._row_callbacks.append(callback)
+        # 只保留最新一次请求：浏览器对「同一个标题」不会再发 titleChanged，
+        # 排队的话上一轮的回调永远等不到，下次标题变化时也只会吐出最早那条，
+        # 结果就是数据永远滞后一轮、队列无限长。
+        self._row_callbacks = [callback]
         self.page().runJavaScript(_conversation_script())
 
     def _on_title_changed(self, title: str) -> None:
@@ -200,30 +203,41 @@ def _conversation_script() -> str:
     mapping = {
         "__ROW__": sel("pm.row", "[data-e2e='conversation-item']"),
         "__TITLE__": sel("pm.row_title", "[class~='conversationConversationItemtitle']"),
-        "__SNIPPET__": sel("pm.row_snippet", "[class*='ConversationItemContent']"),
+        "__SNIPPET__": sel("pm.row_snippet", "[class~='ConversationItemHinttextBox'], [class~='ConversationItemDeschintWrapper']"),
         "__UNREAD__": sel("pm.row_unread", "[class*='ConversationItemUnReadCount']"),
     }
     body = ", ".join("{}: {}".format(key, json.dumps(value)) for key, value in mapping.items())
     return (
         "(() => { const S = {" + body + "};"
         " const rows = Array.from(document.querySelectorAll(S.__ROW__) || []).slice(0, 300);"
-        " const out = [];"
+        " let out = [];"
+        " const shown = (node) => {"
+        "   if (!node) { return false; }"
+        "   const box = node.getBoundingClientRect();"
+        "   if (!box || box.width <= 0 || box.height <= 0) { return false; }"
+        "   const css = window.getComputedStyle(node);"
+        "   return css.display !== 'none' && css.visibility !== 'hidden'"
+        "     && !(parseFloat(css.opacity || '1') <= 0);"
+        " };"
         " for (const el of rows) {"
         "   const titleNode = el.querySelector(S.__TITLE__);"
         "   const name = ((titleNode ? titleNode.textContent : '') || '').trim();"
         "   if (!name) { continue; }"
         "   const snippetNode = el.querySelector(S.__SNIPPET__);"
         "   const unreadNode = el.querySelector(S.__UNREAD__);"
+        # 已读之后抖音不会把未读节点移出 DOM，只把它隐藏 / 清空。
+        # 只按「节点存在」判断的话，读过的会话会永远停在未读 1，角标再也掉不下来；
+        # 反过来空节点也会被算成 1。所以必须同时要求「可见 + 真有数字」。
         "   let unread = 0;"
-        "   if (unreadNode) {"
-        "     const matched = ((unreadNode.textContent || '') + '').match(/\\d+/);"
-        "     unread = matched ? parseInt(matched[0], 10) : 1;"
+        "   if (unreadNode && shown(unreadNode)) {"
+        "     const matched = ((unreadNode.textContent || '') + '').trim().match(/\\d+/);"
+        "     if (matched) { unread = parseInt(matched[0], 10); }"
         "   }"
         "   out.push({name: name.slice(0, 60),"
         "             snippet: ((snippetNode ? snippetNode.textContent : '') || '').trim().slice(0, 120),"
         "             unread: unread});"
         " }"
-        " if (out.length > 60) { out = out.slice(0, 60); }"
+        " if (out.length > 60) { out.length = 60; }"
         " try { window.__mcPrevTitle = document.title; document.title = 'MCROWS:' + JSON.stringify(out); }"
         " catch (e) {}"
         " return out.length; })()"

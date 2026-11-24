@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -213,6 +214,32 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
         self.assertNotIn("收到新私信", self.page.footer_label.text())
 
+    def test_http_poll_new_conversation_notifies_after_baseline(self):
+        """新客户第一次私信必须推：以前新会话一律当基线吃掉，最该提醒的一条被静默。"""
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000, cid="c-old")])
+        self.page._on_poll_rows(self.account_id, [
+            self._poll_row("m1", 1000, cid="c-old"),
+            self._poll_row("n1", 2000, text="第一次来问价", cid="c-new"),
+        ])
+        self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_poll_first_round_new_conversation_is_silent(self):
+        """启动后的第一轮只建基线，不能把历史会话一次全推出来。"""
+        self.page._on_poll_rows(self.account_id, [
+            self._poll_row("m1", 1000, cid="c-1"),
+            self._poll_row("m2", 1100, cid="c-2"),
+        ])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_poll_outgoing_new_conversation_is_silent(self):
+        """我方发起的新会话（最后一条是自己发的）不算收到私信。"""
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000, cid="c-old")])
+        self.page._on_poll_rows(self.account_id, [
+            self._poll_row("m1", 1000, cid="c-old"),
+            self._poll_row("n1", 2000, inbound=False, text="您好，需要机票吗", cid="c-new"),
+        ])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
     def test_http_poll_notifies_inbound_message_with_body(self):
         self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000)])
         self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000, text="多少钱")])
@@ -229,7 +256,7 @@ class MessageCenterNotifyTests(unittest.TestCase):
         self.page._on_poll_rows(self.account_id, [self._poll_row("m2", 2000)])
         self.assertEqual(self.page.footer_label.text().count("收到新私信"), 1)
 
-    def test_dom_push_is_silent_while_http_poll_runs(self):
+    def _alive_http(self, healthy: bool = True, started_ago: float = 0.0) -> None:
         class _Alive:
             def is_alive(self):
                 return True
@@ -238,25 +265,55 @@ class MessageCenterNotifyTests(unittest.TestCase):
                 pass
 
         self.page._poll_thread = _Alive()
+        self.page._poll_started_at = time.monotonic() - started_ago
+        if healthy:
+            self.page._poll_healthy[self.account_id] = True
+
+    def test_dom_push_is_silent_while_http_poll_runs(self):
+        self._alive_http()
         self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
         self._feed([{"name": "甲", "snippet": "你好", "unread": 3}])
         self.assertNotIn("收到新私信", self.page.footer_label.text())
 
+    def test_dom_push_resumes_when_http_poll_keeps_failing(self):
+        """线程活着但每轮都报错：不能再压着页面检测，否则全局推送静默。"""
+        self._alive_http()
+        self.page._on_poll_error(self.account_id, "HTTP 502")
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
+        self._feed([{"name": "甲", "snippet": "客户新问题", "unread": 3}])
+        self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_dom_push_resumes_when_http_never_succeeded(self):
+        """启动 2 分钟还没成功过一轮（凭据/代理问题）：让页面检测接手。"""
+        self._alive_http(healthy=False, started_ago=600.0)
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
+        self._feed([{"name": "甲", "snippet": "客户新问题", "unread": 3}])
+        self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_dom_push_stays_silent_during_startup_grace(self):
+        """刚启动的 2 分钟内接口还没回：先别让页面检测跟着推，避免同一条推两次。"""
+        self._alive_http(healthy=False, started_ago=5.0)
+        self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
+        self._feed([{"name": "甲", "snippet": "客户新问题", "unread": 3}])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
+
     def test_dom_push_resumes_while_account_is_cooled(self):
         """接口轮询把某个账号限流冷却时，页面检测必须接回来，否则这几分钟会漏推。"""
-
-        class _Alive:
-            def is_alive(self):
-                return True
-
-            def request_stop(self):
-                pass
-
-        self.page._poll_thread = _Alive()
+        self._alive_http()
         self.page._on_poll_cooled(self.account_id, 300)
         self._feed([{"name": "甲", "snippet": "你好", "unread": 1}])
         self._feed([{"name": "甲", "snippet": "客户新问题", "unread": 3}])
         self.assertIn("收到新私信", self.page.footer_label.text())
+
+    def test_http_recovery_round_does_not_replay_new_conversations(self):
+        """接口报错恢复后第一轮只重建基线，避免和页面检测重复推同一批。"""
+        self.page._on_poll_rows(self.account_id, [self._poll_row("m1", 1000, cid="c-old")])
+        self.page._on_poll_error(self.account_id, "HTTP 502")
+        self.page._on_poll_rows(self.account_id, [
+            self._poll_row("m1", 1000, cid="c-old"),
+            self._poll_row("n1", 2000, cid="c-new"),
+        ])
+        self.assertNotIn("收到新私信", self.page.footer_label.text())
 
     def test_seen_baseline_is_trimmed(self):
         """会话只增不减，基线要按最后活动时间裁剪，不能无限写库。"""

@@ -817,7 +817,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 return failure
             context, page = session
             # 私信这条链路对时延敏感（发送确认有硬超时），画面用低频截图，不开屏幕流。
-            capture_frame("private", page, min_interval=2.0)
+            # 截图点必须放在「页面已经有内容」之后：在这里截到的是还没导航的
+            # about:blank，一张纯白图，大屏从此就停在白屏上（画面只有一帧）。
             correction = self._identity_corrections.pop(account.id, "")
             if correction:
                 progress(correction)
@@ -862,6 +863,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 restriction = self._restricted(page)
                 if restriction:
                     return restriction
+                # 主页已经画出来了：这里补一帧，大屏的私信任务画面才有内容。
+                # 一帧只花几百毫秒，放在等接口之前，不挤占发送确认的时间窗。
+                capture_frame("private", page, min_interval=1.5)
                 profile = self._poll(page, lambda: next((p for p in profiles if identity_matches(p, target)), None), stop, pause)
                 if not profile:
                     return SendOutcome("failed", "主页接口未确认目标 UID/SecUID，已阻止发送")
@@ -895,6 +899,8 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             dialog = self._prepare_dialog(page, stop, pause, progress)
             if not self._poll(page, lambda: self._verify_dialog(dialog, target, page), stop, pause):
                 return self._dialog_failure(dialog, target, progress)
+            # 会话窗口已确认是目标本人：再补一帧，大屏能看到「正在给谁发、发什么」。
+            capture_frame("private", page, min_interval=1.5)
             editor = self._one(dialog.locator(sel("pm.editor")), "消息输入框")
             self._check_gate(page)
             expected = normalize_message(snapshot["message"])
@@ -1015,6 +1021,9 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                         "failed", "面板显示「{}」，消息未送达".format(failure_marker)
                     )
                 else:
+                    # 送出之后截一帧（气泡已经在面板上），这是大屏最有信息量的一帧；
+                    # 截完再关面板，否则下一帧就只剩主页了。
+                    capture_frame("private", page, min_interval=1.5)
                     # Close the conversation first, like the reference tool: the next
                     # target then starts from a clean panel instead of a stale chat.
                     self._close_chat_panel(page, dialog)
