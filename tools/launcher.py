@@ -6,13 +6,14 @@ exe 尾部附加一个 zip（完整 run_app.dist 目录），首次运行解压�
 双击到主界面之间有一段「什么都不显示」的时间（校验 475MB 安装包 + 解压几百个
 文件，实测 30~90 秒）。用户看不到任何反馈就会以为没反应，反复双击。所以这里
 画一个原生 Win32 小窗（纯 ctypes，不带 tkinter 之类的大依赖）：
-「正在运行必备组件，请稍等…」+ 进度条；校验/解压都在 worker 线程里跑，
-窗口一直能刷新、不抢焦点、不占任务栏。
+只显示一句「正在启动中…」+ 一条走动的进度条（不给用户看解压/百分比这类
+技术细节）；校验/解压都在 worker 线程里跑，窗口一直能刷新、不抢焦点、不占任务栏。
 """
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import math
 import os
 import shutil
 import subprocess
@@ -103,12 +104,26 @@ gdi32.CreateFontW.argtypes = [
 ]
 gdi32.SetTextColor.argtypes = [wt.HDC, wt.DWORD]
 gdi32.SetBkMode.argtypes = [wt.HDC, ctypes.c_int]
+gdi32.SetDCBrushColor.argtypes = [wt.HDC, wt.DWORD]
 gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                          wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
 # FillRect / FrameRect / DrawTextW 都在 user32，不在 gdi32（写错会直接 AttributeError）
 user32.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
 user32.FrameRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
 user32.DrawTextW.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.RECT), wt.UINT]
+# 圆角卡片与淡入所需
+gdi32.CreatePen.restype = wt.HGDIOBJ
+gdi32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wt.DWORD]
+gdi32.GetStockObject.restype = wt.HGDIOBJ
+gdi32.GetStockObject.argtypes = [ctypes.c_int]
+gdi32.RoundRect.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                            ctypes.c_int, ctypes.c_int]
+gdi32.CreateRoundRectRgn.restype = wt.HRGN
+gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_int]
+user32.SetWindowRgn.argtypes = [wt.HWND, wt.HRGN, wt.BOOL]
+user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.DWORD, wt.BYTE, wt.DWORD]
+kernel32.GetTickCount64.restype = ctypes.c_ulonglong
 kernel32.GetModuleHandleW.restype = wt.HMODULE
 kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
 kernel32.Sleep.argtypes = [wt.DWORD]
@@ -117,7 +132,11 @@ WS_POPUP = 0x80000000
 WS_VISIBLE = 0x10000000
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+LWA_ALPHA = 0x00000002
+NULL_BRUSH = 5
+DT_CENTER = 0x0001
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 WM_PAINT = 0x000F
@@ -157,28 +176,44 @@ user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 
 
 class _Splash:
-    """无边框进度窗：标题 + 说明 + 进度条，不抢焦点、不在任务栏占位。"""
+    """圆角启动卡片：徽标 + 应用名 + 一句状态 + 光带进度，不抢焦点、不占任务栏。"""
 
-    WIDTH = 430
-    HEIGHT = 140
+    WIDTH = 400
+    HEIGHT = 100
+    RADIUS = 14
+    # COLORREF = 0x00BBGGRR
+    C_BG = 0x00FFFFFF
+    C_BORDER = 0x00E9E4E1
+    C_TITLE = 0x0029231F
+    C_SUB = 0x0099908A
+    C_TRACK = 0x00F4F2F0
+    C_ACCENT = 0x001A6EEB      # #EB6E1A 品牌橙
+    DC_BRUSH = 18
+    PS_SOLID = 0
+    PS_NULL = 5  # PS_NULL 是 5；写 8 会让 CreatePen 失败并回退成默认黑笔
+    CYCLE_MS = 1500
 
     def __init__(self) -> None:
         self.hwnd = None
-        self.text = "正在准备…"
-        self.percent = -1            # < 0 表示「不确定进度」，跑马灯
-        self._offset = 0
+        self.text = "正在启动中"
+        self.percent = -1
+        self._phase = 0.0
+        self._alpha = 0
+        self._t0 = kernel32.GetTickCount64()
         self._proc = WNDPROC(self._on_message)
         self._font_title = gdi32.CreateFontW(
-            -20, 0, 0, 0, 600, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+            -15, 0, 0, 0, 600, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
         )
-        self._font_text = gdi32.CreateFontW(
-            -14, 0, 0, 0, 400, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+        self._font_sub = gdi32.CreateFontW(
+            -12, 0, 0, 0, 400, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
         )
-        self._br_white = gdi32.CreateSolidBrush(0x00FFFFFF)
-        self._br_border = gdi32.CreateSolidBrush(0x00E3E6EB)
-        self._br_accent = gdi32.CreateSolidBrush(0x001A6EEB)
-        self._br_track = gdi32.CreateSolidBrush(0x00EFF1F5)
-        self._br_tip = gdi32.CreateSolidBrush(0x00E8F0FE)
+        self._font_logo = gdi32.CreateFontW(
+            -15, 0, 0, 0, 700, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+        )
+        self._br_white = gdi32.CreateSolidBrush(self.C_BG)
+        self._br_border = gdi32.CreateSolidBrush(self.C_BORDER)
+        self._br_accent = gdi32.CreateSolidBrush(self.C_ACCENT)
+        self._br_track = gdi32.CreateSolidBrush(self.C_TRACK)
 
     # ---------------------------------------------------------------- 生命周期
     def show(self) -> None:
@@ -198,13 +233,19 @@ class _Splash:
         x = max(0, (screen_w - self.WIDTH) // 2)
         y = max(0, int(screen_h * 0.33))
         self.hwnd = user32.CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             WND_CLASS, "抖鲸私信助手", WS_POPUP | WS_VISIBLE,
             x, y, self.WIDTH, self.HEIGHT, None, None, hinst, None,
         )
         if self.hwnd:
+            radius = self.RADIUS * 2
+            region = gdi32.CreateRoundRectRgn(0, 0, self.WIDTH + 1, self.HEIGHT + 1,
+                                              radius, radius)
+            if region:
+                user32.SetWindowRgn(self.hwnd, region, True)
+            user32.SetLayeredWindowAttributes(self.hwnd, 0, 0, LWA_ALPHA)
             user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
-            user32.SetTimer(self.hwnd, 1, 40, None)
+            user32.SetTimer(self.hwnd, 1, 33, None)
 
     def update(self, text: str, percent: int = -1) -> None:
         """worker 线程调用：只改状态 + 请求重绘，绝不在这里碰消息循环。"""
@@ -239,7 +280,8 @@ class _Splash:
             user32.DestroyWindow(self.hwnd)
             self.hwnd = None
         for obj in (self._br_white, self._br_border, self._br_accent,
-                    self._br_track, self._br_tip, self._font_title, self._font_text):
+                    self._br_track, self._font_title, self._font_sub,
+                    self._font_logo):
             try:
                 gdi32.DeleteObject(obj)
             except Exception:  # noqa: BLE001
@@ -252,7 +294,11 @@ class _Splash:
             user32.ValidateRect(hwnd, None)
             return 0
         if msg == WM_TIMER:
-            self._offset = (self._offset + 5) % 100
+            now = kernel32.GetTickCount64()
+            self._phase = ((now - self._t0) % self.CYCLE_MS) / float(self.CYCLE_MS)
+            if self._alpha < 255:
+                self._alpha = min(255, self._alpha + 45)
+                user32.SetLayeredWindowAttributes(hwnd, 0, self._alpha, LWA_ALPHA)
             user32.InvalidateRect(hwnd, None, True)
             return 0
         if msg == WM_APP_CLOSE:
@@ -276,48 +322,90 @@ class _Splash:
             gdi32.SelectObject(mem, bmp)
             full = wt.RECT(0, 0, self.WIDTH, self.HEIGHT)
             user32.FillRect(mem, ctypes.byref(full), self._br_white)
-            user32.FrameRect(mem, ctypes.byref(full), self._br_border)
-            # 顶部 3px 品牌色
-            top = wt.RECT(0, 0, self.WIDTH, 3)
-            user32.FillRect(mem, ctypes.byref(top), self._br_accent)
+
+            # 1px 圆角描边：给白卡片一道浅边，跟桌面分开
+            pen = gdi32.CreatePen(self.PS_SOLID, 1, self.C_BORDER)
+            old_pen = gdi32.SelectObject(mem, pen)
+            old_brush = gdi32.SelectObject(mem, gdi32.GetStockObject(NULL_BRUSH))
+            gdi32.RoundRect(mem, 0, 0, self.WIDTH, self.HEIGHT,
+                            self.RADIUS * 2, self.RADIUS * 2)
+            gdi32.SelectObject(mem, old_brush)
+            gdi32.SelectObject(mem, old_pen)
+            gdi32.DeleteObject(pen)
 
             gdi32.SetBkMode(mem, TRANSPARENT)
-            gdi32.SetTextColor(mem, 0x00140F0A)
+
+            # 徽标：品牌色圆角方块 + 白色「鲸」字
+            null_pen = gdi32.CreatePen(self.PS_NULL, 0, 0)
+            old_pen = gdi32.SelectObject(mem, null_pen)
+            old_brush = gdi32.SelectObject(mem, self._br_accent)
+            gdi32.RoundRect(mem, 20, 22, 50, 52, 20, 20)
+            gdi32.SelectObject(mem, old_brush)
+            gdi32.SelectObject(mem, old_pen)
+            gdi32.DeleteObject(null_pen)
+
+            gdi32.SetTextColor(mem, 0x00FFFFFF)
+            old_font = gdi32.SelectObject(mem, self._font_logo)
+            r = wt.RECT(20, 22, 50, 52)
+            user32.DrawTextW(mem, "鲸", -1, ctypes.byref(r),
+                             DT_CENTER | DT_SINGLELINE | DT_VCENTER)
+            gdi32.SelectObject(mem, old_font)
+
+            gdi32.SetTextColor(mem, self.C_TITLE)
             old_font = gdi32.SelectObject(mem, self._font_title)
-            r = wt.RECT(22, 16, self.WIDTH - 22, 46)
+            r = wt.RECT(62, 18, self.WIDTH - 20, 42)
             user32.DrawTextW(mem, "抖鲸私信助手", -1, ctypes.byref(r),
-                            DT_LEFT | DT_SINGLELINE | DT_VCENTER)
+                             DT_LEFT | DT_SINGLELINE | DT_VCENTER)
             gdi32.SelectObject(mem, old_font)
 
-            gdi32.SetTextColor(mem, 0x0061666E)
-            old_font = gdi32.SelectObject(mem, self._font_text)
-            r = wt.RECT(22, 46, self.WIDTH - 22, 72)
+            gdi32.SetTextColor(mem, self.C_SUB)
+            old_font = gdi32.SelectObject(mem, self._font_sub)
+            r = wt.RECT(62, 42, self.WIDTH - 20, 62)
             user32.DrawTextW(mem, self.text, -1, ctypes.byref(r),
-                            DT_LEFT | DT_SINGLELINE | DT_VCENTER)
-
-            # 进度条 24..W-24 / y 88..98
-            track = wt.RECT(22, 88, self.WIDTH - 22, 98)
-            user32.FillRect(mem, ctypes.byref(track), self._br_track)
-            inner = track.right - track.left
-            if self.percent >= 0:
-                pct = max(0, min(100, self.percent))
-                fill_w = int(inner * pct / 100.0)
-                if fill_w > 0:
-                    fill = wt.RECT(track.left, track.top, track.left + fill_w, track.bottom)
-                    user32.FillRect(mem, ctypes.byref(fill), self._br_accent)
-                note = "%d%%" % pct
-            else:
-                seg = int(inner * 0.28)
-                pos = int((inner - seg) * self._offset / 100.0)
-                fill = wt.RECT(track.left + pos, track.top, track.left + pos + seg, track.bottom)
-                user32.FillRect(mem, ctypes.byref(fill), self._br_accent)
-                note = "请不要关闭，安装完成后会自动打开程序"
-
-            gdi32.SetTextColor(mem, 0x008A909A)
-            r = wt.RECT(22, 104, self.WIDTH - 22, 128)
-            user32.DrawTextW(mem, note, -1, ctypes.byref(r),
-                            DT_RIGHT | DT_SINGLELINE | DT_VCENTER)
+                             DT_LEFT | DT_SINGLELINE | DT_VCENTER)
             gdi32.SelectObject(mem, old_font)
+
+            # 进度：胶囊槽 + 一条两端渐隐的光带横向扫过（无硬边、无跳变）
+            bar_l, bar_r, bar_t, bar_b = 20, self.WIDTH - 20, 74, 82
+            null_pen = gdi32.CreatePen(self.PS_NULL, 0, 0)
+            old_pen = gdi32.SelectObject(mem, null_pen)
+            old_brush = gdi32.SelectObject(mem, self._br_track)
+            gdi32.RoundRect(mem, bar_l, bar_t, bar_r, bar_b, 8, 8)
+            gdi32.SelectObject(mem, old_brush)
+            gdi32.SelectObject(mem, old_pen)
+
+            seg = 120.0
+            start = bar_l - seg + self._phase * ((bar_r - bar_l) + seg)
+            brush = gdi32.GetStockObject(self.DC_BRUSH)
+            old_brush = gdi32.SelectObject(mem, brush)
+            tr, tg, tb = 0xF2, 0xF3, 0xF5          # 槽底色
+            ar, ag, ab = 0xEB, 0x6E, 0x1A          # 品牌橙
+            x = int(start)
+            while x < start + seg:
+                left = max(x, bar_l + 3)
+                right = min(x + 2, bar_r - 3)
+                if right > left:
+                    t = max(0.0, min(1.0, (x + 1 - start) / seg))
+                    # 两端线性渐隐、中段实心，看着像一束光扫过去
+                    if t < 0.22:
+                        k = t / 0.22
+                    elif t > 0.78:
+                        k = (1.0 - t) / 0.22
+                    else:
+                        k = 1.0
+                    k = k ** 0.75
+                    # 扫到槽两端时溶解掉，避免出现被硬切的断口
+                    edge = min(1.0, (left - bar_l) / 18.0, (bar_r - right) / 18.0)
+                    k *= max(0.0, edge)
+                    color = (int(tr + (ar - tr) * k)
+                             | int(tg + (ag - tg) * k) << 8
+                             | int(tb + (ab - tb) * k) << 16)
+                    gdi32.SetDCBrushColor(mem, color)
+                    part = wt.RECT(left, bar_t + 1, right, bar_b - 1)
+                    user32.FillRect(mem, ctypes.byref(part), brush)
+                x += 2
+            gdi32.SelectObject(mem, old_brush)
+            gdi32.DeleteObject(null_pen)
 
             gdi32.BitBlt(hdc, 0, 0, self.WIDTH, self.HEIGHT, mem, 0, 0, 0x00CC0020)
         finally:
@@ -484,7 +572,7 @@ def _run(splash: "_Splash") -> int:
     _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
     target = os.path.join(APP_DIR, MARKER)
 
-    splash.update("正在校验安装包…")
+    splash.update("正在启动中…")
     payload_exe = _find_payload_exe()
     if payload_exe and not _verify_payload(payload_exe):
         _log("refused: payload signature invalid")
@@ -500,7 +588,7 @@ def _run(splash: "_Splash") -> int:
     # 解压只覆盖 payload 里的文件，data 目录不在 payload 里，自动保留。
     need_extract = not os.path.exists(target)
     if not need_extract and payload_exe:
-        splash.update("正在核对版本…")
+        splash.update("正在启动中…")
         need_extract = _payload_version(payload_exe) != _installed_version()
     if need_extract:
         _log("extract needed (first=%s)" % (not os.path.exists(target)))
@@ -515,12 +603,12 @@ def _run(splash: "_Splash") -> int:
                 "你的账号数据、发送记录都不会丢失。",
             )
             return 2
-        splash.update("正在清理残留进程…")
+        splash.update("正在启动中…")
         _kill_orphan_browsers()
-        splash.update("正在解压必需组件…", 0)
+        splash.update("正在启动中…", 0)
         _log("extract start")
         try:
-            _extract(progress=lambda pct: splash.update("正在解压必需组件…", pct))
+            _extract(progress=lambda pct: splash.update("正在启动中…", pct))
         except Exception as error:  # noqa: BLE001 - 失败要让人看得见
             _log("extract failed: {}".format(error))
             splash.hide_soon()
@@ -534,7 +622,7 @@ def _run(splash: "_Splash") -> int:
     if not os.path.exists(target):
         _log("missing target after extract")
         return 1
-    splash.update("正在启动主程序…", 100)
+    splash.update("正在启动中…", 100)
     subprocess.Popen([target], cwd=APP_DIR, close_fds=True)
     _log("launched " + target)
     # 主程序自己还要初始化 Qt/内核（实测 8~18 秒才出窗口），这里多停 1 秒
