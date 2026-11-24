@@ -27,7 +27,7 @@ set "PATH=C:\Users\HP\ccache;%MINGW%;C:\Program Files\python;C:\Program Files\py
 set "PYTHONPATH=%BUILD%\src"
 pushd "%BUILD%"
 if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
-"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=1 --low-memory ^
+"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=4 --low-memory ^
   --enable-plugin=pyside6 ^
   --include-package=dyops --include-package=playwright --include-package=ddddocr --include-package=onnxruntime ^
   --include-package-data=playwright --include-package-data=ddddocr ^
