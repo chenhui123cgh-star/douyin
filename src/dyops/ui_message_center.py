@@ -1309,10 +1309,16 @@ class MessageCenterPage(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt
         super().showEvent(event)
         self._fill_combo()
+        usable = self._usable_accounts()
         if not self._current_id:
-            usable = self._usable_accounts()
             if usable:
                 self._show_account(usable[0].id)
+        elif getattr(self, "_needs_first_compose", False):
+            # 启动预热是在「主窗口还不可见」时把视图建出来的，渲染表面没真正合成过，
+            # 第一次真正显示时走一遍 _show_account：它会 hide/show 强制重新合成一帧，
+            # 否则用户点进来是一片黑（老问题）。
+            self._needs_first_compose = False
+            self._show_account(self._current_id)
         self._start_polling()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt

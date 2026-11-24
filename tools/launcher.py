@@ -1,13 +1,24 @@
 """抖鲸私信助手 自解压启动器。
 
 exe 尾部附加一个 zip（完整 run_app.dist 目录），首次运行解压到
-%LOCALAPPDATA%\抖鲸私信助手\app，之后直接启动 run_app.exe。
+%LOCALAPPDATA%\\抖鲸私信助手\\app，之后直接启动 run_app.exe。
+
+双击到主界面之间有一段「什么都不显示」的时间（校验 475MB 安装包 + 解压几百个
+文件，实测 30~90 秒）。用户看不到任何反馈就会以为没反应，反复双击。所以这里
+画一个原生 Win32 小窗（纯 ctypes，不带 tkinter 之类的大依赖）：
+「正在运行必备组件，请稍等…」+ 进度条；校验/解压都在 worker 线程里跑，
+窗口一直能刷新、不抢焦点、不占任务栏。
 """
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wt
 import os
+import shutil
 import subprocess
 import sys
+import threading
+import time
 import traceback
 import zipfile
 
@@ -46,15 +57,304 @@ def _candidates() -> list:
     return seen
 
 
-def _extract() -> None:
+# ---------------------------------------------------------------- Win32 签名
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+kernel32 = ctypes.windll.kernel32
+
+user32.CreateWindowExW.restype = wt.HWND
+user32.CreateWindowExW.argtypes = [
+    wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID,
+]
+user32.GetDC.restype = wt.HDC
+user32.GetDC.argtypes = [wt.HWND]
+user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.InvalidateRect.argtypes = [wt.HWND, wt.LPVOID, wt.BOOL]
+user32.ValidateRect.argtypes = [wt.HWND, wt.LPVOID]
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, wt.LPVOID]
+user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
+user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
+user32.SetProcessDPIAware.argtypes = []
+
+gdi32.CreateCompatibleDC.restype = wt.HDC
+gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
+gdi32.CreateCompatibleBitmap.restype = wt.HBITMAP
+gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.CreateSolidBrush.restype = wt.HBRUSH
+gdi32.CreateSolidBrush.argtypes = [wt.DWORD]
+gdi32.SelectObject.restype = wt.HGDIOBJ
+gdi32.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wt.HDC]
+gdi32.CreateFontW.restype = wt.HFONT
+gdi32.CreateFontW.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD,
+    wt.DWORD, wt.LPCWSTR,
+]
+gdi32.SetTextColor.argtypes = [wt.HDC, wt.DWORD]
+gdi32.SetBkMode.argtypes = [wt.HDC, ctypes.c_int]
+gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                         wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
+# FillRect / FrameRect / DrawTextW 都在 user32，不在 gdi32（写错会直接 AttributeError）
+user32.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
+user32.FrameRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
+user32.DrawTextW.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.RECT), wt.UINT]
+kernel32.GetModuleHandleW.restype = wt.HMODULE
+kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+kernel32.Sleep.argtypes = [wt.DWORD]
+
+WS_POPUP = 0x80000000
+WS_VISIBLE = 0x10000000
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
+WM_PAINT = 0x000F
+WM_TIMER = 0x0113
+WM_CLOSE = 0x0010
+WM_DESTROY = 0x0002
+WM_APP_CLOSE = 0x8000 + 1
+DT_LEFT = 0x0000
+DT_RIGHT = 0x0002
+DT_SINGLELINE = 0x0020
+DT_VCENTER = 0x0004
+TRANSPARENT = 1
+
+WND_CLASS = "DyopsSetupProgress"
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+
+class WNDCLASSW(ctypes.Structure):
+    """ctypes.wintypes 里没有 WNDCLASSW，自己声明（lpfnWndProc 直接用回调类型）。"""
+
+    _fields_ = [
+        ("style", wt.UINT),
+        ("lpfnWndProc", WNDPROC),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wt.HINSTANCE),
+        ("hIcon", wt.HANDLE),
+        ("hCursor", wt.HANDLE),
+        ("hbrBackground", wt.HBRUSH),
+        ("lpszMenuName", wt.LPCWSTR),
+        ("lpszClassName", wt.LPCWSTR),
+    ]
+
+
+user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+
+
+class _Splash:
+    """无边框进度窗：标题 + 说明 + 进度条，不抢焦点、不在任务栏占位。"""
+
+    WIDTH = 430
+    HEIGHT = 140
+
+    def __init__(self) -> None:
+        self.hwnd = None
+        self.text = "正在准备…"
+        self.percent = -1            # < 0 表示「不确定进度」，跑马灯
+        self._offset = 0
+        self._proc = WNDPROC(self._on_message)
+        self._font_title = gdi32.CreateFontW(
+            -20, 0, 0, 0, 600, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+        )
+        self._font_text = gdi32.CreateFontW(
+            -14, 0, 0, 0, 400, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+        )
+        self._br_white = gdi32.CreateSolidBrush(0x00FFFFFF)
+        self._br_border = gdi32.CreateSolidBrush(0x00E3E6EB)
+        self._br_accent = gdi32.CreateSolidBrush(0x001A6EEB)
+        self._br_track = gdi32.CreateSolidBrush(0x00EFF1F5)
+        self._br_tip = gdi32.CreateSolidBrush(0x00E8F0FE)
+
+    # ---------------------------------------------------------------- 生命周期
+    def show(self) -> None:
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:  # noqa: BLE001 - 老系统没有这个 API
+            pass
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = self._proc
+        wc.hInstance = hinst
+        wc.lpszClassName = WND_CLASS
+        wc.hbrBackground = self._br_white
+        user32.RegisterClassW(ctypes.byref(wc))
+        screen_w = user32.GetSystemMetrics(0)
+        screen_h = user32.GetSystemMetrics(1)
+        x = max(0, (screen_w - self.WIDTH) // 2)
+        y = max(0, int(screen_h * 0.33))
+        self.hwnd = user32.CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WND_CLASS, "抖鲸私信助手", WS_POPUP | WS_VISIBLE,
+            x, y, self.WIDTH, self.HEIGHT, None, None, hinst, None,
+        )
+        if self.hwnd:
+            user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+            user32.SetTimer(self.hwnd, 1, 40, None)
+
+    def update(self, text: str, percent: int = -1) -> None:
+        """worker 线程调用：只改状态 + 请求重绘，绝不在这里碰消息循环。"""
+        self.text = text
+        self.percent = percent
+        if self.hwnd:
+            user32.InvalidateRect(self.hwnd, None, True)
+
+    def pump(self, seconds: float = 0.02) -> None:
+        """主线程心跳：处理窗口消息，worker 干活时窗口保持响应。"""
+        if not self.hwnd:
+            time.sleep(seconds)
+            return
+        msg = wt.MSG()
+        end = time.monotonic() + seconds
+        while True:
+            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+            if time.monotonic() >= end:
+                return
+            kernel32.Sleep(8)
+
+    def hide_soon(self) -> None:
+        """让拥有窗口的线程自己收掉窗口（DestroyWindow 不能跨线程调）。"""
+        if self.hwnd:
+            user32.PostMessageW(self.hwnd, WM_APP_CLOSE, 0, 0)
+
+    def close(self) -> None:
+        if self.hwnd:
+            user32.KillTimer(self.hwnd, 1)
+            user32.DestroyWindow(self.hwnd)
+            self.hwnd = None
+        for obj in (self._br_white, self._br_border, self._br_accent,
+                    self._br_track, self._br_tip, self._font_title, self._font_text):
+            try:
+                gdi32.DeleteObject(obj)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------------------------------------------------------------- 绘制
+    def _on_message(self, hwnd, msg, wparam, lparam):
+        if msg == WM_PAINT:
+            self._paint(hwnd)
+            user32.ValidateRect(hwnd, None)
+            return 0
+        if msg == WM_TIMER:
+            self._offset = (self._offset + 5) % 100
+            user32.InvalidateRect(hwnd, None, True)
+            return 0
+        if msg == WM_APP_CLOSE:
+            user32.KillTimer(hwnd, 1)
+            self.hwnd = None
+            user32.DestroyWindow(hwnd)
+            return 0
+        if msg == WM_CLOSE:
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _paint(self, hwnd) -> None:
+        hdc = user32.GetDC(hwnd)
+        if not hdc:
+            return
+        mem = None
+        bmp = None
+        try:
+            mem = gdi32.CreateCompatibleDC(hdc)
+            bmp = gdi32.CreateCompatibleBitmap(hdc, self.WIDTH, self.HEIGHT)
+            gdi32.SelectObject(mem, bmp)
+            full = wt.RECT(0, 0, self.WIDTH, self.HEIGHT)
+            user32.FillRect(mem, ctypes.byref(full), self._br_white)
+            user32.FrameRect(mem, ctypes.byref(full), self._br_border)
+            # 顶部 3px 品牌色
+            top = wt.RECT(0, 0, self.WIDTH, 3)
+            user32.FillRect(mem, ctypes.byref(top), self._br_accent)
+
+            gdi32.SetBkMode(mem, TRANSPARENT)
+            gdi32.SetTextColor(mem, 0x00140F0A)
+            old_font = gdi32.SelectObject(mem, self._font_title)
+            r = wt.RECT(22, 16, self.WIDTH - 22, 46)
+            user32.DrawTextW(mem, "抖鲸私信助手", -1, ctypes.byref(r),
+                            DT_LEFT | DT_SINGLELINE | DT_VCENTER)
+            gdi32.SelectObject(mem, old_font)
+
+            gdi32.SetTextColor(mem, 0x0061666E)
+            old_font = gdi32.SelectObject(mem, self._font_text)
+            r = wt.RECT(22, 46, self.WIDTH - 22, 72)
+            user32.DrawTextW(mem, self.text, -1, ctypes.byref(r),
+                            DT_LEFT | DT_SINGLELINE | DT_VCENTER)
+
+            # 进度条 24..W-24 / y 88..98
+            track = wt.RECT(22, 88, self.WIDTH - 22, 98)
+            user32.FillRect(mem, ctypes.byref(track), self._br_track)
+            inner = track.right - track.left
+            if self.percent >= 0:
+                pct = max(0, min(100, self.percent))
+                fill_w = int(inner * pct / 100.0)
+                if fill_w > 0:
+                    fill = wt.RECT(track.left, track.top, track.left + fill_w, track.bottom)
+                    user32.FillRect(mem, ctypes.byref(fill), self._br_accent)
+                note = "%d%%" % pct
+            else:
+                seg = int(inner * 0.28)
+                pos = int((inner - seg) * self._offset / 100.0)
+                fill = wt.RECT(track.left + pos, track.top, track.left + pos + seg, track.bottom)
+                user32.FillRect(mem, ctypes.byref(fill), self._br_accent)
+                note = "请不要关闭，安装完成后会自动打开程序"
+
+            gdi32.SetTextColor(mem, 0x008A909A)
+            r = wt.RECT(22, 104, self.WIDTH - 22, 128)
+            user32.DrawTextW(mem, note, -1, ctypes.byref(r),
+                            DT_RIGHT | DT_SINGLELINE | DT_VCENTER)
+            gdi32.SelectObject(mem, old_font)
+
+            gdi32.BitBlt(hdc, 0, 0, self.WIDTH, self.HEIGHT, mem, 0, 0, 0x00CC0020)
+        finally:
+            if bmp:
+                gdi32.DeleteObject(bmp)
+            if mem:
+                gdi32.DeleteDC(mem)
+            user32.ReleaseDC(hwnd, hdc)
+
+
+# ---------------------------------------------------------------- 解压 / 校验
+def _extract(progress=None) -> None:
     os.makedirs(APP_DIR, exist_ok=True)
+    root = os.path.abspath(APP_DIR)
     last_error = None
     for exe in _candidates():
         if not os.path.exists(exe):
             continue
         try:
             with zipfile.ZipFile(exe) as archive:
-                archive.extractall(APP_DIR)
+                infos = archive.infolist()
+                total = sum(info.file_size for info in infos) or 1
+                done = 0
+                for info in infos:
+                    target = os.path.abspath(os.path.join(root, info.filename))
+                    # 防目录穿越：包里的路径必须落在 app 目录内
+                    if target != root and not target.startswith(root + os.sep):
+                        continue
+                    if info.is_dir():
+                        os.makedirs(target, exist_ok=True)
+                        continue
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with archive.open(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1024 * 256)
+                    done += info.file_size
+                    if progress is not None:
+                        progress(min(99, done * 100 // total))
             _log("extracted from " + exe)
             return
         except (zipfile.BadZipFile, OSError) as error:
@@ -174,64 +474,105 @@ def _kill_orphan_browsers() -> None:
 def _alert(title: str, message: str) -> None:
     """noconsole 启动器也要让用户看到提示，否则「双击没反应」无从排查。"""
     try:
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)
+        user32.MessageBoxW(None, message, title, 0x10)
     except Exception:  # noqa: BLE001
         pass
 
 
-def main() -> int:
-    try:
-        _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
-        target = os.path.join(APP_DIR, MARKER)
-        payload_exe = _find_payload_exe()
-        if payload_exe and not _verify_payload(payload_exe):
-            _log("refused: payload signature invalid")
+def _run(splash: "_Splash") -> int:
+    """真正的启动逻辑（跑在 worker 线程里，主线程负责刷新进度窗）。"""
+    _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
+    target = os.path.join(APP_DIR, MARKER)
+
+    splash.update("正在校验安装包…")
+    payload_exe = _find_payload_exe()
+    if payload_exe and not _verify_payload(payload_exe):
+        _log("refused: payload signature invalid")
+        splash.hide_soon()
+        _alert(
+            "文件校验失败",
+            "安装包完整性校验未通过（文件可能被修改或损坏）。\n\n"
+            "请从官方渠道重新下载完整安装包。\n\n"
+            "详细日志：%TEMP%\\dyops_launcher.log",
+        )
+        return 4
+    # 首次运行，或 payload 版本与已解压版本不一致 → 重新解压（升级）。
+    # 解压只覆盖 payload 里的文件，data 目录不在 payload 里，自动保留。
+    need_extract = not os.path.exists(target)
+    if not need_extract and payload_exe:
+        splash.update("正在核对版本…")
+        need_extract = _payload_version(payload_exe) != _installed_version()
+    if need_extract:
+        _log("extract needed (first=%s)" % (not os.path.exists(target)))
+        # 旧版还在跑：不覆盖、不杀进程（杀进程会打断正在发的私信/采集）
+        if _app_running():
+            _log("refused: run_app.exe still running")
+            splash.hide_soon()
             _alert(
-                "文件校验失败",
-                "安装包完整性校验未通过（文件可能被修改或损坏）。\n\n"
-                "请从官方渠道重新下载完整安装包。\n\n"
+                "程序正在运行",
+                "检测到旧版本还在运行。\n\n"
+                "请先用托盘菜单「退出程序」完全退出，再双击本文件更新。\n\n"
+                "你的账号数据、发送记录都不会丢失。",
+            )
+            return 2
+        splash.update("正在清理残留进程…")
+        _kill_orphan_browsers()
+        splash.update("正在解压必需组件…", 0)
+        _log("extract start")
+        try:
+            _extract(progress=lambda pct: splash.update("正在解压必需组件…", pct))
+        except Exception as error:  # noqa: BLE001 - 失败要让人看得见
+            _log("extract failed: {}".format(error))
+            splash.hide_soon()
+            _alert(
+                "更新失败",
+                "文件被占用，无法写入新版本。\n\n"
+                "请在任务管理器里确认没有 run_app.exe / chrome.exe 在跑后重试。\n\n"
                 "详细日志：%TEMP%\\dyops_launcher.log",
             )
-            return 4
-        # 首次运行，或 payload 版本与已解压版本不一致 → 重新解压（升级）。
-        # 解压只覆盖 payload 里的文件，data 目录不在 payload 里，自动保留。
-        need_extract = not os.path.exists(target)
-        if not need_extract and payload_exe:
-            need_extract = _payload_version(payload_exe) != _installed_version()
-        if need_extract:
-            _log("extract needed (first=%s)" % (not os.path.exists(target)))
-            # 旧版还在跑：不覆盖、不杀进程（杀进程会打断正在发的私信/采集）
-            if _app_running():
-                _log("refused: run_app.exe still running")
-                _alert(
-                    "程序正在运行",
-                    "检测到旧版本还在运行。\n\n"
-                    "请先用托盘菜单「退出程序」完全退出，再双击本文件更新。\n\n"
-                    "你的账号数据、发送记录都不会丢失。",
-                )
-                return 2
-            _kill_orphan_browsers()
-            try:
-                _extract()
-            except Exception as error:  # noqa: BLE001 - 失败要让人看得见
-                _log("extract failed: {}".format(error))
-                _alert(
-                    "更新失败",
-                    "文件被占用，无法写入新版本。\n\n"
-                    "请在任务管理器里确认没有 run_app.exe / chrome.exe 在跑后重试。\n\n"
-                    "详细日志：%TEMP%\\dyops_launcher.log",
-                )
-                return 3
-        if not os.path.exists(target):
-            _log("missing target after extract")
-            return 1
-        subprocess.Popen([target], cwd=APP_DIR, close_fds=True)
-        _log("launched " + target)
-        return 0
-    except Exception:  # noqa: BLE001
-        _log(traceback.format_exc())
+            return 3
+    if not os.path.exists(target):
+        _log("missing target after extract")
         return 1
+    splash.update("正在启动主程序…", 100)
+    subprocess.Popen([target], cwd=APP_DIR, close_fds=True)
+    _log("launched " + target)
+    # 主程序自己还要初始化 Qt/内核（实测 8~18 秒才出窗口），这里多停 1 秒
+    # 让「正在启动主程序」被看见，别有 0.1 秒闪一下就没了的突兀感。
+    time.sleep(1.0)
+    return 0
+
+
+def main() -> int:
+    splash = _Splash()
+    try:
+        splash.show()
+    except Exception:  # noqa: BLE001 - 画不出窗口也不能拦住启动
+        _log("splash failed: " + traceback.format_exc().splitlines()[0])
+
+    result = {"code": 1, "done": False}
+
+    def _worker() -> None:
+        try:
+            result["code"] = _run(splash)
+        except Exception:  # noqa: BLE001
+            _log(traceback.format_exc())
+            result["code"] = 1
+        finally:
+            result["done"] = True
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    # 主线程只做一件事：让窗口有响应，直到 worker 收工
+    while not result["done"]:
+        splash.pump(0.03)
+    try:
+        splash.hide_soon()
+        splash.pump(0.05)
+        splash.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return int(result["code"])
 
 
 if __name__ == "__main__":

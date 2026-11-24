@@ -3712,9 +3712,15 @@ class MainWindow(QMainWindow):
     def prewarm_message_center(self, budget_ms: int = 8000) -> None:
         """在窗口还看不见的时候把 WebEngine 初始化掉，避免首次点开消息聚合时重建窗口。
 
-        实测（Qt 6.6.3）：窗口显示后再首次创建 WebEngine 控件，Qt 必须把顶层窗口
-        切成 OpenGL 合成，会重建原生句柄（任务栏按钮跟着闪一下）。把这一步挪到
-        「窗口透明度 0」期间做，用户就看不到重建过程。
+        实测（Qt 6.6.3）：窗口显示之后再第一次创建 WebEngine 控件，Qt 必须把顶层
+        窗口切成 OpenGL 合成，会**销毁并重建原生句柄**——外在表现就是任务栏按钮
+        连着闪、窗口像从任务栏「放大」好几次（用户看到的「小窗口闪好几下」）。
+        所以顺序必须是「先建视图，再 show 窗口」：窗口第一次显示时已经是 OpenGL
+        合成，句柄只创建一次（实测：旧顺序 2 个 HWND，新顺序 1 个）。
+
+        以前用「show + setWindowOpacity(0)」把这步藏起来，实测在打包版上不成立：
+        句柄重建时 WS_EX_LAYERED 会丢，窗口以完全不透明状态直接露出来，再叠上
+        show/重建触发的系统放大动画，就是「闪好几次」的直接来源。
         """
         page = self.message_center_page
         try:
@@ -3726,19 +3732,17 @@ class MainWindow(QMainWindow):
         import time as _time
 
         original = self.stack.currentWidget()
-        was_visible = self.isVisible()
-        self.setWindowOpacity(0.0)
-        if not was_visible:
-            self.show()
-        QApplication.processEvents()
+        # 关键：全程不 show 主窗口，只往还不可见的控件树里塞 WebEngine 视图。
         self.stack.setCurrentWidget(page)
         QApplication.processEvents()
         try:
             page._show_account(usable[0].id)
         except Exception:  # noqa: BLE001
             pass
-        # 只要「视图已经显示过一次」就够：原生窗口重建发生在这一步，
-        # 页面内容可以等用户真正点开时再慢慢加载，不必阻塞启动。
+        # 视图是在窗口不可见时建的，没真正合成过：标记一下，等用户第一次
+        # 打开消息聚合时让它自己重合成一帧（否则会黑屏）。
+        page._needs_first_compose = True
+        # 只要「视图已经建出来」就够，页面内容等用户真正点开时再加载。
         deadline = _time.monotonic() + budget_ms / 1000.0
         settle = 0.0
         while _time.monotonic() < deadline:
