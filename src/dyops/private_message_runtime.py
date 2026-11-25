@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import random
 import sqlite3
+import subprocess
 import threading
 import time
 from typing import Dict
@@ -93,6 +94,13 @@ class PrivateMessageRunner:
     # 等待期间一条都不发，所以不是放宽授权；只是把「失败即停」改成「失败即等」。
     LEASE_RETRY_SECONDS = 60.0
     LEASE_WAIT_SECONDS = 900.0
+    # 单条发送最长允许多久没有返回。实测正常一条 20~90 秒（含 goto、验证、输入），
+    # 超过这个数基本可以确定是页面/连接卡死（Playwright 的 locator 调用没有超时）。
+    SEND_STALL_SECONDS = 480.0
+    # 软停之后再等多久还没解卡，就强制结束无头浏览器把挂起的调用打断。
+    SEND_STALL_KILL_SECONDS = 60.0
+    # 看门狗多久检查一次。
+    STALL_CHECK_INTERVAL = 10.0
 
     def __init__(self, database, credentials, transport, pause=None, rng=None, ticket_check=None):
         self.database = database
@@ -101,6 +109,10 @@ class PrivateMessageRunner:
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
         self.ticket_check = ticket_check
+        # 当前这一条开始发送的时刻（None = 没在发送）。看门狗只看这个，
+        # 配额等待、暂停、重试间隔都不算卡死。
+        self._send_started_at = None
+        self._watchdog_stop = threading.Event()
 
     def _write(self, call, *args, **kwargs):
         """数据库「只读/被锁/忙」这类瞬时错误重试几次；语句本身没执行成功，重试不会重复写入。"""
@@ -173,6 +185,65 @@ class PrivateMessageRunner:
         progress("等待授权超时（{:.0f} 分钟），本次任务停止；已发结果保留".format(budget / 60.0))
         return reason
 
+    def _kill_stalled_browser(self):
+        """只结束 Playwright 起的无头 Chromium，不碰用户自己的浏览器。
+
+        命令行里带 --headless=new 且带 playwright 的才是我们的；用户浏览器没有这两个。
+        """
+        script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            "Where-Object { $_.CommandLine -like '*--headless=new*' -and "
+            "$_.CommandLine -like '*playwright*' } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, timeout=40,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:  # noqa: BLE001 - 杀不掉也要让看门狗正常退出
+            pass
+
+    def _stall_watchdog(self, run_id, stop_event, progress):
+        """盯住单条发送：卡住时既不报错也不推进，先软停、再强制断开浏览器。
+
+        2026-11-24 实测：22:49 那条卡在「重新打开目标聊天」之后，整整 8 小时
+        既不发也不报错——Playwright 的 locator 调用没有超时，页面卡死时线程永久阻塞。
+        配额等待、暂停、重试间隔都不看（只看「正在发送」这段），避免误判。
+        """
+        soft_deadline = None
+        # 用独立的事件退出看门狗：软停时会 set(stop_event)，不能拿它当循环条件，
+        # 否则软停那一刻看门狗自己就退出了，永远走不到后面的「强制断开浏览器」。
+        while not self._watchdog_stop.wait(self.STALL_CHECK_INTERVAL):
+            started = self._send_started_at
+            if started is None:
+                soft_deadline = None
+                continue
+            idle = time.monotonic() - started
+            if soft_deadline is None:
+                if idle < self.SEND_STALL_SECONDS:
+                    continue
+                soft_deadline = time.monotonic()
+                message = (
+                    "当前这条私信已经 {:.0f} 分钟没有响应（浏览器页面疑似卡死），任务已停止。"
+                    "已发送的记录都已保存；重新启动任务会从剩余目标继续。"
+                ).format(idle / 60)
+                progress(message)
+                try:
+                    self._write(self.database.finish_private_message_run, run_id, "stopped", message)
+                except Exception:  # noqa: BLE001 - 写不进去也要继续解卡
+                    pass
+                stop_event.set()
+                continue
+            if time.monotonic() - soft_deadline >= self.SEND_STALL_KILL_SECONDS:
+                if getattr(self.transport, "headless", True):
+                    progress("发送线程仍未恢复，正在强制重启无头浏览器…")
+                    self._kill_stalled_browser()
+                else:
+                    progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
+                return
+
     def run(self, run_id, stop_event, progress):
         # gone/private 是目标侧终态，必须一起计数：缺键会让 counts[state] 抛 KeyError，
         # 一次「用户不存在」就能把整轮任务打断（实测 15 条被连累成 cancelled）。
@@ -206,6 +277,9 @@ class PrivateMessageRunner:
             str((entry.get("snapshot") or {}).get("sender_account_id") or "") for entry in entries
         }
         plan_accounts.discard("")
+        threading.Thread(
+            target=self._stall_watchdog, args=(run_id, stop_event, progress), daemon=True,
+        ).start()
         try:
             with self.transport:
                 for index, entry in enumerate(entries):
@@ -339,6 +413,7 @@ class PrivateMessageRunner:
             final_state, reason = "failed", "任务中断（{}）；已提交项请核实，未提交项保留".format(detail)
             raise
         finally:
+            self._watchdog_stop.set()   # 本轮结束，看门狗收工
             for account_id, storage in getattr(self.transport, "saved_states", {}).items():
                 try:
                     account = self.database.get_account(account_id)
@@ -450,10 +525,15 @@ class PrivateMessageRunner:
                     except Exception:
                         outcome = SendOutcome("needs_human", "账号会话解密失败，请重新登录", halt=True)
                     else:
-                        outcome = self.transport.send(
-                            account, storage, snapshot, before_dispatch,
-                            stop_event, self.pause, progress,
-                        )
+                        # 只把「真正在发」的这段时间交给看门狗，其他的等待都不算卡死。
+                        self._send_started_at = time.monotonic()
+                        try:
+                            outcome = self.transport.send(
+                                account, storage, snapshot, before_dispatch,
+                                stop_event, self.pause, progress,
+                            )
+                        finally:
+                            self._send_started_at = None
                         if outcome.state == "sent" and (not dispatched or not outcome.message_id):
                             outcome = SendOutcome("unknown", "缺少已提交记录或明确的消息回执", halt=True)
             except MessageCancelled:
