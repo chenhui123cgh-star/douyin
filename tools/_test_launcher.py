@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = Path(r"E:/dyops_build/launcher_src/build_out/launcher_new.exe")
+LAUNCHER = Path(r"E:/dyops_build/launcher_src/build_v3/launcher_new.exe")
 KEY = ROOT / "data" / "release_signing_key.pem"
 
 

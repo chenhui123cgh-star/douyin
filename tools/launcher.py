@@ -85,6 +85,18 @@ user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, wt.LPVOID]
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
 user32.SetProcessDPIAware.argtypes = []
+# 等主程序窗口出现用
+ENUM_WND_PROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [ENUM_WND_PROC, wt.LPARAM]
+user32.EnumWindows.restype = wt.BOOL
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindowVisible.restype = wt.BOOL
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetWindowRect.restype = wt.BOOL
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
 
 gdi32.CreateCompatibleDC.restype = wt.HDC
 gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
@@ -140,6 +152,7 @@ DT_CENTER = 0x0001
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 WM_PAINT = 0x000F
+WM_ERASEBKGND = 0x0014
 WM_TIMER = 0x0113
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
@@ -175,87 +188,174 @@ user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 
 
-class _Splash:
-    """圆角启动卡片：徽标 + 应用名 + 一句状态 + 光带进度，不抢焦点、不占任务栏。"""
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD),
+                ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
 
-    WIDTH = 400
-    HEIGHT = 100
-    RADIUS = 14
-    # COLORREF = 0x00BBGGRR
-    C_BG = 0x00FFFFFF
-    C_BORDER = 0x00E9E4E1
-    C_TITLE = 0x0029231F
-    C_SUB = 0x0099908A
-    C_TRACK = 0x00F4F2F0
-    C_ACCENT = 0x001A6EEB      # #EB6E1A 品牌橙
-    DC_BRUSH = 18
+
+class BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte),
+                ("AlphaFormat", ctypes.c_ubyte)]
+
+
+gdi32.CreateDIBSection.restype = wt.HBITMAP
+gdi32.CreateDIBSection.argtypes = [wt.HDC, ctypes.POINTER(BITMAPINFOHEADER), wt.UINT,
+                                   ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD]
+gdi32.Arc.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                      ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+gdi32.SetArcDirection.argtypes = [wt.HDC, ctypes.c_int]
+gdi32.Ellipse.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+user32.UpdateLayeredWindow.argtypes = [wt.HWND, wt.HDC, ctypes.POINTER(wt.POINT),
+                                       ctypes.POINTER(wt.SIZE), wt.HDC,
+                                       ctypes.POINTER(wt.POINT), wt.DWORD,
+                                       ctypes.POINTER(BLENDFUNCTION), wt.DWORD]
+
+
+class _Splash:
+    """底部深色胶囊：半透明卡面 + 软阴影 + 橙色呼吸圆弧。
+
+    分层窗口逐像素 alpha（UpdateLayeredWindow）：圆角与阴影都是我们自己算的
+    alpha 蒙版，所以边缘平滑、没有 1bit 抠图的毛刺；不抢焦点、不占任务栏。
+    """
+
     PS_SOLID = 0
-    PS_NULL = 5  # PS_NULL 是 5；写 8 会让 CreatePen 失败并回退成默认黑笔
-    CYCLE_MS = 1500
+    PS_NULL = 5
+
+    PILL_W = 460
+    PILL_H = 56
+    RADIUS = 28
+    MARGIN = 20                       # 四周留给阴影（必须 > SHADOW_SPREAD）
+    WIDTH = PILL_W + MARGIN * 2
+    HEIGHT = PILL_H + MARGIN * 2
+
+    C_CARD = 0x00262421               # 卡片 #212426
+    C_EDGE = 0x004C4741               # 顶部一道玻璃高光 #41474C
+    C_TEXT = 0x00F5F3F2               # #F2F3F5
+    C_TRACK = 0x00655F59              # 环底 #595F65
+    C_ACCENT = 0x002F7AFF             # 品牌橙 #FF7A2F
+    C_SHADOW = 0x00000000             # 阴影底色（黑）
+    A_CARD = 236                      # 卡片不透明度
+    A_SHADOW = 62                     # 阴影最大不透明度
+    SHADOW_SPREAD = 18.0
 
     def __init__(self) -> None:
         self.hwnd = None
-        self.text = "正在启动中"
+        self.text = "正在启动中，请稍等！"
         self.percent = -1
-        self._phase = 0.0
-        self._alpha = 0
         self._t0 = kernel32.GetTickCount64()
         self._proc = WNDPROC(self._on_message)
-        self._font_title = gdi32.CreateFontW(
-            -15, 0, 0, 0, 600, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
+        self._dc = None
+        self._mem = None
+        self._hbmp = None
+        self._bits = None
+        self._base_pm = b""           # 静态层（渐变/高光/环底/文案）预乘后的像素
+        self._base_raw = b""          # 同一层的未预乘版本，供圆弧局部重绘
+        self._mask = b""
+        self._shape = b""             # 胶囊本体覆盖率，0 = 属于投影区域
+        self._font = gdi32.CreateFontW(
+            -14, 0, 0, 0, 500, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
         )
-        self._font_sub = gdi32.CreateFontW(
-            -12, 0, 0, 0, 400, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
-        )
-        self._font_logo = gdi32.CreateFontW(
-            -15, 0, 0, 0, 700, 0, 0, 0, 0x86, 0, 0, 5, 0, "Microsoft YaHei UI"
-        )
-        self._br_white = gdi32.CreateSolidBrush(self.C_BG)
-        self._br_border = gdi32.CreateSolidBrush(self.C_BORDER)
-        self._br_accent = gdi32.CreateSolidBrush(self.C_ACCENT)
-        self._br_track = gdi32.CreateSolidBrush(self.C_TRACK)
+        self._br_card = gdi32.CreateSolidBrush(self.C_CARD)
+        self._br_edge = gdi32.CreateSolidBrush(self.C_EDGE)
+        self._br_black = gdi32.CreateSolidBrush(self.C_SHADOW)
+        self._pen_ring = gdi32.CreatePen(self.PS_SOLID, 2, self.C_TRACK)
+        self._pen_arc = gdi32.CreatePen(self.PS_SOLID, 2, self.C_ACCENT)
 
     # ---------------------------------------------------------------- 生命周期
     def show(self) -> None:
         try:
             user32.SetProcessDPIAware()
-        except Exception:  # noqa: BLE001 - 老系统没有这个 API
+        except Exception:  # noqa: BLE001
             pass
         hinst = kernel32.GetModuleHandleW(None)
         wc = WNDCLASSW()
         wc.lpfnWndProc = self._proc
         wc.hInstance = hinst
         wc.lpszClassName = WND_CLASS
-        wc.hbrBackground = self._br_white
+        wc.hbrBackground = None
         user32.RegisterClassW(ctypes.byref(wc))
+
         screen_w = user32.GetSystemMetrics(0)
         screen_h = user32.GetSystemMetrics(1)
+        # 屏幕正中：用户要求不要停在"中间偏下"（底部会贴着任务栏，看着像被裁掉）。
         x = max(0, (screen_w - self.WIDTH) // 2)
-        y = max(0, int(screen_h * 0.33))
+        y = max(0, (screen_h - self.HEIGHT) // 2)
         self.hwnd = user32.CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             WND_CLASS, "抖鲸私信助手", WS_POPUP | WS_VISIBLE,
             x, y, self.WIDTH, self.HEIGHT, None, None, hinst, None,
         )
-        if self.hwnd:
-            radius = self.RADIUS * 2
-            region = gdi32.CreateRoundRectRgn(0, 0, self.WIDTH + 1, self.HEIGHT + 1,
-                                              radius, radius)
-            if region:
-                user32.SetWindowRgn(self.hwnd, region, True)
-            user32.SetLayeredWindowAttributes(self.hwnd, 0, 0, LWA_ALPHA)
-            user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
-            user32.SetTimer(self.hwnd, 1, 33, None)
+        if not self.hwnd:
+            return
+        self._init_surface()
+        self._build_mask()
+        self._render()
+        user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        user32.SetTimer(self.hwnd, 1, 33, None)
+
+    def _init_surface(self) -> None:
+        self._dc = user32.GetDC(0)
+        bmi = BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.biWidth = self.WIDTH
+        bmi.biHeight = -self.HEIGHT
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0
+        bits = ctypes.c_void_p()
+        self._hbmp = gdi32.CreateDIBSection(
+            self._dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0
+        )
+        self._bits = bits
+        self._mem = gdi32.CreateCompatibleDC(self._dc)
+        gdi32.SelectObject(self._mem, self._hbmp)
+
+    def _build_mask(self) -> None:
+        """预先算出每个像素的不透明度：胶囊内部实心，外侧一圈软阴影。"""
+        w, h, m = self.WIDTH, self.HEIGHT, self.MARGIN
+        cx, cy = m + self.PILL_W / 2.0, m + self.PILL_H / 2.0
+        hx, hy = self.PILL_W / 2.0 - self.RADIUS, self.PILL_H / 2.0 - self.RADIUS
+        mask = bytearray(w * h)
+        shape = bytearray(w * h)        # 只算胶囊本体的覆盖率，用来把阴影涂成纯黑
+        offsets = (0.25, 0.75)          # 2x2 超采样，圆角边缘才不会有台阶
+        spread = self.SHADOW_SPREAD
+        card = float(self.A_CARD)
+        shadow = float(self.A_SHADOW)
+        radius = float(self.RADIUS)
+        i = 0
+        for y in range(h):
+            for x in range(w):
+                acc = 0.0
+                cover = 0.0
+                for oy in offsets:
+                    dy = abs(y + oy - cy) - hy
+                    dy2 = dy * dy if dy > 0 else 0.0
+                    for ox in offsets:
+                        dx = abs(x + ox - cx) - hx
+                        dx = dx if dx > 0 else 0.0
+                        d = (dx * dx + dy2) ** 0.5 - radius
+                        if d <= 0.0:
+                            acc += card
+                            cover += 1.0
+                        else:
+                            t = d / spread
+                            if t < 1.0:
+                                acc += shadow * (1.0 - t) ** 2.6
+                mask[i] = int(acc / 4.0 + 0.5)
+                shape[i] = int(cover / 4.0 * 255.0 + 0.5)
+                i += 1
+        self._mask = bytes(mask)
+        self._shape = bytes(shape)
 
     def update(self, text: str, percent: int = -1) -> None:
-        """worker 线程调用：只改状态 + 请求重绘，绝不在这里碰消息循环。"""
-        self.text = text
-        self.percent = percent
-        if self.hwnd:
-            user32.InvalidateRect(self.hwnd, None, True)
+        # 文案固定，不给用户看解压/百分比这类技术细节。
+        self.text = "正在启动中，请稍等！"
 
     def pump(self, seconds: float = 0.02) -> None:
-        """主线程心跳：处理窗口消息，worker 干活时窗口保持响应。"""
         if not self.hwnd:
             time.sleep(seconds)
             return
@@ -270,7 +370,6 @@ class _Splash:
             kernel32.Sleep(8)
 
     def hide_soon(self) -> None:
-        """让拥有窗口的线程自己收掉窗口（DestroyWindow 不能跨线程调）。"""
         if self.hwnd:
             user32.PostMessageW(self.hwnd, WM_APP_CLOSE, 0, 0)
 
@@ -279,27 +378,32 @@ class _Splash:
             user32.KillTimer(self.hwnd, 1)
             user32.DestroyWindow(self.hwnd)
             self.hwnd = None
-        for obj in (self._br_white, self._br_border, self._br_accent,
-                    self._br_track, self._font_title, self._font_sub,
-                    self._font_logo):
+        for obj in (self._br_card, self._br_edge, self._br_black,
+                    self._pen_ring, self._pen_arc, self._font):
             try:
                 gdi32.DeleteObject(obj)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            if self._hbmp:
+                gdi32.DeleteObject(self._hbmp)
+            if self._mem:
+                gdi32.DeleteDC(self._mem)
+            if self._dc:
+                user32.ReleaseDC(0, self._dc)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- 绘制
     def _on_message(self, hwnd, msg, wparam, lparam):
         if msg == WM_PAINT:
-            self._paint(hwnd)
+            self._render()
             user32.ValidateRect(hwnd, None)
             return 0
+        if msg == WM_ERASEBKGND:
+            return 1
         if msg == WM_TIMER:
-            now = kernel32.GetTickCount64()
-            self._phase = ((now - self._t0) % self.CYCLE_MS) / float(self.CYCLE_MS)
-            if self._alpha < 255:
-                self._alpha = min(255, self._alpha + 45)
-                user32.SetLayeredWindowAttributes(hwnd, 0, self._alpha, LWA_ALPHA)
-            user32.InvalidateRect(hwnd, None, True)
+            self._render()
             return 0
         if msg == WM_APP_CLOSE:
             user32.KillTimer(hwnd, 1)
@@ -310,110 +414,154 @@ class _Splash:
             return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-    def _paint(self, hwnd) -> None:
-        hdc = user32.GetDC(hwnd)
-        if not hdc:
+    def _arc(self, cx: float, cy: float, radius: float,
+             start_deg: float, sweep_deg: float) -> None:
+        a1 = math.radians(start_deg)
+        a2 = math.radians(start_deg + sweep_deg)
+        x1 = int(round(cx + radius * math.cos(a1)))
+        y1 = int(round(cy + radius * math.sin(a1)))
+        x2 = int(round(cx + radius * math.cos(a2)))
+        y2 = int(round(cy + radius * math.sin(a2)))
+        r = int(radius)
+        gdi32.SetArcDirection(self._mem, 1)      # 顺时针
+        gdi32.Arc(self._mem, int(cx) - r, int(cy) - r, int(cx) + r, int(cy) + r,
+                  x1, y1, x2, y2)
+
+    def _render(self) -> None:
+        """每帧：先铺回预乘好的静态层，只重画会动的圆弧那一小块。"""
+        if not (self.hwnd and self._mem and self._bits):
             return
-        mem = None
-        bmp = None
-        try:
-            mem = gdi32.CreateCompatibleDC(hdc)
-            bmp = gdi32.CreateCompatibleBitmap(hdc, self.WIDTH, self.HEIGHT)
-            gdi32.SelectObject(mem, bmp)
-            full = wt.RECT(0, 0, self.WIDTH, self.HEIGHT)
-            user32.FillRect(mem, ctypes.byref(full), self._br_white)
+        if not self._base_pm:
+            self._build_base()
+        size = self.WIDTH * self.HEIGHT * 4
+        ctypes.memmove(self._bits.value, self._base_pm, size)
+        self._draw_arc()
+        self._submit()
 
-            # 1px 圆角描边：给白卡片一道浅边，跟桌面分开
-            pen = gdi32.CreatePen(self.PS_SOLID, 1, self.C_BORDER)
-            old_pen = gdi32.SelectObject(mem, pen)
-            old_brush = gdi32.SelectObject(mem, gdi32.GetStockObject(NULL_BRUSH))
-            gdi32.RoundRect(mem, 0, 0, self.WIDTH, self.HEIGHT,
-                            self.RADIUS * 2, self.RADIUS * 2)
-            gdi32.SelectObject(mem, old_brush)
-            gdi32.SelectObject(mem, old_pen)
-            gdi32.DeleteObject(pen)
+    def _build_base(self) -> None:
+        """画一次不动的部分（渐变 / 高光 / 环底 / 文案），预乘后缓存。"""
+        mem = self._mem
+        m = self.MARGIN
 
-            gdi32.SetBkMode(mem, TRANSPARENT)
+        # 上浅下深的竖向渐变：形状完全交给 alpha 蒙版表达，避免圆角描边锯齿
+        brush = gdi32.GetStockObject(18)          # DC_BRUSH
+        old_brush = gdi32.SelectObject(mem, brush)
+        t_r, t_g, t_b = 0x2E, 0x31, 0x36          # 顶部 #36312E
+        b_r, b_g, b_b = 0x1B, 0x1D, 0x20          # 底部 #201D1B
+        rows = self.HEIGHT
+        for y in range(rows):
+            k = y / float(rows - 1)
+            gdi32.SetDCBrushColor(mem, (int(t_r + (b_r - t_r) * k)
+                                        | int(t_g + (b_g - t_g) * k) << 8
+                                        | int(t_b + (b_b - t_b) * k) << 16))
+            row = wt.RECT(0, y, self.WIDTH, y + 1)
+            user32.FillRect(mem, ctypes.byref(row), brush)
+        gdi32.SelectObject(mem, old_brush)
 
-            # 徽标：品牌色圆角方块 + 白色「鲸」字
-            null_pen = gdi32.CreatePen(self.PS_NULL, 0, 0)
-            old_pen = gdi32.SelectObject(mem, null_pen)
-            old_brush = gdi32.SelectObject(mem, self._br_accent)
-            gdi32.RoundRect(mem, 20, 22, 50, 52, 20, 20)
-            gdi32.SelectObject(mem, old_brush)
-            gdi32.SelectObject(mem, old_pen)
-            gdi32.DeleteObject(null_pen)
+        # 顶部一道 1px 玻璃高光
+        edge = wt.RECT(m + self.RADIUS, m + 1, m + self.PILL_W - self.RADIUS, m + 2)
+        user32.FillRect(mem, ctypes.byref(edge), self._br_edge)
 
-            gdi32.SetTextColor(mem, 0x00FFFFFF)
-            old_font = gdi32.SelectObject(mem, self._font_logo)
-            r = wt.RECT(20, 22, 50, 52)
-            user32.DrawTextW(mem, "鲸", -1, ctypes.byref(r),
-                             DT_CENTER | DT_SINGLELINE | DT_VCENTER)
-            gdi32.SelectObject(mem, old_font)
+        # 左侧圆环底（圆弧每帧再叠上去）
+        cx = m + 28.0
+        cy = m + self.PILL_H / 2.0
+        radius = 10.0
+        old_pen = gdi32.SelectObject(mem, self._pen_ring)
+        old_brush = gdi32.SelectObject(mem, gdi32.GetStockObject(NULL_BRUSH))
+        gdi32.Ellipse(mem, int(cx - radius), int(cy - radius),
+                      int(cx + radius), int(cy + radius))
+        gdi32.SelectObject(mem, old_brush)
+        gdi32.SelectObject(mem, old_pen)
 
-            gdi32.SetTextColor(mem, self.C_TITLE)
-            old_font = gdi32.SelectObject(mem, self._font_title)
-            r = wt.RECT(62, 18, self.WIDTH - 20, 42)
-            user32.DrawTextW(mem, "抖鲸私信助手", -1, ctypes.byref(r),
-                             DT_LEFT | DT_SINGLELINE | DT_VCENTER)
-            gdi32.SelectObject(mem, old_font)
+        # 文案
+        gdi32.SetBkMode(mem, TRANSPARENT)
+        gdi32.SetTextColor(mem, self.C_TEXT)
+        old_font = gdi32.SelectObject(mem, self._font)
+        r = wt.RECT(m + 58, m, m + self.PILL_W - 24, m + self.PILL_H)
+        user32.DrawTextW(mem, self.text, -1, ctypes.byref(r),
+                         DT_LEFT | DT_SINGLELINE | DT_VCENTER)
+        gdi32.SelectObject(mem, old_font)
 
-            gdi32.SetTextColor(mem, self.C_SUB)
-            old_font = gdi32.SelectObject(mem, self._font_sub)
-            r = wt.RECT(62, 42, self.WIDTH - 20, 62)
-            user32.DrawTextW(mem, self.text, -1, ctypes.byref(r),
-                             DT_LEFT | DT_SINGLELINE | DT_VCENTER)
-            gdi32.SelectObject(mem, old_font)
+        size = self.WIDTH * self.HEIGHT * 4
+        # 圆弧那一小块每帧要从"未预乘"的原样重画，否则会二次预乘、越叠越暗
+        self._base_raw = ctypes.string_at(self._bits.value, size)
+        self._premultiply()
+        self._base_pm = ctypes.string_at(self._bits.value, size)
 
-            # 进度：胶囊槽 + 一条两端渐隐的光带横向扫过（无硬边、无跳变）
-            bar_l, bar_r, bar_t, bar_b = 20, self.WIDTH - 20, 74, 82
-            null_pen = gdi32.CreatePen(self.PS_NULL, 0, 0)
-            old_pen = gdi32.SelectObject(mem, null_pen)
-            old_brush = gdi32.SelectObject(mem, self._br_track)
-            gdi32.RoundRect(mem, bar_l, bar_t, bar_r, bar_b, 8, 8)
-            gdi32.SelectObject(mem, old_brush)
-            gdi32.SelectObject(mem, old_pen)
+    def _draw_arc(self) -> None:
+        m = self.MARGIN
+        cx = m + 28.0
+        cy = m + self.PILL_H / 2.0
+        radius = 10.0
+        pad = 3
+        x0 = int(cx - radius) - pad
+        y0 = int(cy - radius) - pad
+        x1 = int(cx + radius) + pad + 1
+        y1 = int(cy + radius) + pad + 1
+        self._restore_raw(x0, y0, x1, y1)
+        elapsed = kernel32.GetTickCount64() - self._t0
+        start_deg = (elapsed * 0.36) % 360.0
+        sweep = 130.0 + 75.0 * math.sin(elapsed / 1400.0 * 2.0 * math.pi)
+        old_pen = gdi32.SelectObject(self._mem, self._pen_arc)
+        old_brush = gdi32.SelectObject(self._mem, gdi32.GetStockObject(NULL_BRUSH))
+        self._arc(cx, cy, radius, start_deg, sweep)
+        gdi32.SelectObject(self._mem, old_brush)
+        gdi32.SelectObject(self._mem, old_pen)
+        # GDI 画线会把 alpha 写成 0，这块必须重新套蒙版 + 预乘
+        self._premultiply(x0, y0, x1, y1)
 
-            seg = 120.0
-            start = bar_l - seg + self._phase * ((bar_r - bar_l) + seg)
-            brush = gdi32.GetStockObject(self.DC_BRUSH)
-            old_brush = gdi32.SelectObject(mem, brush)
-            tr, tg, tb = 0xF2, 0xF3, 0xF5          # 槽底色
-            ar, ag, ab = 0xEB, 0x6E, 0x1A          # 品牌橙
-            x = int(start)
-            while x < start + seg:
-                left = max(x, bar_l + 3)
-                right = min(x + 2, bar_r - 3)
-                if right > left:
-                    t = max(0.0, min(1.0, (x + 1 - start) / seg))
-                    # 两端线性渐隐、中段实心，看着像一束光扫过去
-                    if t < 0.22:
-                        k = t / 0.22
-                    elif t > 0.78:
-                        k = (1.0 - t) / 0.22
-                    else:
-                        k = 1.0
-                    k = k ** 0.75
-                    # 扫到槽两端时溶解掉，避免出现被硬切的断口
-                    edge = min(1.0, (left - bar_l) / 18.0, (bar_r - right) / 18.0)
-                    k *= max(0.0, edge)
-                    color = (int(tr + (ar - tr) * k)
-                             | int(tg + (ag - tg) * k) << 8
-                             | int(tb + (ab - tb) * k) << 16)
-                    gdi32.SetDCBrushColor(mem, color)
-                    part = wt.RECT(left, bar_t + 1, right, bar_b - 1)
-                    user32.FillRect(mem, ctypes.byref(part), brush)
-                x += 2
-            gdi32.SelectObject(mem, old_brush)
-            gdi32.DeleteObject(null_pen)
+    def _restore_raw(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """把指定矩形从静态层（未预乘版）拷回来。"""
+        base = self._base_raw
+        if not base:
+            return
+        w = self.WIDTH
+        dst = self._bits.value
+        for y in range(y0, y1):
+            off = (y * w + x0) * 4
+            n = (x1 - x0) * 4
+            ctypes.memmove(dst + off, base[off:off + n], n)
 
-            gdi32.BitBlt(hdc, 0, 0, self.WIDTH, self.HEIGHT, mem, 0, 0, 0x00CC0020)
-        finally:
-            if bmp:
-                gdi32.DeleteObject(bmp)
-            if mem:
-                gdi32.DeleteDC(mem)
-            user32.ReleaseDC(hwnd, hdc)
+    def _premultiply(self, x0: int = 0, y0: int = 0,
+                     x1: int = -1, y1: int = -1) -> None:
+        """套 alpha 蒙版并预乘（RGB × alpha）。
+
+        UpdateLayeredWindow 要求源像素已是预乘格式：只改 alpha 不乘 RGB 时，
+        透明区域的颜色会被 DWM 直接加到桌面上，表现为胶囊外一圈灰白矩形。
+        """
+        if x1 < 0:
+            x1 = self.WIDTH
+        if y1 < 0:
+            y1 = self.HEIGHT
+        w = self.WIDTH
+        size = w * self.HEIGHT * 4
+        data = bytearray(ctypes.string_at(self._bits.value, size))
+        mask = self._mask
+        shape = self._shape
+        for y in range(y0, y1):
+            row = y * w
+            for x in range(x0, x1):
+                i = (row + x) * 4
+                a = mask[row + x]
+                if shape[row + x] == 0:
+                    # 投影区：RGB 必须是纯黑，预乘后才是"变暗"而不是"变亮"
+                    data[i] = data[i + 1] = data[i + 2] = 0
+                elif a == 0:
+                    data[i] = data[i + 1] = data[i + 2] = 0
+                elif a != 255:
+                    data[i] = data[i] * a // 255
+                    data[i + 1] = data[i + 1] * a // 255
+                    data[i + 2] = data[i + 2] * a // 255
+                data[i + 3] = a
+        ctypes.memmove(self._bits.value, bytes(data), size)
+
+    def _submit(self) -> None:
+        blend = BLENDFUNCTION(0, 0, 255, 1)
+        pt_src = wt.POINT(0, 0)
+        sz = wt.SIZE(self.WIDTH, self.HEIGHT)
+        user32.UpdateLayeredWindow(self.hwnd, None, None, ctypes.byref(sz),
+                                   self._mem, ctypes.byref(pt_src), 0,
+                                   ctypes.byref(blend), 2)
 
 
 # ---------------------------------------------------------------- 解压 / 校验
@@ -474,8 +622,11 @@ def _verify_payload(exe: str) -> bool:
         import base64
         import hashlib
 
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    except Exception as error:  # noqa: BLE001 - 缺少密码库时按失败处理，不能放行
+        # 只用本地纯 Python 的 Ed25519 验签：不引入 cryptography 整条依赖链，
+        # 打包时少编译 70 多个 C 模块（本机 8GB 内存下这部分要 20 分钟以上）。
+        # 等价性由 tools/_test_ed25519.py 对 cryptography 做差分测试保证。
+        from ed25519_pure import verify as _ed25519_verify
+    except Exception as error:  # noqa: BLE001 - 缺少验签实现时按失败处理，不能放行
         _log("verify import failed: {}".format(error))
         return False
     try:
@@ -489,8 +640,13 @@ def _verify_payload(exe: str) -> bool:
         _log("signature read failed: {}".format(error))
         return False
     try:
-        public_key = Ed25519PublicKey.from_public_bytes(base64.b64decode(PUBLIC_KEY_B64))
-        public_key.verify(base64.b64decode(signature), hashlib.sha256(payload).digest())
+        if not _ed25519_verify(
+            base64.b64decode(PUBLIC_KEY_B64),
+            base64.b64decode(signature),
+            hashlib.sha256(payload).digest(),
+        ):
+            _log("payload signature invalid: digest mismatch")
+            return False
         _log("payload signature ok")
         return True
     except Exception as error:  # noqa: BLE001 - 验签失败不放行
@@ -567,6 +723,75 @@ def _alert(title: str, message: str) -> None:
         pass
 
 
+WM_GETTEXT = 0x000D
+user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t,
+                                       ctypes.c_void_p, wt.UINT, wt.UINT,
+                                       ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+
+
+def _window_title(hwnd, limit: int = 64) -> str:
+    """读窗口标题，带 30ms 超时。
+
+    直接 GetWindowTextW 会跨线程发消息：对方 UI 线程卡住时，调用方会被
+    一直挂到对方恢复（实测 30~60 秒），启动提示跟着冻住。这里超时就放弃。
+    """
+    buffer = ctypes.create_unicode_buffer(limit)
+    out = ctypes.c_size_t(0)
+    ok = user32.SendMessageTimeoutW(
+        hwnd, WM_GETTEXT, limit, ctypes.cast(buffer, ctypes.c_void_p),
+        0x0001 | 0x0002,      # SMTO_BLOCK | SMTO_ABORTIFHUNG
+        30, ctypes.byref(out),
+    )
+    return buffer.value if ok else ""
+
+
+def _main_window_shown(splash, pid: int = 0) -> bool:
+    """主程序自己的大窗口是否已经可见（决定什么时候收起启动提示）。
+
+    优先认我们自己拉起来的那个进程号，标题匹配只作兜底。
+    """
+    found = []
+
+    def callback(hwnd, _lparam):
+        try:
+            if hwnd == splash.hwnd or not user32.IsWindowVisible(hwnd):
+                return True
+            rect = wt.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            if rect.right - rect.left < 300 or rect.bottom - rect.top < 250:
+                return True
+            owner = wt.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if pid and owner.value == pid:
+                found.append(hwnd)
+                return True
+            if _window_title(hwnd) == "抖鲸私信助手":
+                found.append(hwnd)
+        except Exception:  # noqa: BLE001 - 枚举失败不影响启动
+            pass
+        return True
+
+    user32.EnumWindows(ENUM_WND_PROC(callback), 0)
+    return bool(found)
+
+
+def _wait_main_window(splash, timeout: float = 45.0, pid: int = 0) -> bool:
+    """等主程序真正画出窗口再收提示。
+
+    旧实现只 sleep 1 秒就关，而主程序要 8~18 秒才建窗口，用户会觉得
+    「提示一闪就没了」。这里轮询到窗口可见为止，超时也照常放行。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _main_window_shown(splash, pid):
+            time.sleep(0.4)          # 让窗口画完第一帧再收提示
+            return True
+        splash.pump(0.15)
+    _log("main window not visible after %.0fs" % timeout)
+    return False
+
+
 def _run(splash: "_Splash") -> int:
     """真正的启动逻辑（跑在 worker 线程里，主线程负责刷新进度窗）。"""
     _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
@@ -623,11 +848,10 @@ def _run(splash: "_Splash") -> int:
         _log("missing target after extract")
         return 1
     splash.update("正在启动中…", 100)
-    subprocess.Popen([target], cwd=APP_DIR, close_fds=True)
+    child = subprocess.Popen([target], cwd=APP_DIR, close_fds=True)
     _log("launched " + target)
-    # 主程序自己还要初始化 Qt/内核（实测 8~18 秒才出窗口），这里多停 1 秒
-    # 让「正在启动主程序」被看见，别有 0.1 秒闪一下就没了的突兀感。
-    time.sleep(1.0)
+    # 等主程序真的画出窗口再收提示（实测要 8~18 秒初始化 Qt/内核）
+    _wait_main_window(splash, 45.0, child.pid)
     return 0
 
 

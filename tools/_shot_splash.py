@@ -1,4 +1,4 @@
-"""把启动卡片在三个动画相位上各画一帧，纵向拼接成一张图（仅用于肉眼核对）。"""
+"""渲染方案6胶囊的三帧（含阴影留白），纵向拼图，仅用于肉眼核对。"""
 from __future__ import annotations
 
 import ctypes
@@ -61,35 +61,27 @@ def grab(rect):
 
 s = launcher._Splash()
 s.show()
-for _ in range(25):
-    s.pump(0.02)
-s._alpha = 255
-u.SetLayeredWindowAttributes(s.hwnd, 0, 255, launcher.LWA_ALPHA)
-
 rect = wt.RECT()
 u.GetWindowRect(s.hwnd, ctypes.byref(rect))
-print("window", rect.right - rect.left, rect.bottom - rect.top)
+print("window", rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+
+big = wt.RECT(rect.left - 16, rect.top - 16, rect.right + 16, rect.bottom + 16)
 
 frames = []
-for phase in (0.12, 0.45, 0.78):
-    # 直接改 _phase 会被 WM_TIMER 覆盖，改成把起点往前挪，让 timer 算出的相位就是目标值
-    now = launcher.kernel32.GetTickCount64()
-    s._t0 = now - int(phase * s.CYCLE_MS)
-    u.InvalidateRect(s.hwnd, None, True)
-    for _ in range(6):
+for _ in range(3):
+    for _ in range(14):
         s.pump(0.02)
-    frames.append(grab(rect))
+    frames.append(grab(big))
 s.close()
 
 from PIL import Image
 
-gap, pad = 14, 18
-w = frames[0].width
-total_h = pad * 2 + frames[0].height * len(frames) + gap * (len(frames) - 1)
-board = Image.new("RGB", (w + pad * 2, total_h), (233, 236, 240))
+gap, pad = 16, 22
+w, h = frames[0].width, frames[0].height
+board = Image.new("RGB", (w + pad * 2, pad * 2 + h * 3 + gap * 2), (240, 241, 243))
 y = pad
 for f in frames:
     board.paste(f, (pad, y))
-    y += f.height + gap
-board.save("E:/抖鲸私信助手/_splash_v2.png")
+    y += h + gap
+board.save("E:/抖鲸私信助手/_splash_v3.png")
 print("saved", board.size)
