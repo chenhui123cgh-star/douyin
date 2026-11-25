@@ -229,6 +229,13 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self.origin, self.timeout_ms = origin.rstrip("/"), timeout_ms
         self.rng = rng or random.Random()
         self._playwright = self._browser = None
+        # 本次启动的浏览器实例标记，见 __enter__：看门狗按它精准解卡。
+        self.instance_tag = ""
+        # 当前执行到哪一步 / 哪一页。纯字符串，只存内存，看门狗直接读（不调 Playwright，
+        # 跨线程碰 Page 对象会挂）。页面卡死时 Playwright 调用永远不返回、日志里也没有
+        # 任何进展，事后分不清卡在打开主页还是等回执；有了这两项才能定位。
+        self.last_phase = ""
+        self.last_url = ""
         self._contexts = {}
         self._verified_accounts = set()
         self.saved_states = {}
@@ -261,8 +268,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         edge = self.service.require_edge()
         self._playwright = sync_playwright().start()
         try:
+            # 每次启动给浏览器打唯一标记：看门狗强制解卡时只结束带这个标记的进程，
+            # 不会连带杀掉同机其它 Playwright 浏览器（实测同一个 exe、同样的
+            # --headless=new，命令行里唯一能区分实例的就是这个标记）。
+            self.instance_tag = uuid4().hex
             self._browser = self._playwright.chromium.launch(
-                **self.service.launch_options(edge, self.headless)
+                **self.service.launch_options(edge, self.headless, instance_tag=self.instance_tag)
             )
         except Exception:
             self._playwright.stop()
@@ -281,6 +292,96 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         finally:
             if self._playwright:
                 self._playwright.stop()
+
+    # ---- 卡死定位：阶段信标 + 现场快照 ----
+
+    def _phase(self, name: str, url: str = "") -> None:
+        """标记当前阶段。只写内存，不碰页面、不写日志。
+
+        看门狗在另一个线程里读这两个字段；必须保持「赋值字符串」这种最轻的写法，
+        任何 Playwright 调用放到这里都会在页面卡死时把看门狗一起拖住。
+        """
+        self.last_phase = name
+        if url:
+            self.last_url = url
+
+    def dump_stall_snapshot(self, idle_seconds: float, threshold_seconds: float) -> str:
+        """把卡死现场写成 JSON 文件，返回路径（失败返回空串）。
+
+        只记「卡在哪一步 + 机器负担」，不含聊天正文、账号、Cookie 或任何凭据。
+        写文件放在这里而不是运行时模块，是因为诊断目录的规则已经在本模块统一处理。
+        """
+        snapshot = {
+            "kind": "private-message-stall",
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "phase": self.last_phase,
+            "phase_url": self.last_url[:200],
+            "idle_seconds": round(float(idle_seconds), 1),
+            "threshold_seconds": round(float(threshold_seconds), 1),
+        }
+        try:
+            snapshot["memory"] = self._memory_snapshot()
+        except Exception as error:  # noqa: BLE001
+            snapshot["memory"] = {"error": type(error).__name__}
+        try:
+            snapshot["browsers"] = self._browser_snapshot()
+        except Exception as error:  # noqa: BLE001
+            snapshot["browsers"] = {"error": type(error).__name__}
+        try:
+            directory = Path(self.service.config.database_path).parent / "diagnostics"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / ("private-message-stall-" + uuid4().hex[:12] + ".json")
+            path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            return str(path)
+        except Exception:  # noqa: BLE001 - 诊断写不进去也不能影响解卡
+            return ""
+
+    @staticmethod
+    def _memory_snapshot() -> dict:
+        """系统与本体内存（ctypes 读，标准库，不依赖 psutil）。"""
+        import ctypes
+
+        class _MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_uint32),
+                ("memory_load", ctypes.c_uint32),
+                ("total_phys", ctypes.c_uint64),
+                ("avail_phys", ctypes.c_uint64),
+                ("total_page_file", ctypes.c_uint64),
+                ("avail_page_file", ctypes.c_uint64),
+                ("total_virtual", ctypes.c_uint64),
+                ("avail_virtual", ctypes.c_uint64),
+                ("avail_extended_virtual", ctypes.c_uint64),
+            ]
+
+        status = _MemoryStatus()
+        status.length = ctypes.sizeof(_MemoryStatus)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise OSError("GlobalMemoryStatusEx failed")
+        return {
+            "avail_mb": round(status.avail_phys / 1048576),
+            "total_mb": round(status.total_phys / 1048576),
+            "load_percent": int(status.memory_load),
+        }
+
+    @staticmethod
+    def _browser_snapshot() -> dict:
+        """本机 chrome 进程规模。用 tasklist 计数，避免在卡死时刻拉起 PowerShell。"""
+        import subprocess
+
+        output = subprocess.run(
+            ["tasklist", "/fi", "imagename eq chrome.exe", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout or ""
+        rows = [line for line in output.splitlines() if line.strip().startswith('"')]
+        total_kb = 0
+        for line in rows:
+            fields = [part.strip('"') for part in line.split('","')]
+            if len(fields) >= 5:
+                digits = "".join(ch for ch in fields[4] if ch.isdigit())
+                total_kb += int(digits or 0)
+        return {"chrome_processes": len(rows), "chrome_mem_mb": round(total_kb / 1024)}
 
     @staticmethod
     def _visible(locator):
@@ -610,11 +711,11 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
     def _record_goto_failure(
         self, page, url: str, error: BaseException, elapsed: float, progress, account_id: str = ""
     ) -> None:
-        """把 goto 失败的现场打进日志并落盘（界面日志会被刷掉，文件才能事后取回）。"""
+        """把 goto 失败的现场落盘；界面只留一句人话（技术细节进文件）。"""
         diag = self._goto_diagnostics(page, url, error, elapsed, account_id=account_id)
-        progress("[私信诊断] 打开页面失败：{}".format(
-            " | ".join("{}={}".format(key, value) for key, value in diag.items())
-        ))
+        # 以前这里把 url、耗时、DNS、代理、连接状态整串打进界面日志，普通用户只看到
+        # 一屏看不懂的字，真正要排查时又已被后续日志刷掉。现在细节只进诊断文件。
+        progress("打开目标主页没有响应，正在保存现场信息（这条会自动重试）")
         if self.origin != DOUYIN_ORIGIN:
             return
         try:
@@ -622,7 +723,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / ("private-message-goto-" + uuid4().hex[:12] + ".json")
             path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
-            progress("[私信诊断] 现场已保存：{}".format(path))
+            progress("现场已保存：{}".format(path))
         except Exception:  # noqa: BLE001 - 诊断写不进去也不能影响主流程
             pass
 
@@ -758,6 +859,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 self._attempt["verification_count"] += 1
                 if self._attempt["verification_count"] > 2:
                     raise VerificationRequired("验证码反复出现，已停止当前任务，请人工检查账号")
+                self._phase("处理验证码")
                 self._resolve_verification(account, page, stop, pause, progress)
             if self._login_visible(page):
                 raise VerificationRequired("登录已失效，请在账号管理中重新登录")
@@ -812,6 +914,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         try:
             # Verify sender again for every target; a visible browser may be logged
             # out or switched manually even while a cached context still exists.
+            self._phase("准备浏览器会话")
             session, failure = self._new_session(account, storage, stop, pause)
             if failure:
                 return failure
@@ -842,6 +945,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 path = "/user/" if target.get("sec_uid") else "/user/profile/"
                 profile_url = self.origin + path + quote(identifier, safe="")
                 goto_started = time.monotonic()
+                self._phase("打开目标主页", profile_url)
                 try:
                     page.goto(profile_url, wait_until="commit", timeout=self.timeout_ms)
                 except Exception as goto_error:
@@ -858,6 +962,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                         raise
                 # commit 只代表开始收到响应；抖音是 SPA，整页替换期间任何定位器调用
                 # 都可能撞上已销毁的 execution context。先等文档可交互再判断。
+                self._phase("等待主页加载")
                 self._wait_document_ready(page, stop, pause)
                 self._check_gate(page)
                 restriction = self._restricted(page)
@@ -866,6 +971,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 # 主页已经画出来了：这里补一帧，大屏的私信任务画面才有内容。
                 # 一帧只花几百毫秒，放在等接口之前，不挤占发送确认的时间窗。
                 capture_frame("private", page, min_interval=1.5)
+                self._phase("确认目标身份")
                 profile = self._poll(page, lambda: next((p for p in profiles if identity_matches(p, target)), None), stop, pause)
                 if not profile:
                     return SendOutcome("failed", "主页接口未确认目标 UID/SecUID，已阻止发送")
@@ -874,14 +980,17 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             finally:
                 page.remove_listener("response", observe_profile)
             buttons = page.get_by_role("button", name=sel("pm.entry_label"), exact=True)
+            self._phase("查找私信入口")
             if not self._poll(page, lambda: self._visible(buttons), stop, pause):
                 # 找不到私信按钮 = 目标侧终态（账号注销 / 关闭私信）。
                 # 返回专用状态而不是 failed：failed 会被自动重试重新排队，白耗配额和时间。
                 unreachable = self._classify_unreachable(page)
                 progress("目标不可达：{}".format(unreachable.error))
                 return unreachable
+            self._phase("打开私信会话")
             self._one(buttons, "私信按钮").click()
             dialogs = page.locator(sel("pm.dialog"))
+            self._phase("等待会话窗口")
             if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):
                 # 真机实测约 1/3 次「点了没反应」：点击被页面渲染或浮层吃掉。
                 # 只在面板**完全没出现**时才补点一次；面板已存在（只是不可见）
@@ -897,6 +1006,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 if not self._poll(page, lambda: self._visible(dialogs), stop, pause, timeout_ms=20000):
                     return SendOutcome("failed", "私信会话窗口未出现（已补点一次，仍未打开）")
             dialog = self._prepare_dialog(page, stop, pause, progress)
+            self._phase("确认会话对象")
             if not self._poll(page, lambda: self._verify_dialog(dialog, target, page), stop, pause):
                 return self._dialog_failure(dialog, target, progress)
             # 会话窗口已确认是目标本人：再补一帧，大屏能看到「正在给谁发、发什么」。
@@ -907,6 +1017,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             # 记下「发之前面板上本来就有几处失败标记」：历史消息里挂着的
             # 「重新发送」不能算到这一条头上。正文本身也从标记统计里剔掉。
             failure_baseline = self._panel_failure_state(dialog, expected)[2]
+            self._phase("输入私信内容")
             editor.fill(snapshot["message"])
             if normalize_message(editor.inner_text()) != expected:
                 # Rich-text editors occasionally swallow fill(). Retype once through
@@ -945,6 +1056,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 before_dispatch()
                 dispatched = True
                 self._attempt["dispatched"] = True
+                self._phase("点击发送")
                 if send_buttons:
                     send_buttons[0].click()
                 else:
@@ -952,6 +1064,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                 # Check receipt before challenge handling: an accepted message must
                 # remain confirmed even if a later action opens verification UI.
                 active_gate, self._active_gate = self._active_gate, None
+                self._phase("等待发送回执")
                 try:
                     self._poll(page, lambda: responses or self._has_challenge(page), stop)
                 finally:
@@ -1725,6 +1838,7 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
                         action == "follow" and label in self.FOLLOW_PENDING_LABELS):
                     outcome.actions[action] = "未执行：按钮状态未识别（{}）".format(state[:24])
                     continue
+                self._phase("执行附加动作：{}".format(action))
                 progress("执行附加动作：{}".format(action))
                 receipts = []
 

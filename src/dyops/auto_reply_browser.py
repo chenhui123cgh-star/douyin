@@ -25,6 +25,7 @@ import re
 import time
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from playwright.sync_api import Browser, Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
@@ -91,6 +92,8 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
         self.rng = rng or random.Random()
         self._playwright = None
         self._browser: Optional[Browser] = None
+        # 本次启动的浏览器实例标记，见 _launch_browser。
+        self._instance_tag = ""
         self._contexts: Dict[str, tuple] = {}
         self.saved_states: Dict[str, dict] = {}
         self._verified: set = set()
@@ -106,15 +109,52 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
     # ---------------------------------------------------------------- 生命周期
 
     def __enter__(self):
-        edge = self.service.require_edge()
         self._playwright = sync_playwright().start()
         try:
-            options = self.service.launch_options(edge, self.headless)
-            self._browser = self._playwright.chromium.launch(**options)
+            self._launch_browser()
         except Exception:
             self._playwright.stop()
             raise
         return self
+
+    def _launch_browser(self) -> None:
+        """启动一个浏览器实例，并给它打上本对象的唯一标记。
+
+        标记只用于万一需要精准结束进程（`--dyops-instance=<tag>`），
+        正常流程靠 close；不带标记启动的旧行为在这里已经不需要了。
+        """
+        self._instance_tag = uuid4().hex
+        edge = self.service.require_edge()
+        options = self.service.launch_options(
+            edge, self.headless, instance_tag=self._instance_tag
+        )
+        self._browser = self._playwright.chromium.launch(**options)
+
+    def _restart_browser(self, progress=None) -> None:
+        """浏览器进程被外部结束后重建一个。
+
+        2026-11-25：私信看门狗强制解卡时误杀了这里的浏览器，`_browser` 变成死句柄，
+        而整轮任务不会退出 `with self.transport`，于是每一轮都在死 browser 上
+        new_context，日志刷「Target page, context or browser has been closed」，
+        一条都不回复，直到重启程序。这里补上自愈：断线就重建。
+        `saved_states` 不清，账号不用重新登录。
+        """
+        old = self._browser
+        self._browser = None
+        # 旧 context/page 都在已经消失的进程里，继续留着只会在下一轮再抛一次「已关闭」。
+        self._contexts.clear()
+        self._verified.clear()
+        self._conversation_ids.clear()
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001 - 进程已经没了，关不掉是正常现象
+                pass
+        if self._playwright is None:
+            self._playwright = sync_playwright().start()
+        if progress:
+            progress("浏览器连接已断开，正在重新启动…")
+        self._launch_browser()
 
     def __exit__(self, *_args):
         try:
@@ -146,9 +186,29 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
 
     # ------------------------------------------------------------------ 会话
 
+    def _page_alive(self, page) -> bool:
+        """页面所属浏览器还在不在。
+
+        实测（2026-11-25）：浏览器进程被结束后，`browser.is_connected()`、
+        `browser.contexts`、`page.is_closed()` 全都还是缓存里的旧值（True/False/False），
+        只有真正发一次 RPC 才会抛「Target page, context or browser has been closed」。
+        `wait_for_timeout` 走的是页面级 RPC、不碰 DOM，页面正在换页时也不会误判。
+        """
+        try:
+            page.wait_for_timeout(1)
+            return True
+        except PlaywrightError:
+            return False
+
     def _session(self, account, storage, stop, pause, progress):
         """返回 (context, page)；账号身份不可用时返回 (None, SendOutcome)。"""
+        if self._browser is None or not self._browser.is_connected():
+            self._restart_browser(progress)
         existing = self._contexts.get(account.id)
+        if existing and not existing[1].is_closed() and not self._page_alive(existing[1]):
+            # 进程已经没了，但句柄还停在缓存状态：整组作废，重建浏览器。
+            self._restart_browser(progress)
+            existing = None
         if existing and not existing[1].is_closed():
             context, page = existing
             if account.id in self._verified:
@@ -161,9 +221,17 @@ class AutoReplyBrowserTransport(MessageVerificationMixin):
                 except Exception:
                     pass
                 self._contexts.pop(account.id, None)
-            context = self.service._new_context(
-                self._browser, self.saved_states.get(account.id, storage), account_id=account.id
-            )
+            try:
+                context = self.service._new_context(
+                    self._browser, self.saved_states.get(account.id, storage), account_id=account.id
+                )
+            except PlaywrightError:
+                # 浏览器刚被杀时 is_connected() 还是缓存里的 True（实测），
+                # 第一次真正发 RPC 才暴露断开。重建一次再试，别让这一轮白跑。
+                self._restart_browser(progress)
+                context = self.service._new_context(
+                    self._browser, self.saved_states.get(account.id, storage), account_id=account.id
+                )
             context.set_default_timeout(min(self.timeout_ms, 6000))
             hide_trust_login(context)
             page = context.new_page()

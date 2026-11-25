@@ -1461,7 +1461,7 @@ class EdgeBrowserService:
         """内核真实版本号（读 exe 版本资源，不启动浏览器）。"""
         return executable_version(self.browser_executable())
 
-    def launch_options(self, executable, headless: bool, proxy: str = ""):
+    def launch_options(self, executable, headless: bool, proxy: str = "", instance_tag: str = ""):
         """统一的启动参数。
 
         两个关键点（都是实测踩出来的）：
@@ -1475,6 +1475,10 @@ class EdgeBrowserService:
 
         proxy：非空时代理生效（支持 http/https/socks5，可带账号密码）；
         为空则完全不传 proxy 参数，行为与没有这个功能时一模一样。
+
+        instance_tag：非空时给本次启动的浏览器打一个唯一命令行标记
+        （`--dyops-instance=<tag>`）。实测该参数会出现在浏览器主进程命令行里，
+        卡死时按这个标记结束进程，就不会连带杀掉同机其它 Playwright 浏览器。
         """
         args = self.launch_args()
         if headless:
@@ -1484,6 +1488,9 @@ class EdgeBrowserService:
             # Chromium 会记住上次窗口位置，副屏拔掉或改分辨率后新窗口会出现在
             # 屏幕外，用户看不到也拖不回来（"窗口搬不回来"）。
             args.extend(window_layout.visible_window_args())
+        tag = str(instance_tag or "").strip()
+        if tag:
+            args.append("--dyops-instance=" + tag)
         options = {
             "executable_path": str(executable),
             "headless": False,

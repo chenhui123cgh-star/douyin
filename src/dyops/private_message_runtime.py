@@ -95,7 +95,9 @@ class PrivateMessageRunner:
     LEASE_RETRY_SECONDS = 60.0
     LEASE_WAIT_SECONDS = 900.0
     # 单条发送最长允许多久没有返回。实测正常一条 20~90 秒（含 goto、验证、输入），
-    # 超过这个数基本可以确定是页面/连接卡死（Playwright 的 locator 调用没有超时）。
+    # 但 2026-11-25 抓到过 236 秒的慢速成功（目标主页接口迟迟不返回 UID）。
+    # 阈值必须明显高于「正常但慢」的上限，否则会把正在成功的发送误判成卡死。
+    # 想再往下压，得先拿到每个阶段的实际耗时（现成手段：卡死现场 JSON 里的 phase）。
     SEND_STALL_SECONDS = 480.0
     # 软停之后再等多久还没解卡，就强制结束无头浏览器把挂起的调用打断。
     SEND_STALL_KILL_SECONDS = 60.0
@@ -185,15 +187,27 @@ class PrivateMessageRunner:
         progress("等待授权超时（{:.0f} 分钟），本次任务停止；已发结果保留".format(budget / 60.0))
         return reason
 
-    def _kill_stalled_browser(self):
-        """只结束 Playwright 起的无头 Chromium，不碰用户自己的浏览器。
+    def _kill_stalled_browser(self, progress=None):
+        """只结束本次任务自己启动的那个无头浏览器。
 
-        命令行里带 --headless=new 且带 playwright 的才是我们的；用户浏览器没有这两个。
+        2026-11-25 事故：上一版按「chrome.exe + --headless=new + playwright」全局匹配，
+        把同机自动回复/养号用的浏览器一起杀了 —— 它们和私信用的是同一个 exe、
+        同样的 --headless=new，命令行完全一样，路径上区分不出来。现在启动时给
+        自己打 `--dyops-instance=<tag>`（实测只出现在主进程命令行），这里只按
+        这个 tag 匹配，杀不到别人的浏览器。
         """
+        tag = str(getattr(self.transport, "instance_tag", "") or "").strip()
+        if not tag:
+            # 拿不到标记就不动手：解不了卡最多让用户手动重启，
+            # 误杀会把其它正在跑的任务一起打瘫，代价更大。
+            if progress:
+                progress("发送线程仍未恢复，但取不到本次任务的浏览器标记，未自动结束（避免误杀其它浏览器）；请手动重启程序")
+            return False
+        if progress:
+            progress("发送线程仍未恢复，正在重启本次任务的浏览器…")
         script = (
             "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-            "Where-Object { $_.CommandLine -like '*--headless=new*' -and "
-            "$_.CommandLine -like '*playwright*' } | "
+            "Where-Object { $_.CommandLine -like '*--dyops-instance=" + tag + "*' } | "
             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
         )
         try:
@@ -203,7 +217,18 @@ class PrivateMessageRunner:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception:  # noqa: BLE001 - 杀不掉也要让看门狗正常退出
-            pass
+            return False
+        return True
+
+    def _dump_stall(self, idle: float) -> str:
+        """把卡死现场交给传输层落盘；取不到就返回空串，绝不影响解卡流程。"""
+        try:
+            dump = getattr(self.transport, "dump_stall_snapshot", None)
+            if not callable(dump):
+                return ""
+            return str(dump(idle, self.SEND_STALL_SECONDS) or "")
+        except Exception:  # noqa: BLE001 - 诊断失败不能拖累看门狗
+            return ""
 
     def _stall_watchdog(self, run_id, stop_event, progress):
         """盯住单条发送：卡住时既不报错也不推进，先软停、再强制断开浏览器。
@@ -225,11 +250,17 @@ class PrivateMessageRunner:
                 if idle < self.SEND_STALL_SECONDS:
                     continue
                 soft_deadline = time.monotonic()
+                phase = str(getattr(self.transport, "last_phase", "") or "")
+                where = "（卡在「{}」）".format(phase) if phase else ""
                 message = (
-                    "当前这条私信已经 {:.0f} 分钟没有响应（浏览器页面疑似卡死），任务已停止。"
+                    "当前这条私信已经 {:.0f} 分钟没有响应{}，任务已停止。"
                     "已发送的记录都已保存；重新启动任务会从剩余目标继续。"
-                ).format(idle / 60)
+                ).format(idle / 60, where)
                 progress(message)
+                # 技术现场（卡在哪一步、机器负担）只落盘，不往用户日志里塞进程数和内存。
+                path = self._dump_stall(idle)
+                if path:
+                    progress("卡死现场已保存：{}".format(path))
                 try:
                     self._write(self.database.finish_private_message_run, run_id, "stopped", message)
                 except Exception:  # noqa: BLE001 - 写不进去也要继续解卡
@@ -238,8 +269,7 @@ class PrivateMessageRunner:
                 continue
             if time.monotonic() - soft_deadline >= self.SEND_STALL_KILL_SECONDS:
                 if getattr(self.transport, "headless", True):
-                    progress("发送线程仍未恢复，正在强制重启无头浏览器…")
-                    self._kill_stalled_browser()
+                    self._kill_stalled_browser(progress)
                 else:
                     progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
                 return

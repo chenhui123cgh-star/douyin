@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -644,6 +645,79 @@ class LeaseWaitTests(unittest.TestCase):
         self.assertEqual(result["sent"], 2)
         self.assertTrue(pause.waits)
         self.assertEqual(result["reason"], "")
+
+
+class StallDiagnosticsTests(unittest.TestCase):
+    """2026-11-25 事故：卡死 8 分钟后只知道「卡了」，不知道卡在哪一步。
+
+    这里锁三件事：卡死时能说出阶段、现场只进文件不进用户日志、阈值不能低于实测慢速发送。
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "db.sqlite")
+        self.db.initialize()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _runner(self, transport):
+        return PrivateMessageRunner(self.db, Credentials(), transport, FastPause())
+
+    def test_stall_message_names_the_phase_without_internal_detail(self):
+        seen = []
+        transport = Transport()
+        transport.last_phase = "打开目标主页"
+        runner = self._runner(transport)
+        runner.SEND_STALL_SECONDS = 0.0
+        runner.STALL_CHECK_INTERVAL = 0.02
+        runner._send_started_at = time.monotonic() - 600
+        stop_event = threading.Event()
+        thread = threading.Thread(
+            target=runner._stall_watchdog, args=("run-1", stop_event, seen.append), daemon=True,
+        )
+        thread.start()
+        deadline = time.monotonic() + 3
+        while not seen and time.monotonic() < deadline:
+            time.sleep(0.02)
+        runner._watchdog_stop.set()
+        thread.join(timeout=2)
+        text = "\n".join(seen)
+        self.assertIn("卡在「打开目标主页」", text)
+        # 用户面板只留人话：进程数、内存、内部组件名都不该出现。
+        self.assertNotIn("chrome", text.lower())
+        self.assertNotIn("无头", text)
+        self.assertNotIn("MB", text)
+
+    def test_stall_snapshot_is_written_without_message_content(self):
+        from dyops.private_message_browser import PrivateMessageBrowserTransport
+
+        class _Config:
+            database_path = str(Path(self.temp.name) / "db.sqlite")
+            login_timeout_seconds = 60
+
+        class _Service:
+            config = _Config()
+
+        transport = PrivateMessageBrowserTransport(_Service(), headless=True)
+        transport.last_phase = "等待发送回执"
+        transport.last_url = "https://www.douyin.com/user/abc"
+        path = transport.dump_stall_snapshot(481.5, 480.0)
+        self.assertTrue(path)
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.assertEqual(data["phase"], "等待发送回执")
+        self.assertEqual(data["idle_seconds"], 481.5)
+        self.assertIn("memory", data)
+        self.assertIn("browsers", data)
+        self.assertNotIn("正文", json.dumps(data, ensure_ascii=False))
+
+    def test_missing_snapshot_support_does_not_break_watchdog(self):
+        runner = self._runner(Transport())
+        self.assertEqual(runner._dump_stall(500.0), "")
+
+    def test_stall_threshold_stays_above_measured_slow_send(self):
+        """实测正常但慢的一条 236 秒；阈值必须留足余量，否则误杀正在成功的发送。"""
+        self.assertGreaterEqual(PrivateMessageRunner.SEND_STALL_SECONDS, 236 * 1.5)
 
 
 if __name__ == "__main__":
