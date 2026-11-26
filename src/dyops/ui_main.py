@@ -1781,6 +1781,10 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.private_message_page._set_status("已有浏览器任务运行中，请先停止或等待完成")
             return
+        # 上一轮 run 若因线程被强杀而没落终态，会一直挂在 running 把新任务拦住。
+        # worker 此刻确定没在跑，所以这里补写不会误伤正在执行的任务；补成功才建新 run。
+        if self._current_private_run_id:
+            self._close_abandoned_run_state()
         plan, config = payload.get("plan") or [], payload.get("config") or {}
         try:
             run_id = self.database.create_private_message_run(plan, config)
@@ -3689,25 +3693,30 @@ class MainWindow(QMainWindow):
             self.worker = None
             self._active_surface = None
 
-    def _close_abandoned_run_state(self) -> None:
-        """强杀 worker 后补写它本该在 finally 里落的终态。
+    def _close_abandoned_run_state(self) -> bool:
+        """补写仍挂在 running 的私信 run 终态；写成功才丢弃 run id。
 
-        私信 runner 的唯一终态写入点是 PrivateMessageRunner.run 的 finally；
-        停止看门狗走 terminate 时那个 finally 不会执行，run 会永远停在 running。
-        而 recover_private_message_runs 只回收 owner_pid 已死的 run，
-        _process_alive 对「本进程 pid」恒返回 True —— 这一行永远清不掉，
-        此后每次启动私信都会报「已有私信任务运行中」，用户只能重启。
+        私信 runner 的唯一终态写入点是 PrivateMessageRunner.run 的 finally。看门狗
+        走 terminate 时那个 finally 不会执行；而 terminate 恰好可能落在持 SQLite 写
+        事务的调用里，此时补写会报 database is locked（实测：线程持 BEGIN IMMEDIATE
+        被 TerminateThread 后，补写连续 2 次均失败，每次等满 5 秒 busy_timeout）。
+        旧实现先把 _current_private_run_id 清空再写，写失败就永久丢了 id：run 停在
+        running，而 recover_private_message_runs 只回收 owner_pid 已死的行，
+        _process_alive 对「本进程 pid」恒为 True，于是此后每次启动都报
+        「已有私信任务运行中」，用户只能重启程序。
+        因此写失败必须保留 id，留到下一次机会（worker 结束 / 下次点开始）再补写。
         """
         run_id = getattr(self, "_current_private_run_id", None)
         if not run_id:
-            return
-        self._current_private_run_id = None
+            return True
         try:
             self.database.close_private_message_run(
                 run_id, "interrupted", "任务被强制结束后清理；已提交项为结果未知"
             )
-        except Exception:  # noqa: BLE001 - 清理失败也不能影响界面恢复
-            pass
+        except Exception:  # noqa: BLE001 - 写不进去就保留 id，等下次机会再补
+            return False
+        self._current_private_run_id = None
+        return True
 
     def prewarm_message_center(self, budget_ms: int = 8000) -> None:
         """在窗口还看不见的时候把 WebEngine 初始化掉，避免首次点开消息聚合时重建窗口。
@@ -4081,7 +4090,10 @@ class MainWindow(QMainWindow):
             self.worker.deleteLater()
         self.worker = None
         self._private_pause = None
-        self._current_private_run_id = None
+        # worker 已结束，但 runner 的 finally 未必落过终态（线程被强杀 / 中途抛出）。
+        # 这里必须补写一次，且不能反手清 id：清掉就再也没机会修，run 会永远停在
+        # running。写失败时 id 保留，下次点「开始」还会再补（见 start_private_message_task）。
+        self._close_abandoned_run_state()
         self._success_handler = None
         self._active_surface = None
         restart_task_id = self._pending_video_restart

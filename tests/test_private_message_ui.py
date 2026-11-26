@@ -613,5 +613,89 @@ class TaskFinishedNoticeTests(unittest.TestCase):
             self.assertIsNone(self.window._ensure_tray_icon())
 
 
+class AbandonedRunStateTests(unittest.TestCase):
+    """停止时线程卡死被强杀后，run 必须仍能被补写成终态。
+
+    否则 run 永远停在 running，recover 又只回收 owner_pid 已死的行，此后每次启动
+    私信都报「已有私信任务运行中」，用户只能重启程序（2026-11-26 15:45 实机发生）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "recover.sqlite")
+        self.db.initialize()
+        self.window = MainWindow(
+            self.db, Credentials(), EdgeBrowserService(AppConfig()), "fixture"
+        )
+
+    def tearDown(self):
+        self.window.close()
+        self.window.deleteLater()
+        self.temp.cleanup()
+
+    def _insert_running_run(self):
+        run_id = "run-abandoned"
+        now = "2026-01-01T00:00:00+00:00"
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO private_message_runs"
+                "(id,status,owner_pid,config_json,error,created_at,updated_at)"
+                " VALUES(?, 'running', ?, '{}', '', ?, ?)",
+                (run_id, os.getpid(), now, now),
+            )
+            conn.commit()
+        return run_id
+
+    def _status(self, run_id):
+        with self.db.connect() as conn:
+            return conn.execute(
+                "SELECT status FROM private_message_runs WHERE id=?", (run_id,)
+            ).fetchone()[0]
+
+    def test_failed_cleanup_keeps_run_id_for_next_attempt(self):
+        """写库失败（实测会被 database is locked 挡住）时必须保留 run id。"""
+        run_id = self._insert_running_run()
+        self.window._current_private_run_id = run_id
+        with patch.object(
+            self.db, "close_private_message_run",
+            side_effect=RuntimeError("database is locked"),
+        ):
+            self.assertFalse(self.window._close_abandoned_run_state())
+        self.assertEqual(self.window._current_private_run_id, run_id)
+        self.assertEqual(self._status(run_id), "running")
+        # 下一次机会重试成功
+        self.assertTrue(self.window._close_abandoned_run_state())
+        self.assertIsNone(self.window._current_private_run_id)
+        self.assertEqual(self._status(run_id), "interrupted")
+
+    def test_worker_finished_writes_terminal_state_when_finally_never_ran(self):
+        """worker 结束但 runner 的 finally 没落终态时，由界面兜底补写。"""
+        run_id = self._insert_running_run()
+        self.window._current_private_run_id = run_id
+        self.window.worker = None
+        self.window._on_worker_finished()
+        self.assertEqual(self._status(run_id), "interrupted")
+        self.assertIsNone(self.window._current_private_run_id)
+
+    def test_start_self_heals_stale_running_row(self):
+        """带残留 running 行时点开始：先补写，不再直接报「已有私信任务运行中」。"""
+        run_id = self._insert_running_run()
+        self.window._current_private_run_id = run_id
+        self.window.worker = None
+        shown = []
+        with patch("dyops.ui_main.show_floating_toast",
+                   side_effect=lambda _p, message, _k="": shown.append(message)):
+            self.window.start_private_message_task(
+                {"plan": [{"message": "hi"}], "config": {"interval_min": 1, "interval_max": 2}}
+            )
+        self.assertEqual(self._status(run_id), "interrupted")
+        self.assertTrue(shown, "启动失败应给出提示")
+        self.assertNotIn("已有私信任务运行中", shown[0])
+
+
 if __name__ == "__main__":
     unittest.main()
