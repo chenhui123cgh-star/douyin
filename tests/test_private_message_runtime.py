@@ -720,5 +720,135 @@ class StallDiagnosticsTests(unittest.TestCase):
         self.assertGreaterEqual(PrivateMessageRunner.SEND_STALL_SECONDS, 236 * 1.5)
 
 
+class StallRecoveryTests(unittest.TestCase):
+    """2026-11-26 策略：卡住不再「一条卡死就停整批」。
+
+    改成：结束本次任务的浏览器 → 主线程重启浏览器 → 重试当前目标；
+    连续重启 STALL_RETRY_LIMIT（2）次仍无响应才停任务。
+    已提交（dispatched）的项一律不重试，避免重复私信。
+    """
+
+    CONFIG = {"interval_min": 1, "interval_max": 1, "account_limit": 20, "global_limit": 20}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "db.sqlite")
+        self.db.initialize()
+        self.account = self.db.create_account(
+            "同名账号", b"state", profile=AccountProfile(uid="100", sec_uid="self"))
+        self.template = self.db.save_private_message_template("模板", "你好")
+        self.stop = threading.Event()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _plan(self, count=1):
+        targets = [
+            {"dedup_key": "sec-{}".format(i), "sec_uid": "sec-{}".format(i),
+             "uid": str(300 + i), "nickname": "目标{}".format(i)}
+            for i in range(count)
+        ]
+        self.db.upsert_private_message_targets(targets)
+        return [
+            dict(t, sender_account="同名账号", sender_account_id=self.account,
+                 template_id=self.template, line_index=0, message="正文",
+                 actions={}, aweme_id="123")
+            for t in targets
+        ]
+
+    def _runner(self, transport):
+        runner = PrivateMessageRunner(self.db, Credentials(), transport, FastPause())
+        # 把时间压到毫秒级，避免测试真等 8 分钟。
+        runner.SEND_STALL_SECONDS = 0.05
+        runner.STALL_CHECK_INTERVAL = 0.01
+        runner.SEND_STALL_KILL_SECONDS = 3.0
+        runner.STALL_RETRY_DELAY = 0.0
+        # 生产里这一步是结束 chrome 进程；测试里换成「放行卡住的调用」。
+        # 不覆盖的话会真的去结束本机 chrome，绝对不能这么干。
+        runner._kill_stalled_browser = lambda progress=None: transport.release.set()
+        return runner
+
+    def test_stall_restarts_browser_and_retries_the_same_target(self):
+        """第 1 次卡死 → 结束浏览器 → 重启 → 重试同一条 → 发出。"""
+        transport = StallTransport(["stall", "sent"])
+        runner = self._runner(transport)
+        run_id = self.db.create_private_message_run(self._plan(1), dict(self.CONFIG))
+        result = runner.run(run_id, self.stop, lambda text: None)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(transport.restarts, 1)
+        self.assertEqual(len(transport.calls), 2)       # 同一条被发了两次尝试
+        self.assertEqual(self.db.list_private_message_targets()[0]["status"], "已发送")
+
+    def test_gives_up_only_after_two_failed_restarts(self):
+        """连续 2 次重启仍卡死，第 3 次才停任务。"""
+        transport = StallTransport(["stall", "stall", "stall"])
+        runner = self._runner(transport)
+        run_id = self.db.create_private_message_run(self._plan(1), dict(self.CONFIG))
+        result = runner.run(run_id, self.stop, lambda text: None)
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(transport.restarts, 2)         # 恰好重试 2 次
+        self.assertEqual(len(transport.calls), 3)       # 原始 1 次 + 重试 2 次
+        self.assertEqual(
+            self.db.list_private_message_targets()[0]["status"], "已分配（未发送）")
+
+    def test_stall_after_dispatch_is_unknown_and_never_resent(self):
+        """已点过发送再卡死：只能记「结果未知」，绝不能重发造成重复私信。"""
+        transport = DispatchThenStallTransport()
+        runner = self._runner(transport)
+        run_id = self.db.create_private_message_run(self._plan(1), dict(self.CONFIG))
+        result = runner.run(run_id, self.stop, lambda text: None)
+        self.assertEqual(result["unknown"], 1)
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.restarts, 0)
+
+
+class StallTransport(Transport):
+    """按脚本模拟发送：stall = 卡住直到看门狗放行，sent = 正常发出。"""
+
+    headless = True
+
+    def __init__(self, script):
+        super().__init__()
+        self.script = list(script)
+        self.release = threading.Event()
+        self.restarts = 0
+
+    def send(self, account, storage, snapshot, commit, stop, pause, progress):
+        self.calls.append((account.id, snapshot))
+        mode = self.script.pop(0) if self.script else "sent"
+        if mode == "stall":
+            # 每次卡住都要重新挂起：上一轮的「结束浏览器」已经放行过。
+            self.release.clear()
+            self.release.wait(timeout=15)
+            raise RuntimeError("Target page, context or browser has been closed")
+        commit()
+        return SendOutcome("sent", message_id="ok-" + snapshot["uid"])
+
+    def restart_browser(self):
+        self.restarts += 1
+
+
+class DispatchThenStallTransport(Transport):
+    """已提交（点过发送）之后卡死：模拟 Playwright 永久阻塞。"""
+
+    headless = True
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+        self.restarts = 0
+
+    def send(self, account, storage, snapshot, commit, stop, pause, progress):
+        self.calls.append((account.id, snapshot))
+        commit()
+        self.release.wait(timeout=15)
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    def restart_browser(self):
+        self.restarts += 1
+
+
 if __name__ == "__main__":
     unittest.main()
