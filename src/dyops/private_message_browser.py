@@ -293,6 +293,32 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
             if self._playwright:
                 self._playwright.stop()
 
+    def restart_browser(self):
+        """卡死解卡后重建浏览器：旧进程已被看门狗结束，这里重新拉起。
+
+        看门狗跨线程不能碰 Playwright 对象，只能结束进程；挂起的调用随即抛错返回，
+        由运行时层调用本方法重建。``instance_tag`` 会换成新的，看门狗下一轮仍能按
+        标记精准结束，不会误杀自动回复/养号用的浏览器。
+
+        context 已随进程死亡，能落盘的 storage 尽力保存；取不到就交给下一次
+        ``_new_session`` 用已存会话重新建 context。
+        """
+        for account_id, (context, _page) in list(self._contexts.items()):
+            try:
+                self.saved_states[account_id] = context.storage_state()
+            except Exception:  # noqa: BLE001 - 进程已死，取不到就跳过
+                pass
+        self._contexts.clear()
+        self._verified_accounts.clear()
+        self._browser = None
+        playwright, self._playwright = self._playwright, None
+        if playwright:
+            try:
+                playwright.stop()
+            except Exception:  # noqa: BLE001 - 旧句柄可能已随进程失效
+                pass
+        self.__enter__()
+
     # ---- 卡死定位：阶段信标 + 现场快照 ----
 
     def _phase(self, name: str, url: str = "") -> None:

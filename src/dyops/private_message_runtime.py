@@ -99,7 +99,14 @@ class PrivateMessageRunner:
     # 阈值必须明显高于「正常但慢」的上限，否则会把正在成功的发送误判成卡死。
     # 想再往下压，得先拿到每个阶段的实际耗时（现成手段：卡死现场 JSON 里的 phase）。
     SEND_STALL_SECONDS = 480.0
-    # 软停之后再等多久还没解卡，就强制结束无头浏览器把挂起的调用打断。
+    # 卡住后的处置：不再「一条卡住就停整批」，而是结束本次任务的浏览器把挂起的
+    # 调用打断，主线程重启浏览器后重试当前目标。实测同一条重启后往往就能发出去。
+    # 连续重启 STALL_RETRY_LIMIT 次仍无响应，才判定为真卡死并停任务
+    # （2026-11-26 用户定的策略：重试 2 次没效果再停）。
+    STALL_RETRY_LIMIT = 2
+    # 重启浏览器后等一会儿再发，给新进程起来的余量。
+    STALL_RETRY_DELAY = 5.0
+    # 结束浏览器后等多久发送线程还没返回，就判定「杀进程也解不开」，直接停任务。
     SEND_STALL_KILL_SECONDS = 60.0
     # 看门狗多久检查一次。
     STALL_CHECK_INTERVAL = 10.0
@@ -115,6 +122,10 @@ class PrivateMessageRunner:
         # 配额等待、暂停、重试间隔都不算卡死。
         self._send_started_at = None
         self._watchdog_stop = threading.Event()
+        # 当前目标因卡死已重启浏览器的次数（看门狗加，_deliver 每换一个目标清零）。
+        self._stall_retries = 0
+        # 看门狗刚结束过浏览器：发送线程随后的异常要按「卡死恢复」处理，而不是普通失败。
+        self._stall_hit = False
 
     def _write(self, call, *args, **kwargs):
         """数据库「只读/被锁/忙」这类瞬时错误重试几次；语句本身没执行成功，重试不会重复写入。"""
@@ -204,7 +215,7 @@ class PrivateMessageRunner:
                 progress("发送线程仍未恢复，但取不到本次任务的浏览器标记，未自动结束（避免误杀其它浏览器）；请手动重启程序")
             return False
         if progress:
-            progress("发送线程仍未恢复，正在重启本次任务的浏览器…")
+            progress("正在结束本次任务的浏览器进程，以打断卡住的发送调用…")
         script = (
             "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
             "Where-Object { $_.CommandLine -like '*--dyops-instance=" + tag + "*' } | "
@@ -230,49 +241,95 @@ class PrivateMessageRunner:
         except Exception:  # noqa: BLE001 - 诊断失败不能拖累看门狗
             return ""
 
+    def _intervene_stall(self, progress, idle: float) -> None:
+        """卡住后的第一次处置：结束本次任务的浏览器，让主线程重启后重试当前目标。
+
+        看门狗不能直接操作 Playwright（Page/Browser 对象跨线程用会挂），
+        唯一安全的打断方式就是结束进程：挂起的调用随即抛错返回，
+        ``_deliver`` 据此重启浏览器并重试同一条。
+        """
+        self._stall_retries += 1
+        phase = str(getattr(self.transport, "last_phase", "") or "")
+        where = "（卡在「{}」）".format(phase) if phase else ""
+        progress(
+            "当前这条私信已 {:.0f} 分钟没有响应{}，正在重启浏览器并重试该目标"
+            "（第 {}/{} 次）".format(
+                idle / 60, where, self._stall_retries, self.STALL_RETRY_LIMIT,
+            )
+        )
+        # 技术现场（卡在哪一步、机器负担）只落盘，不往用户日志里塞进程数和内存。
+        path = self._dump_stall(idle)
+        if path:
+            progress("卡死现场已保存：{}".format(path))
+        self._stall_hit = True
+        if getattr(self.transport, "headless", True):
+            self._kill_stalled_browser(progress)
+        else:
+            # 可见浏览器是给人看的，自动杀掉会把用户正在操作的窗口一起关掉。
+            progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
+
+    def _stop_for_stall(self, run_id, stop_event, progress, idle: float) -> None:
+        """重试用尽（或结束浏览器也打断不了）：判定真卡死，按原来的方式停任务。"""
+        # 先撤掉「卡死恢复」标记：这次不是要给主线程重试，是要收尾。
+        self._stall_hit = False
+        phase = str(getattr(self.transport, "last_phase", "") or "")
+        where = "（卡在「{}」）".format(phase) if phase else ""
+        message = (
+            "当前这条私信已 {:.0f} 分钟没有响应{}，已重启浏览器重试 {} 次仍无响应，任务已停止。"
+            "已发送的记录都已保存；重新启动任务会从剩余目标继续。"
+        ).format(idle / 60, where, self.STALL_RETRY_LIMIT)
+        progress(message)
+        path = self._dump_stall(idle)
+        if path:
+            progress("卡死现场已保存：{}".format(path))
+        # 主线程还卡在 Playwright 调用里，不结束浏览器它就退不出来。
+        if getattr(self.transport, "headless", True):
+            self._kill_stalled_browser(progress)
+        else:
+            progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
+        try:
+            self._write(self.database.finish_private_message_run, run_id, "stopped", message)
+        except Exception:  # noqa: BLE001 - 写不进去也要继续收尾
+            pass
+        stop_event.set()
+
     def _stall_watchdog(self, run_id, stop_event, progress):
-        """盯住单条发送：卡住时既不报错也不推进，先软停、再强制断开浏览器。
+        """盯住单条发送：卡住时先重启浏览器重试该目标，重试无效才停任务。
 
         2026-11-24 实测：22:49 那条卡在「重新打开目标聊天」之后，整整 8 小时
         既不发也不报错——Playwright 的 locator 调用没有超时，页面卡死时线程永久阻塞。
+        2026-11-26 00:16 又遇到一次（browser_connected=false、DNS/TCP 正常）：
+        当时直接停任务，一条卡住就废掉整批。现在改成「结束浏览器 → 主线程重启 →
+        重试当前目标」，只有连续 STALL_RETRY_LIMIT 次重启仍无响应才停。
         配额等待、暂停、重试间隔都不看（只看「正在发送」这段），避免误判。
         """
         soft_deadline = None
-        # 用独立的事件退出看门狗：软停时会 set(stop_event)，不能拿它当循环条件，
-        # 否则软停那一刻看门狗自己就退出了，永远走不到后面的「强制断开浏览器」。
+        started = None
+        # 用独立的事件退出看门狗：停任务时会 set(stop_event)，不能拿它当循环条件，
+        # 否则收尾那一刻看门狗自己就退出了，永远走不到后面的「结束浏览器」。
         while not self._watchdog_stop.wait(self.STALL_CHECK_INTERVAL):
-            started = self._send_started_at
-            if started is None:
-                soft_deadline = None
-                continue
-            idle = time.monotonic() - started
-            if soft_deadline is None:
-                if idle < self.SEND_STALL_SECONDS:
+            current = self._send_started_at
+            if soft_deadline is not None:
+                # 干预之后：发送线程已经退出这次卡住的调用（回到重试流程）→ 重新计时。
+                if current is None or current != started:
+                    soft_deadline = None
                     continue
-                soft_deadline = time.monotonic()
-                phase = str(getattr(self.transport, "last_phase", "") or "")
-                where = "（卡在「{}」）".format(phase) if phase else ""
-                message = (
-                    "当前这条私信已经 {:.0f} 分钟没有响应{}，任务已停止。"
-                    "已发送的记录都已保存；重新启动任务会从剩余目标继续。"
-                ).format(idle / 60, where)
-                progress(message)
-                # 技术现场（卡在哪一步、机器负担）只落盘，不往用户日志里塞进程数和内存。
-                path = self._dump_stall(idle)
-                if path:
-                    progress("卡死现场已保存：{}".format(path))
-                try:
-                    self._write(self.database.finish_private_message_run, run_id, "stopped", message)
-                except Exception:  # noqa: BLE001 - 写不进去也要继续解卡
-                    pass
-                stop_event.set()
-                continue
-            if time.monotonic() - soft_deadline >= self.SEND_STALL_KILL_SECONDS:
-                if getattr(self.transport, "headless", True):
-                    self._kill_stalled_browser(progress)
-                else:
-                    progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
+                if time.monotonic() - soft_deadline < self.SEND_STALL_KILL_SECONDS:
+                    continue
+                # 结束浏览器也没能让发送线程返回：再杀一次并停任务，别无限挂着。
+                self._stop_for_stall(run_id, stop_event, progress, time.monotonic() - current)
                 return
+            if current is None:
+                continue
+            idle = time.monotonic() - current
+            if idle < self.SEND_STALL_SECONDS:
+                continue
+            if self._stall_retries >= self.STALL_RETRY_LIMIT:
+                self._stop_for_stall(run_id, stop_event, progress, idle)
+                return
+            self._intervene_stall(progress, idle)
+            started = current
+            soft_deadline = time.monotonic()
 
     def run(self, run_id, stop_event, progress):
         # gone/private 是目标侧终态，必须一起计数：缺键会让 counts[state] 抛 KeyError，
@@ -519,9 +576,29 @@ class PrivateMessageRunner:
         text = str(outcome.error or "")
         return any(hint in text for hint in ("登录", "会话", "账号已删除", "验证"))
 
+    def _restart_transport_browser(self, progress) -> bool:
+        """让传输层重建浏览器（旧进程已被看门狗结束）。失败返回 False。
+
+        复用 ``transport.restart_browser``：它会换一个新的实例标记，
+        看门狗下一轮仍能按标记精准结束，不会误杀自动回复/养号的浏览器。
+        """
+        restart = getattr(self.transport, "restart_browser", None)
+        if not callable(restart):
+            return False
+        try:
+            restart()
+            return True
+        except Exception as error:  # noqa: BLE001 - 重启失败要能收尾，不能把整轮打成异常
+            detail = str(error).splitlines()[0][:160] if str(error) else error.__class__.__name__
+            progress("浏览器重启失败：{}".format(detail))
+            return False
+
     def _deliver(self, entry, snapshot, stop_event, progress, retry_times, retry_delay, label, quota=None):
         """认领一条并发送；未提交的失败按配置重试。返回 (outcome, account)，认领失败返回 (None, None)。"""
         attempt_no = 0
+        # 卡死重试按「当前目标」独立计预算：换下一个目标时重新有 STALL_RETRY_LIMIT 次机会。
+        self._stall_retries = 0
+        self._stall_hit = False
         while True:
             attempt_no += 1
             # 每次真正尝试发送（含重试）都算一次账号动作，重试前也要重新占配额位。
@@ -572,13 +649,37 @@ class PrivateMessageRunner:
                     raise
                 outcome = SendOutcome("unknown", "发送提交后停止，需人工核实送达状态", halt=True)
             except Exception as error:
-                outcome = SendOutcome(
-                    "unknown" if dispatched else "failed",
-                    "浏览器操作异常：{}".format(str(error).splitlines()[0][:240]),
-                    halt=dispatched,
-                )
+                if stop_event.is_set():
+                    # 停止信号已置（用户停止 / 看门狗判定真卡死）：别再进重试流程。
+                    if not dispatched:
+                        self._write(self.database.release_private_message_attempt, entry["id"])
+                    raise MessageCancelled("任务已停止")
+                stalled = self._stall_hit
+                if dispatched:
+                    # 已提交就不能再发一次：卡死标记在此作废，只保留「结果未知」等人工核实。
+                    self._stall_hit = False
+                detail = str(error).splitlines()[0][:240] if str(error) else error.__class__.__name__
+                if stalled:
+                    reason = (
+                        "发送时浏览器卡死，已提交但结果需人工核实"
+                        if dispatched else "浏览器卡死，等待重启后重试"
+                    )
+                else:
+                    reason = "浏览器操作异常：{}".format(detail)
+                outcome = SendOutcome("unknown" if dispatched else "failed", reason, halt=dispatched)
             if outcome.state not in ("sent", "failed", "unknown", "needs_human", "gone", "private"):
                 outcome = SendOutcome("unknown" if dispatched else "failed", "发送器返回了未识别状态", halt=True)
+            # 卡死恢复：看门狗已经结束本次任务的浏览器，这里重建浏览器后重试当前目标。
+            # 预算独立于用户配的 retry_times；只在「没提交」时走，绝不会重复私信。
+            if outcome.state == "failed" and not dispatched and self._stall_hit:
+                self._stall_hit = False
+                self._write(self.database.release_private_message_attempt, entry["id"])
+                if self._restart_transport_browser(progress):
+                    progress("浏览器已重启，重试当前目标（第 {}/{} 次）".format(
+                        self._stall_retries, self.STALL_RETRY_LIMIT))
+                    self.pause.wait(self.STALL_RETRY_DELAY, stop_event)
+                    continue
+                outcome = SendOutcome("failed", "浏览器卡死后重启失败，任务停止", halt=True)
             is_goto_timeout = (
                 outcome.state == "failed"
                 and "goto" in (outcome.error or "")
