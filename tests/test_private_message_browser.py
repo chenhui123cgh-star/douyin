@@ -8,8 +8,9 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from playwright.sync_api import Error as PlaywrightError
@@ -916,6 +917,78 @@ class NavigationRaceResilienceTests(unittest.TestCase):
 
         transport = self._transport()
         self.assertFalse(transport._wait_document_ready(Page(), threading.Event(), None))
+
+
+class DeadBrowserRecoveryTests(unittest.TestCase):
+    """浏览器进程没了，下一条发送必须先把浏览器拉起来。
+
+    11-26 19:21 看门狗为打断卡死结束了私信任务的浏览器，之后 ``_new_session`` 继续拿
+    已死的句柄建 context，从 19:22 起连续 179 条全部失败，直到人工停止任务。这类失败
+    秒级返回，触发不了 480 秒的卡死看门狗，所以不会自己恢复。
+    """
+
+    def _transport(self):
+        service = Mock()
+        service.config.login_timeout_seconds = 30
+        transport = PrivateMessageBrowserTransport(service, headless=True)
+        transport._browser = Mock()
+        transport._browser.is_connected.return_value = True
+        return transport
+
+    def _new_session(self, transport):
+        context = Mock()
+        context.new_page.return_value = Mock()
+        transport.service._new_context.return_value = context
+        transport._prove_identity = Mock(return_value=(Mock(uid="100", sec_uid="self"), "本地会话"))
+        transport._record_identity = Mock(return_value="")
+        account = SimpleNamespace(id="a1", uid="100", sec_uid="self")
+        with patch("dyops.private_message_browser.has_authenticated_session", return_value=True), \
+                patch("dyops.private_message_browser.hide_trust_login"):
+            return transport._new_session(account, {"cookies": []}, None, None)
+
+    def test_dead_browser_is_restarted_before_building_context(self):
+        transport = self._transport()
+        transport._browser.is_connected.return_value = False
+        fresh = Mock()
+        fresh.is_connected.return_value = True
+        restarts = []
+
+        def restart():
+            restarts.append(1)
+            transport._browser = fresh
+
+        transport.restart_browser = restart
+
+        self._new_session(transport)
+
+        self.assertEqual(len(restarts), 1)
+        self.assertIs(transport.service._new_context.call_args.args[0], fresh)
+
+    def test_missing_browser_is_started(self):
+        transport = self._transport()
+        transport._browser = None
+        fresh = Mock()
+        restarts = []
+
+        def restart():
+            restarts.append(1)
+            transport._browser = fresh
+
+        transport.restart_browser = restart
+
+        self._new_session(transport)
+
+        self.assertEqual(len(restarts), 1)
+        self.assertIs(transport.service._new_context.call_args.args[0], fresh)
+
+    def test_live_browser_is_reused_without_restart(self):
+        transport = self._transport()
+        restarts = []
+        transport.restart_browser = lambda: restarts.append(1)
+
+        self._new_session(transport)
+
+        self.assertEqual(restarts, [])
 
 
 if __name__ == "__main__":

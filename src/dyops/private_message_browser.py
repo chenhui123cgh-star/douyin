@@ -489,6 +489,12 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         return None
 
     def _new_session(self, account, storage, stop, pause):
+        # 浏览器可能已被看门狗结束、自己崩掉、或被系统回收。不先确认就往下走，只会稳定抛
+        # "Target page, context or browser has been closed"：这类失败秒级返回，触发不了
+        # 卡死看门狗，从那一刻起每条都失败直到任务结束（11-26 19:22 起连废 179 条）。
+        # restart_browser 会换新的实例标记，看门狗下一轮仍只结束本任务的浏览器。
+        if self._browser is None or not self._browser.is_connected():
+            self.restart_browser()
         session = self._contexts.get(account.id)
         if session and not session[1].is_closed():
             context, page = session
