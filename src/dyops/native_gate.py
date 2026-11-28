@@ -42,6 +42,7 @@ RC_AUTH_FAIL = 3
 RC_ALLOC = 4
 RC_NOT_JSON = 5
 RC_CRYPTO = 6
+RC_UNSAFE = 7  # 原生层检测到调试器，拒绝吐出明文
 
 # dyops_selfcheck 的位
 FLAG_DEBUGGER = 1

@@ -15,7 +15,8 @@
  *   int dyops_unseal(const char *blob_b64, int blob_len, const char *key_hex,
  *                    char **out_json, int *out_len);
  *       0 = 成功；1 = 参数错；2 = base64 坏；3 = 认证标签不匹配（密钥不对/密文被改）；
- *       4 = 输出缓冲失败；5 = 明文不是 JSON 对象。
+ *       4 = 输出缓冲失败；5 = 明文不是 JSON 对象；
+ *       6 = 加解密子系统异常；7 = 检测到调试器（不吐明文）。
  *   void dyops_free(char *p);
  *   int dyops_selfcheck(const char *expect_text_sha256);
  *       位掩码：1 IsDebuggerPresent / 2 PEB.BeingDebugged / 4 远程调试器
@@ -223,8 +224,36 @@ __declspec(dllexport) int dyops_unseal(const char *blob_b64, int blob_len,
 
     VMProtectBeginUltra("dyops.unseal");
 
-    /* 这一段是真正的关键：密钥派生 + 解密 + 认证标签校验全在里面。
-     * 加壳后整段变成虚拟机字节码，静态反汇编看不到也改不了。 */
+    /* 这段是真正的关键：密钥派生 + 解密 + 认证标签校验全在里面。
+     * 加壳后整段变成虚拟机字节码，静态反汇编看不到也改不了。
+     *
+     * 调试器检测故意内联在这里，而不是调用外面的 selfcheck：
+     * VMP 只虚拟化 Begin/End 之间的代码，调用外部函数那段不会被虚拟化，
+     * 破解者 patch 掉那个函数就绕过了。内联之后想绕过只能改虚拟化字节码本身。
+     * 只查误报率最低的三项，DebugPort 之类的留给独立自检，免得误伤正版用户。 */
+    {
+        int unsafe = 0;
+        unsigned char *peb = NULL;
+        if (IsDebuggerPresent()) {
+            unsafe = 1;
+        }
+#if defined(__x86_64__) || defined(_M_X64)
+        __asm__ __volatile__("movq %%gs:0x60, %0" : "=r"(peb));
+#else
+        __asm__ __volatile__("movl %%fs:0x30, %0" : "=r"(peb));
+#endif
+        if (peb && peb[2]) {
+            unsafe = 1;
+        }
+        if (VMProtectIsProtected() && VMProtectIsDebuggerPresent(TRUE)) {
+            unsafe = 1;
+        }
+        if (unsafe) {
+            rc = 7; /* 环境不安全，不吐明文 */
+            goto done;
+        }
+    }
+
     seed_len = from_hex(key_hex, strlen(key_hex), key_seed, sizeof(key_seed));
     if (seed_len <= 0) {
         rc = 1;
