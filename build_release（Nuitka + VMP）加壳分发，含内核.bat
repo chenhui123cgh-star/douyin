@@ -16,13 +16,13 @@ if not exist "%ROOT%src\dyops\config.py" (
   exit /b 1
 )
 
-echo [1/6] sync source to ASCII build dir...
+echo [1/7] sync source to ASCII build dir...
 robocopy "%ROOT%src" "%BUILD%\src" /MIR /NFL /NDL /NJH /NJS /NP >nul
 copy /Y "%ROOT%run_app.py" "%BUILD%\run_app.py" >nul
 if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 
-echo [2/6] Nuitka compile (about 40 minutes, do not close)...
+echo [2/7] Nuitka compile (about 40 minutes, do not close)...
 set "PATH=C:\Users\HP\ccache;%MINGW%;C:\Program Files\python;C:\Program Files\python\Scripts;%PATH%"
 set "PYTHONPATH=%BUILD%\src"
 pushd "%BUILD%"
@@ -42,7 +42,7 @@ if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
 if errorlevel 1 (popd & goto :fail)
 popd
 
-echo [3/6] browser runtime...
+echo [3/7] browser runtime...
 if "%NO_BROWSER%"=="1" (
   echo     [NO_BROWSER] skipped: package will use local Chrome/Edge
 ) else (
@@ -51,19 +51,27 @@ if "%NO_BROWSER%"=="1" (
   if errorlevel 8 goto :fail
 )
 
-echo [4/6] prepare pack input...
+echo [4/7] build native gate dll (compile + VMProtect)...
+rem 选择器解密、反调试、.text 自检都在这个 DLL 里，VMP 标记写在 C 源码里，
+rem 加壳时自动虚拟化，不依赖 Nuitka 的符号表。约 1 分钟。
+"%PY%" "%ROOT%native\build_gate.py" --vmp
+if errorlevel 1 goto :fail
+copy /Y "%ROOT%native\dyops_gate64.dll" "%DIST%\dyops_gate64.dll" >nul
+if errorlevel 1 goto :fail
+
+echo [5/7] prepare pack input...
 copy /Y "%DIST%\run_app.exe" "%DIST%\run_app_orig.exe" >nul
 if errorlevel 1 goto :fail
 copy /Y "%ROOT%dist_nuitka\run_app.exe.vmp" "%DIST%\run_app_orig.exe.vmp" >nul
 if errorlevel 1 goto :fail
 
-echo [5/6] VMProtect pack...
+echo [6/7] VMProtect pack...
 pushd "%DIST%"
 "%VMP%" "run_app_orig.exe" "run_app.exe" -pf "run_app_orig.exe.vmp"
 if errorlevel 1 (popd & goto :fail)
 popd
 
-echo [6/6] copy to dist_nuitka (skip data, clean first)...
+echo [7/7] copy to dist_nuitka (skip data, clean first)...
 if exist "%ROOT%dist_nuitka\run_app.dist" rmdir /s /q "%ROOT%dist_nuitka\run_app.dist"
 robocopy "%DIST%" "%ROOT%dist_nuitka\run_app.dist" /E /XD data /XF run_app_orig.exe run_app.exe.vmp /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail

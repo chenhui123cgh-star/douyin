@@ -217,6 +217,11 @@ def _forced_update_dialog(update_url: str, reason: str = "") -> None:
 
 
 def main() -> int:
+    # 加完壳的原生门禁模块有 10MB 以上，冷加载约 1.7 秒。这里先在后台预热，
+    # 用户输卡密的时间足够跑完；等登录后真要解选择器时就不用再等。
+    from . import native_gate
+
+    native_gate.prewarm()
     # QtWebEngine（消息聚合里内嵌的真实抖音私信页）要求在 QApplication 之前
     # 设置 AA_ShareOpenGLContexts，并把 --disable-gpu/--no-sandbox 补进内核参数，
     # 否则部分机器（虚拟机 / 远程桌面）会白屏。

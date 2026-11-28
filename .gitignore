@@ -48,3 +48,10 @@ build_out/
 
 # 密文表的旧版单组备份（发布机本地临时，不入库）
 src/dyops/*.bak
+
+# 原生门禁的编译产物与 VMP 输出（源码 native/dyops_gate.c 入库，二进制重新生成）
+native/*.dll
+native/*.dll.bak
+native/*.a
+native/*.lib
+native/*.txt

@@ -27,9 +27,12 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+
+_LOG = logging.getLogger("dyops.auth")
 
 # 查不到时返回的选择器：语法合法但永远不会命中任何元素。
 # 不用空串，是因为空串会让 Playwright 直接抛异常；这里要的是「静默失灵」。
@@ -42,6 +45,12 @@ KEY_VAR = "dyops.key"
 # 两个变量分开是因为老客户端只认 `dyops.key` 里那把单一密钥，
 # 直接把它的值换成组格式会让所有还没升级的用户当场失灵。
 KEY_VAR_ROT = "dyops.key2"
+
+# 完整性背书总开关：值为 on 时，客户端会拿自己 exe 的 .text 哈希去查
+# ``dyops.attest.<前16位>``，查不到就不装表。留一个总开关是因为哈希每次发版都变，
+# 得先在真机上确认稳定再打开，否则配错一次会让所有人失灵。
+ATTEST_SWITCH_VAR = "dyops.attest"
+ATTEST_VAR_PREFIX = "dyops.attest."
 
 # 从轮换值里抠出密钥：可带 ``期号|`` 前缀，也可裸写。
 # 带期号时客户端直接定位到那一期（一次解密），不带时从新到旧盲试。
@@ -292,8 +301,23 @@ def _load_plain() -> Dict[str, Dict[str, str]]:
 
 
 def _plain_allowed() -> bool:
-    flag = os.environ.get("DYOPS_SELECTOR_PLAIN", "1").strip().lower()
-    return flag not in ("0", "false", "no", "off")
+    """能不能走明文表。
+
+    默认规则：源码运行允许（开发调试），打包产物一律不允许——即使有人往
+    dist 目录里塞一份 ``selector_tables_src.py``，也不该被当成明文来源，
+    否则整个密文/轮换/门禁链路都能被这一条绕过。要强制开启只认环境变量。
+    """
+    flag = os.environ.get("DYOPS_SELECTOR_PLAIN", "").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        return False
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    try:
+        from .config import is_frozen
+
+        return not is_frozen()
+    except Exception:  # noqa: BLE001 - 判断不了时按源码运行处理
+        return True
 
 
 def install_plain() -> bool:
@@ -310,20 +334,41 @@ def install_plain() -> bool:
     return True
 
 
-def _try_decrypt_group(blobs: Dict[str, str], key: bytes) -> Optional[Dict[str, Dict[str, str]]]:
+def _decrypt_blob(blob_b64: str, key: bytes, key_text: str) -> Optional[Dict[str, str]]:
+    """解一张表：优先走被 VMProtect 虚拟化的原生模块。
+
+    打包产物里原生模块是硬依赖（``required()`` 为真），加载不到就当作解不开——
+    留一条纯 Python 的回退路等于让破解者删掉 DLL 就绕过整个虚拟化。
+    源码运行仍然回退，方便调试和跑测试。
+    """
+    try:
+        from . import native_gate
+
+        native = native_gate.unseal(blob_b64, key_text)
+        if native is not None:
+            return native
+        if native_gate.required():
+            return None
+    except Exception:  # noqa: BLE001 - 原生层出问题按「不匹配」处理
+        pass
+    try:
+        return _decrypt(blob_b64, key)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _try_decrypt_group(blobs: Dict[str, str], key: bytes,
+                       key_text: str) -> Optional[Dict[str, Dict[str, str]]]:
     """用一把密钥解一组密文；只要有一张解不开就算这组不匹配。
 
-    AES-GCM 自带 128 位认证标签，密钥不对时 ``decrypt_and_verify`` 必然抛异常，
+    AES-GCM 自带 128 位认证标签，密钥不对时必然失败，
     不存在「恰好解开但内容是错的」这种可能，所以「解开即命中」是可靠的。
     """
     if not blobs:
         return None
     tables: Dict[str, Dict[str, str]] = {}
     for kind, blob in blobs.items():
-        try:
-            rows = _decrypt(blob, key)
-        except Exception:  # noqa: BLE001 - 密钥不对或密文被改，一律按不匹配
-            return None
+        rows = _decrypt_blob(blob, key, key_text)
         if not rows:
             return None
         tables[kind] = rows
@@ -335,10 +380,16 @@ def _install_tables(tables: Dict[str, Dict[str, str]], period: Optional[int]) ->
     for kind, rows in tables.items():
         _TABLES[kind] = SelectorTable(kind, rows)
     _STATUS = "cipher"
+    try:
+        from . import native_gate
+
+        route = "原生" if native_gate.available() else "纯Python"
+    except Exception:  # noqa: BLE001
+        route = "纯Python"
     if period is None:
-        _DETAIL = "已用远程密钥解开 {} 张表".format(len(_TABLES))
+        _DETAIL = "已用远程密钥（{}）解开 {} 张表".format(route, len(_TABLES))
     else:
-        _DETAIL = "已用第 {} 期密钥解开 {} 张表".format(period, len(_TABLES))
+        _DETAIL = "已用第 {} 期密钥（{}）解开 {} 张表".format(period, route, len(_TABLES))
     return True
 
 
@@ -352,16 +403,16 @@ def install(key_raw: Any) -> bool:
     global _STATUS, _DETAIL
     _TABLES.clear()
 
-    plan: List[Tuple[Optional[int], bytes]] = []
+    plan: List[Tuple[Optional[int], bytes, str]] = []
     for period, token in parse_key_plan(key_raw):
         key = _normalize_key(token)
         if key is not None:
-            plan.append((period, key))
+            plan.append((period, key, token))
     if not plan:
         # 不是「逗号分隔的十六进制组」时仍按单把处理（base64 之类的老格式）
         single = _normalize_key(key_raw)
         if single is not None:
-            plan = [(None, single)]
+            plan = [(None, single, str(key_raw or "").strip())]
     if not plan:
         _STATUS = "missing"
         _DETAIL = "没有拿到有效密钥（远程变量 {} / {} 为空或格式不对）".format(
@@ -372,15 +423,15 @@ def install(key_raw: Any) -> bool:
     periods = _periods()
     if periods:
         # ① 带期号的密钥优先直接命中，正常情况一次解密就完事
-        for period, key in plan:
+        for period, key, token in plan:
             if period is not None and period in periods:
-                tables = _try_decrypt_group(periods[period], key)
+                tables = _try_decrypt_group(periods[period], key, token)
                 if tables:
                     return _install_tables(tables, period)
         # ② 其余情况从最新一期往回盲试
         for period in sorted(periods, reverse=True):
-            for _declared, key in plan:
-                tables = _try_decrypt_group(periods[period], key)
+            for _declared, key, token in plan:
+                tables = _try_decrypt_group(periods[period], key, token)
                 if tables:
                     return _install_tables(tables, period)
         _STATUS = "cipher_failed"
@@ -393,12 +444,60 @@ def install(key_raw: Any) -> bool:
         _STATUS = "missing"
         _DETAIL = "本地没有密文表（selector_tables.py 未生成）"
         return False
-    tables = _try_decrypt_group(blobs, plan[0][1])
+    tables = _try_decrypt_group(blobs, plan[0][1], plan[0][2])
     if tables:
         return _install_tables(tables, None)
     _STATUS = "cipher_failed"
     _DETAIL = "密钥不匹配，解不开：{}".format("、".join(blobs))
     return False
+
+
+def _integrity_gate(fetch_key) -> str:
+    """启动前的环境与映像校验。空串 = 通过，非空 = 拒绝原因（只进日志）。
+
+    两道：
+    1. 原生模块自检：调试器（IsDebuggerPresent / PEB / 远程 / DebugPort / VMP）、
+       以及 VMP 自身对 DLL 的 CRC 校验；
+    2. 服务端背书：后台把 ``dyops.attest`` 置 on 后，客户端拿自己 .text 段的
+       SHA-256 前 16 位去查 ``dyops.attest.<h16>``，查不到就不装表。
+
+    第 2 道默认关闭：哈希每次重新编译都会变，得先在真机上确认「同一版本多次
+    运行结果一致、加壳前后不影响」，再把后台开关打开。
+    """
+    try:
+        from . import native_gate
+    except Exception:  # noqa: BLE001 - 没有原生层时按未启用处理
+        return ""
+
+    if not native_gate.available():
+        if native_gate.required():
+            return "原生模块不可用（{}）".format(native_gate.detail())
+        return ""
+
+    flags = native_gate.selfcheck()
+    if native_gate.is_compromised(flags):
+        return "环境自检命中（flags={}）".format(flags)
+
+    if not native_gate.required():
+        return ""  # 源码运行不校验背书，否则开发机永远进不去
+
+    try:
+        switch = str(fetch_key(ATTEST_SWITCH_VAR) or "").strip().lower()
+    except Exception:  # noqa: BLE001 - 网络问题不能把人锁在门外
+        return ""
+    if switch not in ("on", "1", "true", "yes", "enable", "enabled"):
+        return ""
+
+    digest = native_gate.text_hash()
+    if not digest:
+        return ""  # 取不到自身哈希时不拦（例如平台不支持），交给密钥这层
+    try:
+        value = str(fetch_key(ATTEST_VAR_PREFIX + digest[:16]) or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+    if value in ("1", "ok", "yes", "true", "on"):
+        return ""
+    return "映像完整性未背书（{}）".format(digest[:16])
 
 
 def bootstrap(fetch_key=None) -> str:
@@ -416,6 +515,15 @@ def bootstrap(fetch_key=None) -> str:
     if not callable(fetch_key):
         _STATUS = "missing"
         _DETAIL = "没有可用的密钥来源"
+        return _STATUS
+
+    rejected = _integrity_gate(fetch_key)
+    if rejected:
+        # 拒绝原因只写日志：界面上的表现必须与「没卡密」一模一样，
+        # 否则等于告诉破解者「你踩到检测点了，去调这里」。
+        _LOG.warning("[门禁] 拒绝装载选择器：%s", rejected)
+        _STATUS = "missing"
+        _DETAIL = "没有拿到有效密钥（远程变量 {} 为空或格式不对）".format(KEY_VAR_ROT)
         return _STATUS
 
     notes = []

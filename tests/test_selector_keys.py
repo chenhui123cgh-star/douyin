@@ -40,11 +40,15 @@ def _encrypt(rows: dict, key_hex: str) -> str:
 
 class LoadTests(unittest.TestCase):
     def setUp(self):
-        # 真实 selector_tables.py 可能已经带上多期密文，这里统一按「老产物」测
+        # 真实 selector_tables.py 可能已经带上多期密文，这里统一按「老产物」测；
+        # 同时关掉原生解密，让断言只依赖纯 Python 这条路径。
         self._no_periods = mock.patch.object(sk, "_periods", return_value={})
         self._no_periods.start()
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         self._no_periods.stop()
         sk.reset()
 
@@ -103,8 +107,11 @@ class BootstrapTests(unittest.TestCase):
     def setUp(self):
         self._no_periods = mock.patch.object(sk, "_periods", return_value={})
         self._no_periods.start()
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         self._no_periods.stop()
         sk.reset()
 
@@ -150,7 +157,12 @@ class BootstrapTests(unittest.TestCase):
 class PeriodTests(unittest.TestCase):
     """按期轮换：本地有多期密文，远程只给当期密钥。"""
 
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
+
     def tearDown(self):
+        self._env.stop()
         sk.reset()
 
     def _periods(self, plan):
@@ -201,7 +213,12 @@ class PeriodTests(unittest.TestCase):
 
 
 class BootstrapRotationTests(unittest.TestCase):
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
+
     def tearDown(self):
+        self._env.stop()
         sk.reset()
 
     def test_rotation_var_wins_over_legacy(self):
@@ -228,6 +245,102 @@ class BootstrapRotationTests(unittest.TestCase):
                 mock.patch.object(sk, "_cipher_blobs", return_value=legacy):
             self.assertEqual(sk.bootstrap(fetch), "cipher")
         self.assertEqual(sk.sel("pm.row"), ".old")
+
+
+class IntegrityGateTests(unittest.TestCase):
+    """启动前门禁：命中调试器或被改过就静默不装表，且文案不能泄露原因。"""
+
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
+        from dyops import native_gate
+
+        self.ng = native_gate
+
+    def tearDown(self):
+        self._env.stop()
+        sk.reset()
+
+    def _gate(self, *, available=True, required=True, flags=0,
+              switch="", attested="", digest="a" * 64):
+        store = {"dyops.attest": switch, "dyops.attest." + digest[:16]: attested}
+
+        def fetch(name):
+            return store.get(name, "")
+
+        patches = [
+            mock.patch.object(self.ng, "available", return_value=available),
+            mock.patch.object(self.ng, "required", return_value=required),
+            mock.patch.object(self.ng, "detail", return_value="模拟不可用"),
+            mock.patch.object(self.ng, "selfcheck", return_value=flags),
+            mock.patch.object(self.ng, "is_compromised",
+                              side_effect=lambda f: bool(int(f) & 0x6F)),
+            mock.patch.object(self.ng, "text_hash", return_value=digest),
+        ]
+        for patch in patches:
+            patch.start()
+        try:
+            return sk._integrity_gate(fetch)
+        finally:
+            for patch in patches:
+                patch.stop()
+
+    def test_clean_environment_passes(self):
+        self.assertEqual(self._gate(), "")
+
+    def test_debugger_flags_reject(self):
+        self.assertTrue(self._gate(flags=1))
+        self.assertTrue(self._gate(flags=2))
+        self.assertTrue(self._gate(flags=8))
+
+    def test_missing_native_rejects_when_frozen(self):
+        self.assertTrue(self._gate(available=False, required=True))
+        self.assertEqual(self._gate(available=False, required=False), "")
+
+    def test_attest_off_by_default(self):
+        self.assertEqual(self._gate(switch=""), "")
+
+    def test_attest_on_requires_whitelisted_hash(self):
+        self.assertEqual(self._gate(switch="on", attested="1"), "")
+        self.assertTrue(self._gate(switch="on", attested=""))
+
+    def test_rejected_bootstrap_looks_like_missing_key(self):
+        """被门禁拒掉时状态与「没卡密」一致，界面不能出现「检测到调试器」这类字眼。"""
+        periods = {2970: {"private_message": _encrypt({"pm.row": ".v"}, "c" * 64)}}
+        with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
+                mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_integrity_gate", return_value="环境自检命中（flags=1）"):
+            state = sk.bootstrap(lambda name: "2970|" + "c" * 64)
+        self.assertEqual(state, "missing")
+        self.assertNotIn("调试", sk.detail())
+        self.assertNotIn("flags", sk.detail())
+        self.assertEqual(sk.sel("pm.row"), sk.UNAVAILABLE)
+
+
+class PlainPolicyTests(unittest.TestCase):
+    """打包产物不允许明文回退，否则塞一个 selector_tables_src.py 就全绕过了。"""
+
+    def tearDown(self):
+        sk.reset()
+
+    def test_frozen_disallows_plain_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch("dyops.config.is_frozen", return_value=True):
+            os.environ.pop("DYOPS_SELECTOR_PLAIN", None)
+            self.assertFalse(sk._plain_allowed())
+
+    def test_source_allows_plain_by_default(self):
+        with mock.patch("dyops.config.is_frozen", return_value=False):
+            os.environ.pop("DYOPS_SELECTOR_PLAIN", None)
+            self.assertTrue(sk._plain_allowed())
+
+    def test_env_overrides_both_ways(self):
+        with mock.patch("dyops.config.is_frozen", return_value=True):
+            with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "1"}):
+                self.assertTrue(sk._plain_allowed())
+        with mock.patch("dyops.config.is_frozen", return_value=False):
+            with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}):
+                self.assertFalse(sk._plain_allowed())
 
 
 if __name__ == "__main__":
