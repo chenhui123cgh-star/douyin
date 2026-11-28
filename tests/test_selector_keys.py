@@ -343,5 +343,137 @@ class PlainPolicyTests(unittest.TestCase):
                 self.assertFalse(sk._plain_allowed())
 
 
+class SlotTests(unittest.TestCase):
+    """密钥在 DLL 的内置槽位里，客户端只按「第几期」取值。
+
+    这些用例用 _slot_keys 模拟 DLL 的槽位表（源码运行没有 DLL 时的回退路径），
+    线上走的是 native_gate.unseal_slot，接口语义一致。
+    """
+
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DYOPS_NATIVE": "0"})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        sk.reset()
+
+    def test_install_at_uses_slot_key(self):
+        periods = {2969: {"private_message": _encrypt({"pm.row": ".v"}, "a" * 64)}}
+        with mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_slot_keys", return_value=["a" * 64]):
+            self.assertTrue(sk.install_at(0))
+        self.assertEqual(sk.sel("pm.row"), ".v")
+        self.assertIn("2969", sk.detail())
+
+    def test_install_at_rejects_out_of_range(self):
+        periods = {2969: {"private_message": _encrypt({"pm.row": ".v"}, "a" * 64)}}
+        with mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_slot_keys", return_value=["a" * 64]):
+            self.assertFalse(sk.install_at(5))
+        self.assertEqual(sk.status(), "cipher_failed")
+        self.assertIn("超出范围", sk.detail())
+        self.assertEqual(sk.sel("pm.row"), sk.UNAVAILABLE)
+
+    def test_install_at_reports_missing_when_no_cipher(self):
+        with mock.patch.object(sk, "_periods", return_value={}):
+            self.assertFalse(sk.install_at(0))
+        self.assertEqual(sk.status(), "missing")
+
+    def test_preferred_slot_follows_local_time(self):
+        periods = {2969 + i: {"private_message": "x"} for i in range(60)}
+        with mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "current_period", return_value=2970):
+            slot, total = sk._preferred_slot(lambda name: "")
+        self.assertEqual((slot, total), (1, 60))
+
+    def test_preferred_slot_clamps_at_both_ends(self):
+        periods = {2969 + i: {"private_message": "x"} for i in range(10)}
+        with mock.patch.object(sk, "_periods", return_value=periods):
+            with mock.patch.object(sk, "current_period", return_value=2000):
+                self.assertEqual(sk._preferred_slot(None)[0], 0)
+            with mock.patch.object(sk, "current_period", return_value=9999):
+                self.assertEqual(sk._preferred_slot(None)[0], 9)
+
+    def test_remote_period_number_overrides_local_time(self):
+        periods = {2969 + i: {"private_message": "x"} for i in range(60)}
+        with mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "current_period", return_value=2969):
+            slot, _ = sk._preferred_slot(
+                lambda name: "2980" if name == sk.KEY_VAR_ROT else "")
+        self.assertEqual(slot, 11)
+
+    def test_legacy_key_value_is_not_treated_as_period(self):
+        """老格式（期号|密钥）不能被当成期号覆盖，否则会定位错期。"""
+        periods = {2969 + i: {"private_message": "x"} for i in range(60)}
+        with mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "current_period", return_value=2969):
+            slot, _ = sk._preferred_slot(
+                lambda name: "2980|" + "a" * 64)
+        self.assertEqual(slot, 0)
+
+    def test_bootstrap_scans_when_preferred_slot_misses(self):
+        """期望槽位解不开时（例如 DLL 与密文只在一处对得上），继续往后扫。"""
+        good = "a" * 64
+        periods = {
+            2969 + i: {"private_message": _encrypt({"pm.row": ".good"}, good)}
+            for i in range(6)
+        }
+        slots = ["b" * 64] * 6
+        slots[5] = good
+        with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
+                mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_slot_keys", return_value=slots), \
+                mock.patch.object(sk, "current_period", return_value=2969):
+            state = sk.bootstrap(lambda name: "")
+        self.assertEqual(state, "cipher")
+        self.assertEqual(sk.sel("pm.row"), ".good")
+
+    def test_bootstrap_fails_closed_without_matching_slot(self):
+        periods = {2969: {"private_message": _encrypt({"pm.row": ".v"}, "a" * 64)}}
+        with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
+                mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_slot_keys", return_value=["c" * 64]):
+            state = sk.bootstrap(lambda name: "")
+        self.assertNotEqual(state, "cipher")
+        self.assertEqual(sk.sel("pm.row"), sk.UNAVAILABLE)
+
+
+class RemoteSelectorV2Tests(unittest.TestCase):
+    """远程关键选择器返回加密 blob（v=2）时，客户端要能解开。"""
+
+    def test_v2_blob_is_decrypted(self):
+        from dyops import native_gate
+        from dyops.kauth_client import KauthClient
+
+        rows = {"pm.send_btn": ".e2e-send-msg-btn", "cl.comment_region": "[data-x]"}
+        client = KauthClient.__new__(KauthClient)
+        client._sdk = mock.MagicMock()
+        response = mock.MagicMock()
+        response.success = True
+        response.result = json.dumps({"v": 2, "blob": "QUJD"})
+        client._sdk.callFunction.return_value = response
+
+        with mock.patch.object(native_gate, "unseal_slot", return_value=rows), \
+                mock.patch.object(native_gate, "remote_slot", return_value=60):
+            got = client.fetch_remote_selectors()
+        self.assertEqual(got, rows)
+
+    def test_v2_undecryptable_returns_empty(self):
+        from dyops import native_gate
+        from dyops.kauth_client import KauthClient
+
+        client = KauthClient.__new__(KauthClient)
+        client._sdk = mock.MagicMock()
+        response = mock.MagicMock()
+        response.success = True
+        response.result = json.dumps({"v": 2, "blob": "QUJD"})
+        client._sdk.callFunction.return_value = response
+
+        with mock.patch.object(native_gate, "unseal_slot", return_value=None), \
+                mock.patch.object(native_gate, "remote_slot", return_value=60):
+            self.assertEqual(client.fetch_remote_selectors(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

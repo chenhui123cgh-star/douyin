@@ -5,17 +5,23 @@
 所以选择器只在运行时存在——密文内嵌在 ``selector_tables.py``，密钥来自
 远程变量 ``dyops.key``。
 
-拿不到密钥（没卡、没登录、破解版跳过校验但读不到远程变量）→ 解密失败 →
+拿不到密钥（没卡、没登录、破解版跳过校验）→ 解密失败 →
 表为空 → 查到的是一段永远匹配不上的选择器 → 页面元素定位全部落空。
 表现是「点了没反应、找不到按钮」，不是弹窗拦截；功能本身不可用。
 
-密钥按期轮换（``dyops.key2``）：本地一次打包内置未来若干期的密文，服务端**只**
-下发当期（和下一期）的密钥。因此抓一次包只能解当期，下周必须重新取；卡密一停，
-后续各期全部解不开。服务端按下发时刻决定给哪一期，客户端改本地时间没用。
+密钥去哪了：**在 dyops_gate64.dll 内部**（``period_keys.h`` 编译进去，
+整段被 VMProtect 虚拟化）。本地一次打包内置未来若干期的密文，每期一把独立
+密钥，客户端只按本地时间算「第几期」，用对应槽位解当期密文。
 
-轮换后的密钥格式：若干把密钥用逗号/分号/换行分隔，每把 64 位十六进制（或 base64）。
-不写期号——客户端拿每把密钥去试本地每一期密文，AES-GCM 的 128 位 tag 决定成败，
-不会有「猜对」这回事，也就不怕两端时钟对不齐。
+这样做的原因：
+- 抓包拿不到任何密钥——服务端最多下发一个期号数字，解不开任何东西；
+- 不用每周改后台。上一版密钥从远程变量取，忘更新一次就是全员「点了没反应」；
+- 以后换密钥随发版走：重跑 ``tools/build_selector_tables.py`` 再编译一次
+  DLL 就是全新一批，客户端代码一行不用改。
+
+远程变量 ``dyops.key2`` 降级成「期号覆盖」通道：填纯数字（如 ``2970``）
+就按那一期解，留空则按本地时间算。它只用于紧急换期和纠正系统时间明显
+不准的机器，不是密钥来源。
 
 开发环境例外：源码目录里存在 ``selector_tables_src.py``（明文）时默认用它，
 方便本地调试和跑测试；打包时该文件不进产物，自然只剩密文那条路。
@@ -30,6 +36,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 _LOG = logging.getLogger("dyops.auth")
@@ -38,12 +45,23 @@ _LOG = logging.getLogger("dyops.auth")
 # 不用空串，是因为空串会让 Playwright 直接抛异常；这里要的是「静默失灵」。
 UNAVAILABLE = "[data-dyops-unavailable]"
 
+# 一期 = 一周。期号 = int(时间戳 / 604800)，只是个序号，不参与加密运算。
+PERIOD_SECONDS = 604800
+
+# 密钥清单（期号,十六进制）。只有源码运行才会读到它，打包产物里没有这个文件：
+# 线上密钥在 DLL 内部的槽位里，Python 这层连密钥的影子都碰不到。
+_KEY_LIST = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "build_out",
+    "selector_keys.txt",
+)
+_slot_keys_cache: Optional[List[str]] = None
+
 # 远程变量里存密钥的 key 名（旧：一把长期密钥，保留给老版本和回退）
 KEY_VAR = "dyops.key"
 
-# 按期轮换的密钥组（新）。值形如 ``<hex64>,<hex64>``：当期 + 下期。
-# 两个变量分开是因为老客户端只认 `dyops.key` 里那把单一密钥，
-# 直接把它的值换成组格式会让所有还没升级的用户当场失灵。
+# 期号覆盖通道：值填纯数字期号（如 ``2970``）时按那一期解，留空按本地时间算。
+# 它不再是密钥来源——密钥在 DLL 里，这里只有一个数字，抓包看到也没用。
 KEY_VAR_ROT = "dyops.key2"
 
 # 完整性背书总开关：值为 on 时，客户端会拿自己 exe 的 .text 哈希去查
@@ -375,6 +393,118 @@ def _try_decrypt_group(blobs: Dict[str, str], key: bytes,
     return tables or None
 
 
+# ------------------------------------------------- 按期号装载（密钥在 DLL 里）
+def current_period(now: Optional[float] = None) -> int:
+    """当前期号。纯本地时间算，不依赖任何网络请求。"""
+    return int((time.time() if now is None else float(now)) // PERIOD_SECONDS)
+
+
+def _slot_keys() -> List[str]:
+    """源码运行的兜底：从 build_out/selector_keys.txt 读期密钥。
+
+    打包产物里没有这个文件，所以线上只能走 DLL 的内置槽位——Python 这层
+    拿不到任何密钥，也就没法被 dump 内存的方式抄走。
+    """
+    global _slot_keys_cache
+    if _slot_keys_cache is not None:
+        return _slot_keys_cache
+    keys: List[str] = []
+    try:
+        with open(_KEY_LIST, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                _period, _, key = line.partition(",")
+                key = key.strip()
+                if len(key) == 64:
+                    keys.append(key)
+    except OSError:
+        keys = []
+    _slot_keys_cache = keys
+    return keys
+
+
+def _decrypt_slot(blob_b64: str, slot: int) -> Optional[Dict[str, str]]:
+    """按槽位解一张表。线上密钥不出 DLL；源码运行才回退到清单文件。"""
+    try:
+        from . import native_gate
+
+        native = native_gate.unseal_slot(blob_b64, slot)
+        if native is not None:
+            return native
+        if native_gate.required():
+            return None
+    except Exception:  # noqa: BLE001 - 原生层异常按「解不开」处理
+        pass
+
+    keys = _slot_keys()
+    if 0 <= slot < len(keys):
+        try:
+            return _decrypt(blob_b64, _normalize_key(keys[slot]))
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def install_at(slot: int) -> bool:
+    """用第 slot 把内置密钥解开本地第 slot 期密文。"""
+    global _STATUS, _DETAIL
+    _TABLES.clear()
+    periods = _periods()
+    ordered = sorted(periods)
+    if not ordered:
+        _STATUS = "missing"
+        _DETAIL = "本地没有密文表（selector_tables.py 未生成）"
+        return False
+    if not 0 <= slot < len(ordered):
+        _STATUS = "cipher_failed"
+        _DETAIL = "包内只有 {} 期密文，第 {} 期超出范围（包太旧，需要重新打包）".format(
+            len(ordered), slot
+        )
+        return False
+    period = ordered[slot]
+    tables: Dict[str, Dict[str, str]] = {}
+    for kind, blob in periods[period].items():
+        rows = _decrypt_slot(blob, slot)
+        if not rows:
+            _STATUS = "cipher_failed"
+            _DETAIL = "第 {} 期密钥解不开 {}（包与 DLL 不配套？）".format(period, kind)
+            return False
+        tables[kind] = rows
+    return _install_tables(tables, period)
+
+
+def _preferred_slot(fetch_key) -> Tuple[int, int]:
+    """期望槽位与总槽数。远程变量里的纯期号可以覆盖本地时间算出来的期。"""
+    ordered = sorted(_periods())
+    if not ordered:
+        return (-1, 0)
+    first = ordered[0]
+    total = len(ordered)
+    slot = current_period() - first
+    if callable(fetch_key):
+        try:
+            raw = str(fetch_key(KEY_VAR_ROT) or "").strip()
+        except Exception:  # noqa: BLE001 - 网络问题不能影响正常启动
+            raw = ""
+        # 只有「纯数字」才当覆盖值：老格式（期号|密钥 或 密钥组）一律忽略，
+        # 那些密钥解不开新包，也不该再从这里进来了。
+        if raw.isdigit():
+            slot = int(raw) - first
+    return max(0, min(slot, total - 1)), total
+
+
+def _scan_order(slot: int, total: int) -> List[int]:
+    """兜底尝试顺序：离期望槽位最近的先试（系统时间不准时能自愈）。"""
+    order: List[int] = []
+    for delta in range(1, total):
+        for candidate in (slot - delta, slot + delta):
+            if 0 <= candidate < total:
+                order.append(candidate)
+    return order
+
+
 def _install_tables(tables: Dict[str, Dict[str, str]], period: Optional[int]) -> bool:
     global _STATUS, _DETAIL
     for kind, rows in tables.items():
@@ -501,10 +631,10 @@ def _integrity_gate(fetch_key) -> str:
 
 
 def bootstrap(fetch_key=None) -> str:
-    """启动时调一次：先试明文（开发），再试远程密钥（打包后）。
+    """启动时调一次：先试明文（开发），再按内置槽位解（打包后）。
 
-    轮换变量 ``dyops.key2`` 优先，老变量 ``dyops.key`` 兜底——灰度升级期间
-    两种值都可能存在，哪个解开用哪个。
+    正常路径不看网络：本地时间算出期号 → DLL 用对应槽位的密钥解密。
+    远程变量只提供一个可选的「期号覆盖」数字，读不到也不影响启动。
 
     :param fetch_key: 读远程变量的函数，签名 ``(key_name) -> str|None``
     :return: 状态字符串，同 :func:`status`
@@ -526,7 +656,23 @@ def bootstrap(fetch_key=None) -> str:
         _DETAIL = "没有拿到有效密钥（远程变量 {} 为空或格式不对）".format(KEY_VAR_ROT)
         return _STATUS
 
+    # ① 线上路径：密钥在 DLL 的内置槽位里，这里只按「第几期」取值。
+    #    抓包拿不到密钥，也不用每周改后台——期号由本地时间算。
+    slot, total = _preferred_slot(fetch_key)
+    if total > 0:
+        if install_at(slot):
+            return _STATUS
+        for candidate in _scan_order(slot, total):
+            if install_at(candidate):
+                _LOG.warning("[选择器] 按期号 %s 未命中，回退到 %s", slot, candidate)
+                return _STATUS
+
     notes = []
+    if total > 0:
+        notes.append("按期号装载失败（期望第 {} 期，共 {} 期）".format(slot, total))
+
+    # ② 老路径：远程变量直接下发密钥。保留是为了源码调试、灰度期的老包，
+    #    以及「后台临时塞一把密钥」这种人工兜底——线上正常不会走到这里。
     for name in (KEY_VAR_ROT, KEY_VAR):
         try:
             raw = fetch_key(name)
@@ -541,17 +687,18 @@ def bootstrap(fetch_key=None) -> str:
             return _STATUS
         notes.append("{} 解不开（{}）".format(name, _DETAIL))
 
-    if _STATUS == "uninitialized":
+    if _STATUS != "cipher":
         _STATUS = "missing"
-        _DETAIL = "远程变量都没有可用密钥：{}".format("；".join(notes))
+        _DETAIL = "；".join(notes) if notes else "没有可用的密钥来源"
     return _STATUS
 
 
 def reset() -> None:
     """清空已装载的表（测试用）。"""
-    global _STATUS, _DETAIL, _PERIOD_CACHE
+    global _STATUS, _DETAIL, _PERIOD_CACHE, _slot_keys_cache
     _TABLES.clear()
     _REMOTE.clear()
     _PERIOD_CACHE = None
+    _slot_keys_cache = None
     _STATUS = "uninitialized"
     _DETAIL = ""

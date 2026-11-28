@@ -11,12 +11,24 @@
  *   判断型函数被改一条跳转就绕过去了。这里的返回值就是解密后的选择器表本身，
  *   破解者即使把校验改成恒真，也拿不到表——表只存在于这段被虚拟化的代码里。
  *
+ * 为什么密钥内置在这个 DLL 里：
+ *   上一个版本每次开工都要从远程变量取当期密钥，等于每周必须有人改一次后台，
+ *   忘一次全员失灵。现在把未来 N 期的密钥种子直接编进 DLL（``period_keys.h``
+ *   由 build_gate.py 生成），客户端只按本地时间算「第几期」。
+ *   抓包拿不到任何密钥（服务端只下发一个期号数字），运维成本归零；
+ *   以后换密钥随发版自动生效——重跑 build_selector_tables.py 再编译一次就是新的一批。
+ *
  * 对外接口（ctypes 直接调）：
  *   int dyops_unseal(const char *blob_b64, int blob_len, const char *key_hex,
  *                    char **out_json, int *out_len);
  *       0 = 成功；1 = 参数错；2 = base64 坏；3 = 认证标签不匹配（密钥不对/密文被改）；
  *       4 = 输出缓冲失败；5 = 明文不是 JSON 对象；
  *       6 = 加解密子系统异常；7 = 检测到调试器（不吐明文）。
+ *   int dyops_unseal_slot(const char *blob_b64, int blob_len, int slot,
+ *                         char **out_json, int *out_len);
+ *       同上的返回码，但密钥来自内置槽位（0..N-1 为期密钥，DYOPS_SLOT_REMOTE 为
+ *       远程关键选择器专用槽）。密钥从头到尾不出这个函数。
+ *   int dyops_slot_count(void);  内置期密钥个数
  *   void dyops_free(char *p);
  *   int dyops_selfcheck(const char *expect_text_sha256);
  *       位掩码：1 IsDebuggerPresent / 2 PEB.BeingDebugged / 4 远程调试器
@@ -32,6 +44,23 @@
 #include <string.h>
 
 #include "VMProtectSDK.h"
+
+/* period_keys.h 由 build_gate.py 在编译前生成（不随源码入库）：
+ *   #define DYOPS_SLOT_COUNT 60
+ *   static const unsigned char DYOPS_SLOTS[DYOPS_SLOT_COUNT + 1][32] = {...};
+ * 最后一槽（索引 DYOPS_SLOT_COUNT）是远程关键选择器专用密钥。
+ * 没有这个文件时退化成「只能按 hex 密钥解」，方便单独调试 C 模块。 */
+#if defined(__has_include)
+#  if __has_include("period_keys.h")
+#    include "period_keys.h"
+#    define DYOPS_SLOT_REMOTE DYOPS_SLOT_COUNT
+#  endif
+#endif
+#ifndef DYOPS_SLOT_COUNT
+#  define DYOPS_SLOT_COUNT 0
+#  define DYOPS_SLOT_REMOTE 0
+static const unsigned char DYOPS_SLOTS[1][32] = {{0}};
+#endif
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(x) (((NTSTATUS)(x)) >= 0)
@@ -203,9 +232,14 @@ static int gcm_decrypt(const unsigned char *key32, const unsigned char *nonce,
 
 /* ------------------------------------------------------- 导出：解密入口 */
 
-__declspec(dllexport) int dyops_unseal(const char *blob_b64, int blob_len,
-                                       const char *key_hex,
-                                       char **out_json, int *out_len) {
+/*
+ * 解密核心。密钥要么来自内置槽位（slot >= 0），要么来自调用方传的 hex
+ * （slot < 0，仅调试/测试用）。整段包在 VMProtectBeginUltra 里，包括
+ * 「从槽位取密钥 + 派生 + 解密 + 认证标签校验」，所以密钥从头到尾不出函数。
+ */
+static int unseal_core(const char *blob_b64, int blob_len,
+                       const char *key_hex, int slot,
+                       char **out_json, int *out_len) {
     unsigned char *raw = NULL;
     unsigned char *plain = NULL;
     unsigned char key_seed[64];
@@ -216,7 +250,10 @@ __declspec(dllexport) int dyops_unseal(const char *blob_b64, int blob_len,
     int cipher_len = 0;
     int rc = 1;
 
-    if (!blob_b64 || blob_len <= 0 || !key_hex || !out_json || !out_len) {
+    if (!blob_b64 || blob_len <= 0 || !out_json || !out_len) {
+        return 1;
+    }
+    if (slot < 0 && !key_hex) {
         return 1;
     }
     *out_json = NULL;
@@ -254,15 +291,28 @@ __declspec(dllexport) int dyops_unseal(const char *blob_b64, int blob_len,
         }
     }
 
-    seed_len = from_hex(key_hex, strlen(key_hex), key_seed, sizeof(key_seed));
-    if (seed_len <= 0) {
-        rc = 1;
-        goto done;
-    }
-    /* 与 Python 的 hashlib.sha256(bytes.fromhex(text)).digest() 一致 */
-    if (sha256(key_seed, (size_t)seed_len, key32) != 0) {
-        rc = 6;
-        goto done;
+    if (slot >= 0) {
+        /* 内置槽：期密钥 0..N-1，DYOPS_SLOT_REMOTE 留给远程关键选择器。
+         * N=0（没有密钥清单的临时编译）时只剩远程专用槽可用。 */
+        if (slot > DYOPS_SLOT_REMOTE) {
+            rc = 1;
+            goto done;
+        }
+        if (sha256(DYOPS_SLOTS[slot], AES_KEY_LEN, key32) != 0) {
+            rc = 6;
+            goto done;
+        }
+    } else {
+        seed_len = from_hex(key_hex, strlen(key_hex), key_seed, sizeof(key_seed));
+        if (seed_len <= 0) {
+            rc = 1;
+            goto done;
+        }
+        /* 与 Python 的 hashlib.sha256(bytes.fromhex(text)).digest() 一致 */
+        if (sha256(key_seed, (size_t)seed_len, key32) != 0) {
+            rc = 6;
+            goto done;
+        }
     }
 
     raw = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)blob_len + 4);
@@ -323,6 +373,27 @@ done:
 
     VMProtectEnd();
     return rc;
+}
+
+/* 按 hex 密钥解密（调试与测试用；线上走下面的槽位版本） */
+__declspec(dllexport) int dyops_unseal(const char *blob_b64, int blob_len,
+                                       const char *key_hex,
+                                       char **out_json, int *out_len) {
+    return unseal_core(blob_b64, blob_len, key_hex, -1, out_json, out_len);
+}
+
+/* 按内置槽位解密：密钥不出 DLL，抓包也拿不到 */
+__declspec(dllexport) int dyops_unseal_slot(const char *blob_b64, int blob_len,
+                                            int slot,
+                                            char **out_json, int *out_len) {
+    if (slot < 0) {
+        return 1;
+    }
+    return unseal_core(blob_b64, blob_len, NULL, slot, out_json, out_len);
+}
+
+__declspec(dllexport) int dyops_slot_count(void) {
+    return DYOPS_SLOT_COUNT;
 }
 
 __declspec(dllexport) void dyops_free(char *p) {

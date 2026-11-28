@@ -120,6 +120,15 @@ def _load() -> Any:
                 ctypes.POINTER(ctypes.c_int),
             ]
             lib.dyops_unseal.restype = ctypes.c_int
+            lib.dyops_unseal_slot.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            lib.dyops_unseal_slot.restype = ctypes.c_int
+            lib.dyops_slot_count.restype = ctypes.c_int
             lib.dyops_free.argtypes = [ctypes.c_void_p]
             lib.dyops_free.restype = None
             lib.dyops_text_hash.argtypes = [ctypes.c_char_p, ctypes.c_int]
@@ -188,6 +197,24 @@ def required() -> bool:
         return False
 
 
+def _take_output(lib: Any, out: Any, out_len: Any) -> Optional[Dict[str, Any]]:
+    """把原生层交出来的 JSON 取成字典，并释放原生存的缓冲。"""
+    if not out.value or out_len.value <= 0:
+        return None
+    try:
+        raw = ctypes.string_at(out, out_len.value)
+    finally:
+        try:
+            lib.dyops_free(out)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def unseal(blob_b64: str, key_hex: str) -> Optional[Dict[str, Any]]:
     """用原生模块解密一张表；失败返回 None（调用方决定是否回退）。"""
     lib = _load()
@@ -214,22 +241,56 @@ def unseal(blob_b64: str, key_hex: str) -> Optional[Dict[str, Any]]:
         if rc not in (RC_AUTH_FAIL,):
             _LOG.warning("[门禁] 解密返回码 %s", rc)
         return None
-    if not out.value or out_len.value <= 0:
+    return _take_output(lib, out, out_len)
+
+
+def unseal_slot(blob_b64: str, slot: int) -> Optional[Dict[str, Any]]:
+    """用内置密钥槽解密；密钥不经过 Python，也不存在于任何文件。
+
+    :param slot: 0..N-1 是各期密钥；``SLOT_REMOTE`` 是远程关键选择器专用槽。
+    """
+    lib = _load()
+    if lib is None or not blob_b64:
+        return None
+    slot = int(slot)
+    if slot < 0:
         return None
 
+    out = ctypes.c_void_p()
+    out_len = ctypes.c_int()
     try:
-        raw = ctypes.string_at(out, out_len.value)
-    finally:
-        try:
-            lib.dyops_free(out)
-        except Exception:  # noqa: BLE001
-            pass
-
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        rc = lib.dyops_unseal_slot(
+            blob_b64.encode("ascii", "ignore"),
+            len(blob_b64),
+            slot,
+            ctypes.byref(out),
+            ctypes.byref(out_len),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("[门禁] 槽位解密异常：%s", exc)
         return None
-    return data if isinstance(data, dict) else None
+
+    if rc != RC_OK:
+        if rc not in (RC_AUTH_FAIL,):
+            _LOG.warning("[门禁] 槽位解密返回码 %s（slot=%s）", rc, slot)
+        return None
+    return _take_output(lib, out, out_len)
+
+
+def slot_count() -> int:
+    """内置期密钥个数；0 表示这个 DLL 没带密钥表。"""
+    lib = _load()
+    if lib is None:
+        return 0
+    try:
+        return max(0, int(lib.dyops_slot_count()))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def remote_slot() -> int:
+    """远程关键选择器专用槽的索引（等于期密钥个数）。"""
+    return slot_count()
 
 
 def text_hash() -> str:

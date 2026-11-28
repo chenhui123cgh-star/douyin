@@ -467,7 +467,13 @@ class KauthClient:
 
     # ---------------------------------------------------- 关键选择器（远程下发）
     def fetch_remote_selectors(self) -> dict:
-        """从 dyops_selectors_v1 取关键选择器；失败返回空字典（功能静默失灵）。"""
+        """从 dyops_selectors_v1 取关键选择器；失败返回空字典（功能静默失灵）。
+
+        支持两种返回格式：
+        - ``v:2``（当前）：``{"v":2,"blob":"<base64>"}``，密文由 DLL 内置的专用
+          密钥解开。抓包只能拿到 blob，没有密钥解不开。
+        - ``v:1``（旧）：``{"v":1,"selectors":{...}}`` 明文，仅兼容还没更新的后台。
+        """
         if self._sdk is None:
             return {}
         try:
@@ -483,7 +489,25 @@ class KauthClient:
             payload = json.loads(raw)
         except (TypeError, ValueError):
             return {}
-        if not isinstance(payload, dict) or payload.get("v") != 1:
+        if not isinstance(payload, dict):
+            return {}
+
+        version = payload.get("v")
+        if version == 2:
+            blob = payload.get("blob")
+            if not isinstance(blob, str) or not blob:
+                return {}
+            try:
+                from . import native_gate
+
+                rows = native_gate.unseal_slot(blob, native_gate.remote_slot())
+            except Exception:  # noqa: BLE001
+                rows = None
+            if not isinstance(rows, dict):
+                return {}
+            return {str(k): v for k, v in rows.items() if isinstance(v, str) and v.strip()}
+
+        if version != 1:
             return {}
         rows = payload.get("selectors")
         if not isinstance(rows, dict):

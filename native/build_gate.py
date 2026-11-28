@@ -39,6 +39,71 @@ VMP_INCLUDE = VMP_DIR / "Include" / "C"
 VMP_IMPORT_LIB = VMP_DIR / "Lib" / "Windows" / "VMProtectSDK64.lib"
 VMP_PROJECT = HERE / "dyops_gate64.vmp"
 
+# 密钥清单由 tools/build_selector_tables.py 生成，一行一期：``期号,16进制密钥``。
+# 编译前转成 C 数组编进 DLL —— 这样密钥不进任何明文配置文件，抓包也拿不到。
+KEY_LIST = ROOT / "build_out" / "selector_keys.txt"
+# 远程关键选择器专用的固定密钥（与期轮换无关，改版重新加密时才需要换）
+REMOTE_SLOT_KEY = ROOT / "build_out" / "remote_slot.key"
+
+
+def _read_remote_slot_key() -> bytes:
+    """取远程关键选择器专用密钥的 32 字节种子；没有就生成一个。"""
+    if REMOTE_SLOT_KEY.exists():
+        text = REMOTE_SLOT_KEY.read_text(encoding="utf-8").strip()
+        if len(text) == 64:
+            try:
+                return bytes.fromhex(text)
+            except ValueError:
+                pass
+    import secrets
+
+    seed = secrets.token_bytes(32)
+    REMOTE_SLOT_KEY.parent.mkdir(parents=True, exist_ok=True)
+    REMOTE_SLOT_KEY.write_text(seed.hex() + "\n", encoding="utf-8")
+    print("已生成远程关键项专用密钥 -> {}".format(REMOTE_SLOT_KEY))
+    return seed
+
+
+def write_period_keys() -> int:
+    """把密钥清单写成 period_keys.h，返回槽位数（0 表示没有清单）。"""
+    WORK.mkdir(parents=True, exist_ok=True)
+    target = WORK / "period_keys.h"
+
+    seeds = []
+    if KEY_LIST.exists():
+        for line in KEY_LIST.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            _period, _, key_hex = line.partition(",")
+            key_hex = key_hex.strip()
+            if len(key_hex) != 64:
+                continue
+            try:
+                seeds.append(bytes.fromhex(key_hex))
+            except ValueError:
+                continue
+
+    seeds.append(_read_remote_slot_key())
+
+    lines = [
+        "/* 由 native/build_gate.py 生成，请勿手改、也不要提交到仓库。 */",
+        "#ifndef DYOPS_PERIOD_KEYS_H",
+        "#define DYOPS_PERIOD_KEYS_H",
+        "",
+        "#define DYOPS_SLOT_COUNT {}".format(len(seeds) - 1),
+        "",
+        "static const unsigned char DYOPS_SLOTS[{}][32] = {{".format(len(seeds)),
+    ]
+    for index, seed in enumerate(seeds):
+        body = ", ".join("0x{:02x}".format(b) for b in seed)
+        tag = "远程关键项专用" if index == len(seeds) - 1 else "第 {} 期".format(index)
+        lines.append("    {{{}}},  /* {} */".format(body, tag))
+    lines += ["};", "", "#endif", ""]
+    target.write_text("\n".join(lines), encoding="utf-8")
+    print("已生成 {}（{} 个期槽 + 1 个远程专用槽）".format(target.name, len(seeds) - 1))
+    return len(seeds) - 1
+
 
 def find_gcc() -> str:
     for path in GCC_CANDIDATES:
@@ -54,6 +119,7 @@ def compile_dll() -> None:
     gcc = find_gcc()
     WORK.mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE / "dyops_gate.c", WORK / "dyops_gate.c")
+    write_period_keys()
     target = WORK / "dyops_gate64.dll"
     if target.exists():
         target.unlink()
