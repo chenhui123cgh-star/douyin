@@ -123,6 +123,16 @@ class VoucherExpiryTests(unittest.TestCase):
         """服务端没给到期时间时不做上限推断，交给本地 HMAC 与租约。"""
         self.assertTrue(server_voucher.expires_within({"body": "{}"}, time.time()))
 
+    def test_expired_licence_voucher_cannot_extend(self) -> None:
+        """已经过期的卡密：凭证照样能验签，但算出来的上限是过去，续不了命。"""
+        numbers, public_pem = _make_keypair()
+        assertion = _assertion('{"serverExpireTime":"2000-01-01 00:00:00"}')
+        assertion["sign"] = _server_sign(assertion, numbers)
+        self.assertTrue(server_voucher.verify(assertion, public_pem))
+        self.assertFalse(server_voucher.expires_within(assertion, time.time()))
+        stored = server_voucher.protect(server_voucher.pack(assertion))
+        self.assertFalse(server_voucher.stored_expiry_ok(stored, public_pem, time.time()))
+
 
 class VoucherStorageTests(unittest.TestCase):
     """落库形态：pack/unpack + DPAPI 包装 + 篡改/缺失一律拒绝。"""
