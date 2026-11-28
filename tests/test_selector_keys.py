@@ -39,7 +39,13 @@ def _encrypt(rows: dict, key_hex: str) -> str:
 
 
 class LoadTests(unittest.TestCase):
+    def setUp(self):
+        # 真实 selector_tables.py 可能已经带上多期密文，这里统一按「老产物」测
+        self._no_periods = mock.patch.object(sk, "_periods", return_value={})
+        self._no_periods.start()
+
     def tearDown(self):
+        self._no_periods.stop()
         sk.reset()
 
     def test_plain_loads_in_source_tree(self):
@@ -94,7 +100,12 @@ class LoadTests(unittest.TestCase):
 
 
 class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self._no_periods = mock.patch.object(sk, "_periods", return_value={})
+        self._no_periods.start()
+
     def tearDown(self):
+        self._no_periods.stop()
         sk.reset()
 
     def test_plain_preferred_when_allowed(self):
@@ -134,6 +145,89 @@ class BootstrapTests(unittest.TestCase):
         with mock.patch.object(sk, "_cipher_blobs", return_value={"private_message": blob}):
             self.assertTrue(sk.install(b64))
         self.assertEqual(sk.sel("pm.row"), "[data-e2e='conversation-item']")
+
+
+class PeriodTests(unittest.TestCase):
+    """按期轮换：本地有多期密文，远程只给当期密钥。"""
+
+    def tearDown(self):
+        sk.reset()
+
+    def _periods(self, plan):
+        return {
+            period: {"private_message": _encrypt(rows, key)}
+            for period, key, rows in plan
+        }
+
+    def test_install_uses_the_period_key_that_matches(self):
+        older = {"pm.row": ".old-row"}
+        newer = {"pm.row": ".new-row"}
+        periods = self._periods(
+            [(2969, "a" * 64, older), (2970, "b" * 64, newer)]
+        )
+        with mock.patch.object(sk, "_periods", return_value=periods):
+            self.assertTrue(sk.install("b" * 64))
+        self.assertEqual(sk.status(), "cipher")
+        self.assertEqual(sk.sel("pm.row"), ".new-row")
+        self.assertIn("2970", sk.detail())
+
+    def test_key_group_takes_whichever_matches(self):
+        """远程下发「当期,下期」两把，任一把命中即可。"""
+        periods = self._periods([(2970, "c" * 64, {"pm.row": ".v"})])
+        with mock.patch.object(sk, "_periods", return_value=periods):
+            self.assertTrue(sk.install("d" * 64 + "," + "c" * 64))
+        self.assertEqual(sk.sel("pm.row"), ".v")
+
+    def test_stale_package_fails_closed(self):
+        """包里的期数全都对不上远程密钥时，必须解不开而不是乱猜。"""
+        periods = self._periods([(2900, "e" * 64, {"pm.row": ".v"})])
+        with mock.patch.object(sk, "_periods", return_value=periods):
+            self.assertFalse(sk.install("f" * 64))
+        self.assertEqual(sk.status(), "cipher_failed")
+        self.assertEqual(sk.sel("pm.row"), sk.UNAVAILABLE)
+
+    def test_parse_keys_handles_separators_and_duplicates(self):
+        first, second = "a" * 64, "b" * 64
+        for text in (
+            "{},{}".format(first, second),
+            "{};{}\n".format(first, second),
+            " {}\n{}\n".format(first, second),
+            "{},{},{}".format(first, second, first),
+        ):
+            with self.subTest(text=text[:8]):
+                self.assertEqual(sk.parse_keys(text), [first, second])
+        self.assertEqual(sk.parse_keys(""), [])
+        self.assertEqual(sk.parse_keys(None), [])
+
+
+class BootstrapRotationTests(unittest.TestCase):
+    def tearDown(self):
+        sk.reset()
+
+    def test_rotation_var_wins_over_legacy(self):
+        periods = {2970: {"private_message": _encrypt({"pm.row": ".rot"}, "1" * 64)}}
+        legacy = {"private_message": _encrypt({"pm.row": ".old"}, "2" * 64)}
+
+        def fetch(name):
+            return {"dyops.key2": "1" * 64, "dyops.key": "2" * 64}.get(name)
+
+        with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
+                mock.patch.object(sk, "_periods", return_value=periods), \
+                mock.patch.object(sk, "_cipher_blobs", return_value=legacy):
+            self.assertEqual(sk.bootstrap(fetch), "cipher")
+        self.assertEqual(sk.sel("pm.row"), ".rot")
+
+    def test_falls_back_to_legacy_var_when_rotation_fails(self):
+        legacy = {"private_message": _encrypt({"pm.row": ".old"}, "2" * 64)}
+
+        def fetch(name):
+            return {"dyops.key2": "9" * 64, "dyops.key": "2" * 64}.get(name)
+
+        with mock.patch.dict(os.environ, {"DYOPS_SELECTOR_PLAIN": "0"}), \
+                mock.patch.object(sk, "_periods", return_value={}), \
+                mock.patch.object(sk, "_cipher_blobs", return_value=legacy):
+            self.assertEqual(sk.bootstrap(fetch), "cipher")
+        self.assertEqual(sk.sel("pm.row"), ".old")
 
 
 if __name__ == "__main__":
