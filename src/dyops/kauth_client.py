@@ -289,8 +289,16 @@ class KauthClient:
         """SDK 是否就绪（文件存在 + 配置齐全）。"""
         if self._sdk is not None:
             return True
-        if not (self._config.kauth_program_id and self._config.kauth_program_secret):
-            self._last_error = "授权服务配置异常，请重新安装程序后再试。"
+        if not (
+            self._config.kauth_api_domain
+            and self._config.kauth_program_id
+            and self._config.kauth_program_secret
+        ):
+            self._last_error = (
+                "授权服务配置异常，请重新安装程序后再试。"
+                "（域名/程序ID/商户密钥都由密封模块提供，"
+                "源码运行需先执行 tools\\seal_kauth_secret.py）"
+            )
             return False
         try:
             from .kauth import Kauth  # type: ignore

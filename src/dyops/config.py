@@ -177,25 +177,42 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def _read_program_secret() -> str:
-    """取 Kauth 商户密钥：源码里不再写明文。
+def _read_sealed(name: str, env_name: str, default: str = "") -> str:
+    """从密封模块读一条授权配置；环境变量优先（临时排障、CI 构建）。
 
-    顺序：环境变量 ``DYOPS_KAUTH_SECRET``（临时排障、CI 构建）→ 构建期生成的
-    ``_kauth_secret`` 模块（``tools/seal_kauth_secret.py`` 生成，已被 .gitignore 排除）。
-    两处都没有就返回空串，由 ``KauthClient.available()`` 给出「商户密钥缺失」的明确提示，
-    不会带着空密钥去发请求。
+    密封模块由 ``tools/seal_kauth_secret.py`` 生成，已被 .gitignore 排除。
+    读不到就退回 ``default``——调用方（``KauthClient.available()``）会给出明确提示，
+    不会带着空配置去发请求。
     """
-    env = os.environ.get("DYOPS_KAUTH_SECRET", "").strip()
+    env = os.environ.get(env_name, "").strip()
     if env:
         return env
     try:
         from ._kauth_secret import reveal
     except Exception:  # noqa: BLE001 - 没生成过密封模块属于正常情况
-        return ""
+        return default
     try:
-        return str(reveal())
-    except Exception:  # noqa: BLE001 - 模块内容损坏时同样退回空串
-        return ""
+        return str(reveal(name))
+    except Exception:  # noqa: BLE001 - 条目缺失或内容损坏时退回默认值
+        return default
+
+
+def _read_program_secret() -> str:
+    """商户密钥：源码里不写明文。"""
+    return _read_sealed("secret", "DYOPS_KAUTH_SECRET")
+
+
+def _read_api_domain() -> str:
+    """接口域名：源码里不写明文，避免静态检索一眼看出对接的是哪家验证。
+
+    注意这只是提高检索成本——TLS 握手的 SNI 仍会把域名暴露给中间人，
+    要彻底隐藏只能自建中转。
+    """
+    return _read_sealed("domain", "DYOPS_KAUTH_DOMAIN")
+
+
+def _read_program_id() -> str:
+    return _read_sealed("program_id", "DYOPS_KAUTH_PROGRAM_ID")
 
 
 @dataclass(frozen=True)
@@ -209,10 +226,10 @@ class AppConfig:
     # 显式指定浏览器内核（留空则按「内置 Chromium → 系统 Chrome → 系统 Edge」自动找）
     browser_executable: Optional[Path] = None
 
-    # Kauth 网络验证配置（从商户后台获取后填入）
-    kauth_api_domain: str = "https://api.kauth.cn"
-    kauth_program_id: str = "2114227220760637442"
-    # 商户密钥不进源码：见 _read_program_secret()（环境变量 → 密封模块）
+    # 网络验证配置：域名 / 程序 ID / 商户密钥都不进源码，
+    # 统一由 _kauth_secret 密封模块提供（见 _read_sealed）。
+    kauth_api_domain: str = field(default_factory=_read_api_domain)
+    kauth_program_id: str = field(default_factory=_read_program_id)
     kauth_program_secret: str = field(default_factory=_read_program_secret)
     kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1loLgFBTzsKLJWkbyEnZvqRN85PxK6vibQkpZf8XErnAoUF1FyYtPSc9R9+ZHnv8XpNS38Nvc5CchgMYk1uCuD5NT2Te7HtiiKImGum6Vjm9PVlJoaq4EEF7B6Yf4JV2MRwQkUodfrBG9mNF9jW+oGlG5XD1Zdo+iAeG6Fn+rcwIDAQAB"
     kauth_platform_type: str = "python_pc"
