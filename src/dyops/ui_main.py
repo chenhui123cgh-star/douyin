@@ -582,49 +582,13 @@ class MainWindow(QMainWindow):
 
         sidebar_layout.addStretch(1)
 
-        self.user_card = QFrame()
-        self.user_card.setObjectName("userCard")
-        uc_lay = QVBoxLayout(self.user_card)
-        uc_lay.setContentsMargins(12, 10, 12, 8)
-        uc_lay.setSpacing(7)
-
-        # 第一行：状态圆点 + 账号名 + 套餐标签
-        uc_row1 = QHBoxLayout()
-        uc_row1.setSpacing(7)
-        self._uc_dot = QLabel()
-        self._uc_dot.setFixedSize(8, 8)
-        self._uc_dot.setVisible(False)
-        uc_row1.addWidget(self._uc_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.user_name_label = QLabel("")
-        uc_row1.addWidget(self.user_name_label)
-        uc_row1.addStretch(1)
-        self.plan_label = QLabel("")
-        uc_row1.addWidget(self.plan_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        uc_lay.addLayout(uc_row1)
-
-        # 第二行：有效期（没有日期时整行隐藏）
-        self._uc_expire_row = QHBoxLayout()
-        self._uc_expire_row.setSpacing(6)
-        self._uc_expire_icon = QLabel()
-        self._uc_expire_icon.setFixedSize(14, 14)
-        self._uc_expire_row.addWidget(self._uc_expire_icon, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.user_expire_label = QLabel("")
-        self._uc_expire_row.addWidget(self.user_expire_label)
-        self._uc_expire_row.addStretch(1)
-        uc_lay.addLayout(self._uc_expire_row)
-
-        # 分隔线 + 检查更新：收进同一张卡，避免两块白色浮块并排显得散
-        self._uc_divider = QFrame()
-        self._uc_divider.setFixedHeight(1)
-        uc_lay.addWidget(self._uc_divider)
-
-        self.check_update_btn = QPushButton("检查更新")
-        self.check_update_btn.setObjectName("checkUpdateButton")
-        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.check_update_btn.setFixedHeight(30)
-        self.check_update_btn.setIconSize(QSize(14, 14))
-        uc_lay.addWidget(self.check_update_btn)
-        sidebar_layout.addWidget(self.user_card)
+        # 账号名 / 卡类型 / 有效期 / 检查更新已挪到「概览」页顶部（见 ui_overview
+        # 的 _build_account）。这里保留同名属性指向那边的控件，main.py 里回填
+        # 账号信息、套餐标签、有效期的四处调用不用改。
+        self.user_name_label = self.overview_page.account_name_label
+        self.plan_label = self.overview_page.plan_label
+        self.user_expire_label = self.overview_page.user_expire_label
+        self.check_update_btn = self.overview_page.check_update_btn
 
         shell.addWidget(sidebar)
         right_col = QVBoxLayout()
@@ -906,93 +870,16 @@ class MainWindow(QMainWindow):
         self.theme_toggle_btn.setToolTip("切换到白天模式" if dark else "切换到夜间模式")
 
     def _apply_sidebar_styles(self) -> None:
-        """刷新侧边栏里组件级硬编码样式（用户卡、底部按钮），随主题切换。"""
-        p = theme.palette()
-        card_bg = p.get("sidebar_card_bg", "")
-        card_border = p.get("sidebar_card_border", "")
-        muted = p.get("sidebar_muted", "")
-        text = p.get("sidebar_text", "")
-        hover_bg = p.get("sidebar_hover", "")
-        dark = theme.is_dark()
+        """刷新组件级硬编码样式（标题栏按钮 + 概览页账号条），随主题切换。
 
-        # 用户卡：整卡圆角，账号、有效期、检查更新共用一张卡
-        self.user_card.setStyleSheet(
-            f"#userCard{{background:{card_bg};"
-            f"border:1px solid {card_border};"
-            "border-radius:12px;}"
-        )
-        # 状态圆点：账号信息回填后显示，已登录统一用主题 success 色
-        user_name = self.user_name_label.text().strip()
-        self._uc_dot.setVisible(bool(user_name))
-        dot_color = p.get("success", "#16a34a") if user_name else muted
-        self._uc_dot.setStyleSheet(
-            f"background:{dot_color};border-radius:4px;"
-        )
-        self.user_name_label.setStyleSheet(
-            f"color:{text};font-size:13px;font-weight:600;background:transparent;"
-        )
-        # 有效期行：没有日期时整行不占位，卡片保持紧凑
-        has_expire = bool(self.user_expire_label.text().strip())
-        self._uc_expire_icon.setVisible(has_expire)
-        self.user_expire_label.setVisible(has_expire)
-        if has_expire:
-            expire_svg = (
-                '<path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/>'
-                if "剩余" in self.user_expire_label.text()
-                else '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
-            )
-            self._uc_expire_icon.setPixmap(
-                line_icon(expire_svg, muted, 14).pixmap(14, 14)
-            )
-            self.user_expire_label.setStyleSheet(
-                f"color:{muted};font-size:10.5px;background:transparent;"
-            )
-        # 套餐标签：按卡类型取语义色，日夜都从主题取色，避免写死颜色打架
-        plan_text = self.plan_label.text().strip()
-        if plan_text:
-            tone = {
-                "天卡": "danger",
-                "周卡": "warning",
-                "月卡": "accent",
-                "年卡": "success",
-            }.get(plan_text, "accent")
-            plan_color = theme.color(tone)
-            tint = QColor(plan_color)
-            alpha = 44 if dark else 28
-            self.plan_label.setStyleSheet(
-                f"background:rgba({tint.red()},{tint.green()},{tint.blue()},{alpha});"
-                f"color:{plan_color};font-size:9.5px;padding:1px 7px;"
-                "border-radius:6px;font-weight:600;"
-            )
-            self.plan_label.setVisible(True)
-        else:
-            self.plan_label.setStyleSheet("background:transparent;")
-            self.plan_label.setVisible(False)
-        # 分隔线与检查更新：同一张卡内的轻量操作行
-        self._uc_divider.setStyleSheet(f"background:{card_border};border:0;")
-        self.check_update_btn.setIcon(
-            line_icon(
-                '<path d="M20 11a8 8 0 1 0-2 5.3"/><path d="M20 5v6h-6"/>',
-                muted,
-                14,
-                disabled_color=muted,
-            )
-        )
-        accent_soft = p.get("accent_soft", "rgba(37,99,235,0.10)")
-        # 字号与字重通过 QFont 设置，避免 QSS 里重复声明字体
-        btn_font = self.check_update_btn.font()
-        btn_font.setPixelSize(12)
-        btn_font.setWeight(QFont.Weight.DemiBold)
-        self.check_update_btn.setFont(btn_font)
-        btn_qss = (
-            "QPushButton#checkUpdateButton{background:transparent;"
-            f"color:{muted};border:0;border-radius:6px;padding:0 4px;}}"
-            "QPushButton#checkUpdateButton:hover{"
-            f"background:{hover_bg};color:{text};}}"
-            "QPushButton#checkUpdateButton:pressed{"
-            f"background:{accent_soft};color:{text};}}"
-        )
-        self.check_update_btn.setStyleSheet(btn_qss)
+        账号名 / 卡类型 / 有效期 / 检查更新都不在侧边栏了，样式统一交给
+        概览页的 ``refresh_theme`` 处理，这里只负责标题栏那颗主题按钮。
+        """
+        hover_bg = theme.palette().get("sidebar_hover", "")
+        try:
+            self.overview_page.refresh_theme()
+        except Exception:  # noqa: BLE001 - 主题刷新失败不能挡住界面
+            pass
         # 主题切换按钮在标题栏，用透明背景（仅图标），hover 时微亮
         self.theme_toggle_btn.setStyleSheet(
             "QPushButton{background:transparent;border:0;border-radius:6px;}"

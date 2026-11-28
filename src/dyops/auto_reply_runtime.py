@@ -20,6 +20,7 @@ Qt 对象；``progress`` 回调只负责把一行日志交回界面线程。
 from __future__ import annotations
 
 import random
+import time
 from typing import Dict, List
 
 from .auto_reply_store import (
@@ -32,11 +33,23 @@ from .auto_reply_store import (
 )
 from .auto_reply_browser import snippet_looks_like_own_text
 from .models import SessionStatus
+from .peer_directory import (
+    NicknameCache,
+    build_directory,
+    cookies_header,
+    is_group_conversation_id,
+)
 from .private_message_runtime import MESSAGE_LIMIT, MessageCancelled, PauseControl
 from .sensitive_words import strip_zero_width
 
 
 SYSTEM_NAME_MARKERS = ("系统消息", "系统通知", "抖音小助手", "创作者小助手")
+
+# 会话目录的复用时长（秒）。账号间隔只有 5 秒，每轮都重拉会话列表会把这个
+# 接口打得比消息聚合还频繁（两个功能叠加容易触发限流）。30 秒内的会话变化
+# 很小；真碰上「刚到的会话没进目录」，它不会被点开、未读还在，缓存过期后
+# 下一轮就能正常处理。
+DIRECTORY_TTL_SECONDS = 30.0
 
 
 def template_lines(content: str) -> List[str]:
@@ -62,6 +75,8 @@ class AutoReplyRunner:
         self.pause = pause or PauseControl()
         self.rng = rng or random.Random()
         self.ticket_check = ticket_check
+        # account_id -> (取到时间, SessionDirectory)：见 DIRECTORY_TTL_SECONDS
+        self._directory_cache: Dict[str, tuple] = {}
 
     def _check_message_ticket(self, stop_event) -> None:
         if not self.ticket_check:
@@ -167,6 +182,50 @@ class AutoReplyRunner:
 
     # ------------------------------------------------------------------ 单账号
 
+    def _build_directory(self, account, storage, account_name, progress):
+        """构建「会话名 → conversation_id」目录，用来零点击区分群聊。
+
+        私信列表的 DOM 行上取不到 id，只有会话名；而首屏接口能给出每个会话的
+        conversation_id 与参与者 sec_uid，再换成昵称就能反查。没有这份目录，
+        群聊只能靠「点开看 id」判断——而点开本身会把群标成已读。
+
+        失败返回 None：调用方退回老路（点开后看 id），仍不会把回复发进群里。
+        """
+        try:
+            from .message_center_poll import poll_account
+
+            cache = NicknameCache(self.database.load_peer_nicknames(account.id))
+            known_groups = self.database.load_group_peers(account.id)
+            rows = poll_account(
+                storage,
+                self_uid=int(getattr(account, "uid", 0) or 0),
+                proxy=str(getattr(account, "proxy", "") or ""),
+            )
+            directory = build_directory(
+                rows, cookies_header(storage.get("cookies") or []), cache, known_groups
+            )
+            fresh = cache.drain()
+            if fresh:
+                self.database.save_peer_nicknames(account.id, fresh)
+        except Exception as error:  # noqa: BLE001 - 目录建不起来不该停掉整轮回复
+            progress("「{}」群聊识别未就绪（{}），本轮按单聊处理".format(
+                account_name, str(error).splitlines()[0][:120]))
+            return None
+        if directory.has_group:
+            detail = "，其中群聊 {} 个".format(len(directory.group_ids))
+        else:
+            detail = "，没有群聊"
+        if directory.complete:
+            progress("「{}」群聊识别就绪：单聊 {} 个{}（昵称命中 {}/{}）".format(
+                account_name, directory.private_total, detail,
+                directory.private_named, directory.private_total))
+        else:
+            # 昵称没拿全时不做「对不上即群」的推断：那会把拉不到昵称的单聊
+            # 误判成群直接跳过，客户就永远等不到回复。
+            progress("「{}」会话目录不完整（昵称 {}/{}）：认不出的会话按单聊处理".format(
+                account_name, directory.private_named, directory.private_total))
+        return directory
+
     def _run_account(self, job: Dict[str, object], stop_event, progress) -> Dict[str, object]:
         account_id = str(job.get("account_id") or "")
         account_name = str(job.get("account_name") or account_id)
@@ -202,6 +261,17 @@ class AutoReplyRunner:
             return stats
 
         items = list(scan.get("items") or [])
+        # 群聊识别：勾选「回复群聊」时根本不需要区分，省掉这轮接口请求。
+        reply_group = bool(int(config.get("reply_group") or 0))
+        directory = None
+        if not reply_group:
+            cached = self._directory_cache.get(account_id)
+            if cached and time.monotonic() - cached[0] < DIRECTORY_TTL_SECONDS:
+                directory = cached[1]
+            else:
+                directory = self._build_directory(account, storage, account_name, progress)
+                if directory is not None:
+                    self._directory_cache[account_id] = (time.monotonic(), directory)
         states = self.database.list_auto_reply_conversations(account_id)
         baseline = not states
         if baseline:
@@ -236,6 +306,9 @@ class AutoReplyRunner:
             snippet = str(item.get("snippet") or "")
             fingerprint = str(item.get("fingerprint") or "")
             unread = int(item.get("unread") or 0)
+            # 目录里能查到 id 就带上：页面扫描阶段拿不到（DOM 行没有 id），
+            # 而这张表的 conversation_id 一直因此是空的，事后没法按 id 追溯。
+            known_id = directory.conversation_id(name) if directory is not None else ""
             # 会话键优先用 conversation_id：昵称会重名，同名客户会互相串状态。
             conversation_key = str(item.get("conversation_id") or name)
             state = states.get(conversation_key) or states.get(name) or {}
@@ -251,7 +324,7 @@ class AutoReplyRunner:
             if baseline or (not seen and skip_first_scan and unread <= 0):
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread, baseline_done=True,
                     # 基线也要写 replied_fingerprint：否则下一轮 baseline=False 时
                     # 这些「历史未读」会话会满足 unread>0，被一次性批量回复。
@@ -282,6 +355,13 @@ class AutoReplyRunner:
                     account_name, name, int(state.get("last_unread") or 0), unread))
             if any(marker in name for marker in SYSTEM_NAME_MARKERS):
                 skip_reason = "系统会话"
+            elif directory is not None and directory.classify(name) is True:
+                # 群聊：不点开、不发送。点开会把群标成已读，等于替用户「看过了」，
+                # 用户反而不会再去翻这个群。
+                # 万一碰上「刚到达、还没进目录」的新单聊被误判成群：它没被点开，
+                # 未读还在，下一轮已经进了昵称白名单，就会正常回复——错一轮，
+                # 比错发一条安全得多。
+                skip_reason = "群聊（未开启「回复群聊」）"
             elif already_replied:
                 skip_reason = "这条已经回过了，等对方发新消息"
             elif not has_new:
@@ -312,7 +392,7 @@ class AutoReplyRunner:
                     progress("「{}」{}：跳过（{}）".format(account_name, name, skip_reason))
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
                 stats["skipped"] += 1
@@ -322,7 +402,7 @@ class AutoReplyRunner:
                 progress("「{}」回复话术为空，请在「私信内容」里准备模板后重试".format(account_name))
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
                 stats["skipped"] += 1
@@ -338,7 +418,7 @@ class AutoReplyRunner:
                 try:
                     self.database.remember_auto_reply_conversation(
                         account_id, conversation_key, peer_name=name,
-                        conversation_id=str(item.get("conversation_id") or ""),
+                        conversation_id=known_id or str(item.get("conversation_id") or ""),
                         fingerprint=fingerprint, replied=True, unread=unread,
                         replied_fingerprint=fingerprint,
                     )
@@ -355,7 +435,7 @@ class AutoReplyRunner:
                 stats["failed"] += 1
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
             elif outcome == REPLY_STATE_HALTED:
@@ -364,7 +444,7 @@ class AutoReplyRunner:
                 stats["halt"] = True
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                 )
                 break
@@ -374,7 +454,7 @@ class AutoReplyRunner:
                 stats["unknown"] = int(stats.get("unknown") or 0) + 1
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=True, unread=unread,
                     replied_fingerprint=fingerprint,
                 )
@@ -386,7 +466,7 @@ class AutoReplyRunner:
                 # 下一轮就能在列表层直接跳过。
                 self.database.remember_auto_reply_conversation(
                     account_id, name, peer_name=name,
-                    conversation_id=str(item.get("conversation_id") or ""),
+                    conversation_id=known_id or str(item.get("conversation_id") or ""),
                     fingerprint=fingerprint, replied=False, unread=unread,
                     replied_fingerprint=fingerprint,
                 )
@@ -414,6 +494,24 @@ class AutoReplyRunner:
                 conversation_key=conversation_key,
             )
             return REPLY_STATE_FAILED, ""
+
+        # 二次校验：目录可能漏判（昵称没拉到、会话刚改名），而点开后的 id 是
+        # 平台给的真值——纯数字就是群。命中就立刻停，不读消息、不发送，
+        # 并把群名记下来，下一轮连点开都省了。
+        opened_id = str(opened.get("conversation_id") or "")
+        if (opened_id and is_group_conversation_id(opened_id)
+                and not int(config.get("reply_group") or 0)):
+            progress("「{}」{}：确认是群聊，已跳过（未开启「回复群聊」）".format(account_name, name))
+            try:
+                self.database.remember_group_peer(account_id, name, opened_id)
+            except Exception:  # noqa: BLE001 - 记不住也不影响这次跳过
+                pass
+            self.database.record_auto_reply(
+                account_id, account_name, name, snippet, "", REPLY_STATE_SKIPPED,
+                "群聊（未开启「回复群聊」）",
+                conversation_key=conversation_key, conversation_id=opened_id,
+            )
+            return REPLY_STATE_SKIPPED, ""
 
         messages = self.transport.read_last_messages(account_id, stop_event, self.pause)
         last_peer = ""

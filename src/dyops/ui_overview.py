@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QRadialGradient,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -39,6 +41,16 @@ MAX_RECENT_TASKS = 6
 # 实时刷新：页面可见时每 5 秒重算一次，不可见不查库
 REFRESH_INTERVAL_MS = 5_000
 TREND_DAYS = 7
+
+# 采集任务状态 → 列表里显示的胶囊文字
+_STATUS_LABEL = {
+    "completed": "完成",
+    "running": "运行中",
+    "failed": "失败",
+    "needs_human": "待人工",
+    "expired": "已失效",
+    "stopped": "已停止",
+}
 
 # 总览 KPI 的线性图标（viewBox 24，与 B 预览稿的图标语言一致）
 _KPI_ICON_PATHS = {
@@ -95,6 +107,35 @@ def _scaled_font(base: QFont, delta: int, bold: bool = False) -> QFont:
     return font
 
 
+def _mute(color: QColor, saturation: float = 0.45, lighten: float = 0.0) -> QColor:
+    """压掉语义色的饱和度。
+
+    深色主题的 success/warning 是亮绿色与亮琥珀（#4ade80 / #fbbf24），饱和度
+    接近 70%~95%，铺在深海军蓝上会跳出画面。压到四成左右既保留色相区分，
+    又和蓝底同属一个明度层。
+    """
+    hue, sat, light, alpha = color.getHsl()
+    if hue < 0:
+        return QColor(color)
+    sat = max(0, int(sat * max(0.0, min(1.0, saturation))))
+    light = max(0, min(255, int(light + lighten * 255)))
+    return QColor.fromHsl(hue, sat, light, alpha)
+
+
+def _mix(base: QColor, tint: QColor, amount: float) -> QColor:
+    """把语义色按比例掺进底色。
+
+    深色主题的语义色（#4ade80 / #fbbf24）是亮色系，直接大面积铺在深海军蓝上
+    会跳得很突兀。先往卡片底色掺一道，再叠透明度，既有色相又不扎眼。
+    """
+    ratio = max(0.0, min(1.0, float(amount)))
+    return QColor(
+        int(base.red() + (tint.red() - base.red()) * ratio),
+        int(base.green() + (tint.green() - base.green()) * ratio),
+        int(base.blue() + (tint.blue() - base.blue()) * ratio),
+    )
+
+
 class _Card(QFrame):
     """B · 雾面白昼卡片容器：半透明底 + 顶部高光 + 主题阴影，自绘。
 
@@ -109,9 +150,15 @@ class _Card(QFrame):
         self._border = theme.color("card_border")
         self._is_kpi = False
         self._accent_color = None
+        self._tint = None
         self._shadow = QGraphicsDropShadowEffect(self)
         self.setGraphicsEffect(self._shadow)
         self._sync_shadow()
+
+    def set_tint(self, color) -> None:
+        """给整张卡加一层从左到右渐隐的语义色，账号条那种横幅用。"""
+        self._tint = color
+        self.update()
 
     def _sync_shadow(self) -> None:
         """按当前主题设置卡片阴影（B 的 0 12px 34px 近似）。"""
@@ -143,6 +190,38 @@ class _Card(QFrame):
         painter.setClipPath(path)
         painter.fillPath(path, QBrush(base))
 
+        # KPI 卡右上角的语义色柔光：六张卡不再是一模一样的深蓝板
+        if self._is_kpi and self._accent_color is not None:
+            card_base = QColor(self._bg)
+            tone = QColor(self._accent_color)
+            if dark:
+                # 深色下先压饱和度，再往卡片底色掺一点，避免亮绿/亮黄抢戏
+                tone = _mute(tone, 0.42)
+                glow = _mix(card_base, tone, 0.55)
+                glow.setAlpha(72)
+            else:
+                glow = _mix(card_base, tone, 0.30)
+                glow.setAlpha(40)
+            vanish = QColor(glow)
+            vanish.setAlpha(0)
+            radial = QRadialGradient(
+                rect.right() - 8.0, rect.top() + 4.0, rect.width() * 0.92
+            )
+            radial.setColorAt(0.0, glow)
+            radial.setColorAt(1.0, vanish)
+            painter.fillPath(path, QBrush(radial))
+
+        # 账号条这类横幅：左侧带一点强调色，往右淡出
+        if self._tint is not None:
+            tint = QColor(self._tint)
+            tint.setAlpha(40 if dark else 26)
+            clear = QColor(tint)
+            clear.setAlpha(0)
+            wash = QLinearGradient(rect.left(), 0.0, rect.right(), 0.0)
+            wash.setColorAt(0.0, tint)
+            wash.setColorAt(0.85, clear)
+            painter.fillPath(path, QBrush(wash))
+
         # 内容卡的 B sheen：顶部 65%（夜间 6%）白，46% 处降到 10%（夜间 1%）
         if not self._is_kpi:
             sheen = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
@@ -158,12 +237,21 @@ class _Card(QFrame):
 
         painter.setClipping(False)
         if self._is_kpi and self._accent_color is not None:
-            # B 的 .kpi::after：3px 语义色横条贴底、左右到边，不缩在内容内边距里
+            # 底部语义色横条：从左往右渐隐，比整条纯色更轻，也不会把卡片压死
+            bar = QLinearGradient(rect.left(), 0.0, rect.right(), 0.0)
+            bar_tone = QColor(self._accent_color)
+            if dark:
+                bar_tone = _mute(bar_tone, 0.62)
+            start = _mix(QColor(self._bg), bar_tone, 0.85)
+            end = QColor(start)
+            end.setAlpha(0)
+            bar.setColorAt(0.0, start)
+            bar.setColorAt(0.72, end)
             painter.save()
             painter.setClipPath(path)
             painter.fillRect(
                 QRectF(rect.left(), rect.bottom() - 3.0, rect.width(), 3.0),
-                self._accent_color,
+                QBrush(bar),
             )
             painter.restore()
         border = QColor(96, 158, 255, 41) if dark else QColor(37, 99, 235, 33)
@@ -218,10 +306,13 @@ class _TaskTable(QWidget):
             return
 
         rows = self._rows
-        row_h = 34.0
+        # 行高在 34~56 之间自适应，并把整块列表垂直居中：
+        # 卡片被拉高时行距跟着变松，不会挤在顶部、剩一大片空底。
+        row_h = max(34.0, min(56.0, height / max(1, len(rows))))
+        offset = max(2.0, (height - row_h * len(rows)) / 2.0)
         metrics = QFontMetrics(body_font)
         for index, (keywords, status, total, created) in enumerate(rows):
-            top = 2.0 + index * row_h
+            top = offset + index * row_h
             center_y = top + row_h / 2.0
             dot_color = self._colors.get(status, muted)
 
@@ -229,18 +320,31 @@ class _TaskTable(QWidget):
                 painter.setPen(QPen(QColor(theme.color("divider")), 1))
                 painter.drawLine(0, int(top + row_h), int(width), int(top + row_h))
 
-            # 状态圆点
+            # 状态胶囊：比一个圆点更有信息量，一列排下来也形成色带
+            pill_text = _STATUS_LABEL.get(status, status)
+            pill_w, pill_h = 54.0, 18.0
+            pill = QRectF(2.0, center_y - pill_h / 2.0, pill_w, pill_h)
+            pill_tone = QColor(dot_color)
+            if theme.is_dark():
+                pill_tone = _mute(pill_tone, 0.55)
+            pill_fill = _mix(QColor(theme.color("card")), pill_tone, 0.5)
+            pill_fill.setAlpha(190 if theme.is_dark() else 120)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(dot_color))
-            painter.drawEllipse(QRectF(4, center_y - 3, 6, 6))
+            painter.setBrush(pill_fill)
+            painter.drawRoundedRect(pill, 9.0, 9.0)
+            pill_font = _scaled_font(self.font(), -2)
+            pill_font.setBold(True)
+            painter.setFont(pill_font)
+            painter.setPen(QColor(pill_tone))
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, pill_text)
 
             # 关键词（超长省略）
             painter.setFont(body_font)
             painter.setPen(QColor(subtext))
-            available = count_right - 40
+            available = count_right - 96
             label = metrics.elidedText(keywords, Qt.TextElideMode.ElideRight, int(available))
             painter.drawText(
-                QRectF(20, top, available, row_h),
+                QRectF(64, top, available, row_h),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 label,
             )
@@ -414,6 +518,7 @@ class OverviewPage(QWidget):
         self.body.setSpacing(11)
 
         self._build_header()
+        self._build_account()
         self._build_kpis()
         self._build_middle()
         self._build_footer()
@@ -477,10 +582,58 @@ class OverviewPage(QWidget):
         header.setLayout(row)
         self.body.addWidget(header)
 
+    def _build_account(self) -> None:
+        """账号条：账号名、卡类型、有效期、检查更新集中放在概览页顶部。
+
+        这组信息原来挂在侧边栏底部，位置低、字号小，有效期快到期时不显眼。
+        挪到概览页后成为页面第一眼能看到的一行，更新按钮也跟着放到手边。
+        """
+        strip = _Card()
+        strip.setObjectName("accountStrip")
+        strip.setFixedHeight(76)
+        lay = QHBoxLayout(strip)
+        lay.setContentsMargins(16, 12, 14, 12)
+        lay.setSpacing(13)
+
+        # 圆形头像块：账号条左侧给个视觉锚点，比一个 8px 圆点更像"个人信息"
+        self._acct_avatar = QLabel()
+        self._acct_avatar.setFixedSize(40, 40)
+        self._acct_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._acct_avatar, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(4)
+
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(8)
+        self.account_name_label = QLabel("未登录")
+        name_row.addWidget(self.account_name_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.plan_label = QLabel("")
+        self.plan_label.setVisible(False)
+        name_row.addWidget(self.plan_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        name_row.addStretch(1)
+        info.addLayout(name_row)
+
+        self.user_expire_label = QLabel("")
+        info.addWidget(self.user_expire_label)
+
+        lay.addLayout(info, 1)
+
+        self.check_update_btn = QPushButton("检查更新")
+        self.check_update_btn.setObjectName("checkUpdateButton")
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.setFixedSize(104, 34)
+        lay.addWidget(self.check_update_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._account_card = strip
+        self.body.addWidget(strip)
+
     def _kpi_card(self, key: str, caption: str, icon_name: str) -> QFrame:
         card = _Card()
         card._is_kpi = True
-        card.setFixedHeight(96)
+        card.setFixedHeight(120)
         inner = QVBoxLayout(card)
         inner.setContentsMargins(13, 12, 13, 11)
         inner.setSpacing(2)
@@ -515,7 +668,7 @@ class OverviewPage(QWidget):
         cards = [
             ("accounts", "有效账号", "success", "accounts"),
             ("videos", "今日视频", "accent", "videos"),
-            ("keywords", "已搜关键词", "accent", "keywords"),
+            ("keywords", "已搜关键词", "warning", "keywords"),
             ("sent", "今日私信", "accent", "sent"),
             ("templates", "私信模板", "success", "templates"),
             ("nurture", "今日养号", "warning", "nurture"),
@@ -527,7 +680,7 @@ class OverviewPage(QWidget):
             grid.setColumnStretch(column, 1)
             self._kpi_cards.append(card)
         widget = QWidget()
-        widget.setFixedHeight(112)
+        widget.setFixedHeight(138)
         widget.setLayout(grid)
         self.body.addWidget(widget)
 
@@ -558,17 +711,24 @@ class OverviewPage(QWidget):
         trend_head.addStretch(1)
         trend_layout.addLayout(trend_head)
         self._trend = _TrendChart()
-        self._trend.setFixedHeight(176)
+        self._trend.setMinimumHeight(176)
+        self._trend.setMaximumHeight(380)
+        # 上下留白均分：卡片被拉高时折线图居中，不会贴在顶部、底部空一大块
+        trend_layout.addStretch(1)
         trend_layout.addWidget(self._trend)
+        trend_layout.addStretch(1)
         row.addWidget(trend_card, 4)
 
         self._tasks_card = tasks_card  # type: ignore[attr-defined]
         self._trend_card = trend_card  # type: ignore[attr-defined]
         self._middle_widget = QWidget()
         self._middle_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._middle_widget.setMaximumHeight(500)
         self._middle_widget.setStyleSheet("background:transparent;")
         self._middle_widget.setLayout(row)
-        self.body.addWidget(self._middle_widget)
+        # 中间区吸收窗口剩余高度：任务表和趋势图跟着拉高，
+        # 避免页面底部留一大块空白（原来靠末尾 stretch 顶住，窗口一高就露白）。
+        self.body.addWidget(self._middle_widget, 1)
 
     def _build_footer(self) -> None:
         row = QHBoxLayout()
@@ -636,10 +796,9 @@ class OverviewPage(QWidget):
 
         footer = QWidget()
         footer.setStyleSheet("background:transparent;")
-        footer.setFixedHeight(108)
+        footer.setFixedHeight(118)
         footer.setLayout(row)
         self.body.addWidget(footer)
-        self.body.addStretch(1)
 
     # ---------------------------------------------------------------- 主题
     def _apply_theme(self) -> None:
@@ -671,6 +830,7 @@ class OverviewPage(QWidget):
         self._trend_caption.setStyleSheet(
             "background:transparent;color:%s;font-size:13px;font-weight:700;" % text
         )
+        self._apply_account_styles(text, muted, subtext)
 
         for card_widget in self._kpi_cards:
             card_widget._caption.setStyleSheet(
@@ -679,16 +839,26 @@ class OverviewPage(QWidget):
             card_widget._value.setStyleSheet(
                 "background:transparent;color:%s;font-size:28px;font-weight:700;" % text
             )
+            # 图标块跟着自己的语义色走，六张卡不再统一一片蓝
+            tone = getattr(card_widget, "_tone", "accent")
+            tone_color = QColor(theme.color(tone))
+            icon_color = theme.color(tone)
+            if theme.is_dark():
+                tone_color = _mute(tone_color, 0.5, 0.05)
+                icon_color = _mute(QColor(theme.color(tone)), 0.72, 0.12).name()
+                chip = _mix(QColor(theme.color("card")), tone_color, 0.5)
+                chip.setAlpha(170)
+            else:
+                chip = _mix(QColor(theme.color("card")), tone_color, 0.16)
+                chip.setAlpha(60)
             card_widget._icon.setStyleSheet(
-                "background:%s;border-radius:8px;"
-                % theme.color("accent_soft")
+                "background:rgba(%d,%d,%d,%d);border-radius:10px;"
+                % (chip.red(), chip.green(), chip.blue(), chip.alpha())
             )
             card_widget._icon.setPixmap(
-                _kpi_icon(card_widget._icon_name, theme.color("accent"))
+                _kpi_icon(card_widget._icon_name, icon_color, 17)
             )
-            card_widget._accent_color = QColor(
-                theme.color(getattr(card_widget, "_tone", "accent"))
-            )
+            card_widget._accent_color = QColor(theme.color(tone))
             card_widget.update()
 
         for key, label in self._queue_values.items():
@@ -696,7 +866,8 @@ class OverviewPage(QWidget):
                 label.setStyleSheet("background:transparent;color:%s;font-size:11px;" % muted)
             else:
                 label.setStyleSheet(
-                    "background:transparent;color:%s;font-size:24px;font-weight:700;" % subtext
+                    "background:transparent;color:%s;font-size:24px;font-weight:700;"
+                    % theme.color("accent")
                 )
         for key, label in self._risk_values.items():
             if key.endswith("_label"):
@@ -707,18 +878,119 @@ class OverviewPage(QWidget):
                     color = theme.color("danger")
                 elif key == "auto_solve":
                     color = theme.color("success")
+                if theme.is_dark():
+                    # 深色下 22px 亮绿/亮红是整页最抢眼的东西，压到和 KPI 图标同一档
+                    color = _mute(QColor(color), 0.45, 0.02).name()
                 label.setStyleSheet(
                     "background:transparent;color:%s;font-size:22px;font-weight:700;" % color
                 )
 
         self._task_table.set_rows(self._task_rows, self._status_colors())
 
+    def _apply_account_styles(self, text: str, muted: str, subtext: str) -> None:
+        """账号条按主题与卡类型上色：卡类型决定标签色调，剩余天数决定提醒强度。"""
+        dark = theme.is_dark()
+        accent = theme.color("accent")
+        name = self.account_name_label.text().strip()
+        logged_in = bool(name) and name != "未登录"
+        # 头像块用强调色淡底 + 线性图标；未登录时整体转灰
+        avatar = QColor(accent if logged_in else muted)
+        avatar.setAlpha(52 if dark else 38)
+        self._acct_avatar.setStyleSheet(
+            "background:rgba(%d,%d,%d,%d);border-radius:20px;"
+            % (avatar.red(), avatar.green(), avatar.blue(), avatar.alpha())
+        )
+        self._acct_avatar.setPixmap(
+            _kpi_icon("accounts", accent if logged_in else muted, 19)
+        )
+        self._account_card.set_tint(QColor(accent if logged_in else muted))
+        self.account_name_label.setStyleSheet(
+            "background:transparent;color:%s;font-size:15px;font-weight:600;" % text
+        )
+
+        expire_text = self.user_expire_label.text().strip()
+        has_expire = bool(expire_text)
+        self.user_expire_label.setVisible(has_expire)
+        if has_expire:
+            expiring = "剩余" in expire_text
+            self.user_expire_label.setStyleSheet(
+                "background:transparent;color:%s;font-size:11.5px;font-weight:%s;"
+                % (
+                    theme.color("warning") if expiring else muted,
+                    "600" if expiring else "400",
+                )
+            )
+
+        plan_text = self.plan_label.text().strip()
+        if plan_text:
+            tone = {
+                "天卡": "danger",
+                "周卡": "warning",
+                "月卡": "accent",
+                "半年卡": "success",
+                "年卡": "success",
+            }.get(plan_text, "accent")
+            plan_color = theme.color(tone)
+            tint = QColor(plan_color)
+            alpha = 46 if dark else 30
+            self.plan_label.setStyleSheet(
+                "background:rgba(%d,%d,%d,%d);color:%s;font-size:10.5px;"
+                "padding:2px 9px;border-radius:8px;font-weight:600;"
+                % (tint.red(), tint.green(), tint.blue(), alpha, plan_color)
+            )
+            self.plan_label.setVisible(True)
+        else:
+            self.plan_label.setStyleSheet("background:transparent;")
+            self.plan_label.setVisible(False)
+
+        # 主按钮做实心强调色，和左侧淡色信息区形成主次对比
+        accent_color = QColor(theme.color("accent"))
+        hover_color = accent_color.lighter(112) if dark else accent_color.darker(110)
+        pressed_color = accent_color.darker(118)
+        self.check_update_btn.setStyleSheet(
+            "QPushButton#checkUpdateButton{background:%s;color:#ffffff;"
+            "border:0;border-radius:9px;font-size:12px;font-weight:600;}"
+            "QPushButton#checkUpdateButton:hover{background:%s;}"
+            "QPushButton#checkUpdateButton:pressed{background:%s;}"
+            "QPushButton#checkUpdateButton:disabled{background:%s;color:%s;}"
+            % (
+                accent_color.name(),
+                hover_color.name(),
+                pressed_color.name(),
+                theme.color("accent_soft"),
+                muted,
+            )
+        )
+
     def refresh_theme(self) -> None:
         self._apply_theme()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(self._bg_color))
+        rect = self.rect()
+        # 竖向渐变打底：纯色在大屏上太平，渐变把上下拉出一点层次
+        base = QColor(self._bg_color)
+        grad = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+        if theme.is_dark():
+            grad.setColorAt(0.0, base.lighter(132))
+            grad.setColorAt(0.55, base)
+            grad.setColorAt(1.0, base.darker(115))
+        else:
+            grad.setColorAt(0.0, base.lighter(104))
+            grad.setColorAt(0.55, base)
+            grad.setColorAt(1.0, base.darker(103))
+        painter.fillRect(rect, QBrush(grad))
+        # 右上角柔光：给页面一个光源方向，卡片阴影才不显得贴在纯色板上
+        accent = QColor(theme.color("accent"))
+        accent.setAlpha(30 if theme.is_dark() else 34)
+        glow = QRadialGradient(
+            float(rect.width()) * 0.78, 0.0, float(rect.width()) * 0.62
+        )
+        glow.setColorAt(0.0, accent)
+        fade = QColor(accent)
+        fade.setAlpha(0)
+        glow.setColorAt(1.0, fade)
+        painter.fillRect(rect, QBrush(glow))
         painter.end()
         super().paintEvent(event)
 

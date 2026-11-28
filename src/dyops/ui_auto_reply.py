@@ -155,6 +155,16 @@ class AutoReplyConfigDialog(QDialog):
         self.skip_first_box = QCheckBox("第一次扫出的用户不回复（首轮历史消息不回，之后有新消息仍会回）")
         self.skip_first_box.setChecked(bool(int(config["skip_first_scan"] or 0)))
         conditions_layout.addWidget(self.skip_first_box)
+
+        self.reply_group_box = QCheckBox("回复群聊（不勾选＝群消息一律不回，也不点开）")
+        self.reply_group_box.setChecked(bool(int(config.get("reply_group") or 0)))
+        self.reply_group_box.setToolTip(
+            "不勾选时：扫描到群聊直接跳过，既不点开会话（点开会把群标成已读），也不发话术。\n"
+            "判断依据来自私信接口的 conversation_id——群聊是纯数字（19 位），"
+            "单聊是 0:1:自己uid:对方uid，不需要靠关键词或点开去猜。\n"
+            "在别人群里自动发话术容易被踢、被举报，所以默认不勾。"
+        )
+        conditions_layout.addWidget(self.reply_group_box)
         root.addWidget(conditions)
 
         card = QFrame()
@@ -213,6 +223,7 @@ class AutoReplyConfigDialog(QDialog):
                 "only_checked": 0,
                 "skip_self_snippet": 1 if self.skip_self_box.isChecked() else 0,
                 "skip_first_scan": 1 if self.skip_first_box.isChecked() else 0,
+                "reply_group": 1 if self.reply_group_box.isChecked() else 0,
                 "send_card": 1 if self.send_card_box.isChecked() else 0,
                 "card_title": self.card_title_input.text().strip(),
                 "card_url": self.card_url_input.text().strip(),

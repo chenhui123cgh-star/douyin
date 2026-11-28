@@ -29,6 +29,9 @@ AUTO_REPLY_DEFAULTS: Dict[str, object] = {
     "only_checked": 0,
     "skip_self_snippet": 1,
     "skip_first_scan": 1,
+    # 是否回复群聊。默认 0：群聊里自动发话术等于在别人群里打广告，
+    # 既容易被踢也容易被举报，必须让用户明确勾选才开。
+    "reply_group": 0,
     "keywords": "",
     "template_id": "",
     "send_card": 0,
@@ -89,7 +92,7 @@ def normalize_auto_reply_config(values: Optional[Dict[str, object]]) -> Dict[str
             config[key] = value
     for key, (low, high) in AUTO_REPLY_LIMITS.items():
         config[key] = clamp_int(config[key], low, high)
-    for key in ("only_checked", "skip_self_snippet", "skip_first_scan", "send_card", "enabled"):
+    for key in ("only_checked", "skip_self_snippet", "skip_first_scan", "send_card", "enabled", "reply_group"):
         config[key] = 1 if str(config[key]).strip() not in ("", "0", "False", "false", "None") else 0
     try:
         delay = float(config["card_delay_seconds"])
@@ -176,6 +179,7 @@ class AutoReplyStoreMixin:
                 only_checked INTEGER NOT NULL DEFAULT 0,
                 skip_self_snippet INTEGER NOT NULL DEFAULT 1,
                 skip_first_scan INTEGER NOT NULL DEFAULT 1,
+                reply_group INTEGER NOT NULL DEFAULT 0,
                 keywords TEXT NOT NULL DEFAULT '',
                 template_id TEXT NOT NULL DEFAULT '',
                 send_card INTEGER NOT NULL DEFAULT 0,
@@ -235,6 +239,15 @@ class AutoReplyStoreMixin:
                 "ALTER TABLE auto_reply_conversations "
                 "ADD COLUMN last_replied_fingerprint TEXT NOT NULL DEFAULT ''"
             )
+        # 老库补列：是否回复群聊。默认 0（不回复），与新建库一致——
+        # 老用户升级后不该突然开始往群里发话术。
+        config_columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(auto_reply_configs)")
+        }
+        if "reply_group" not in config_columns:
+            connection.execute(
+                "ALTER TABLE auto_reply_configs ADD COLUMN reply_group INTEGER NOT NULL DEFAULT 0"
+            )
 
     # ------------------------------------------------------------------ 配置
 
@@ -258,9 +271,9 @@ class AutoReplyStoreMixin:
                 INSERT INTO auto_reply_configs (
                     account_id, enabled, interval_seconds, scan_limit,
                     max_replies_per_conversation, only_checked, skip_self_snippet,
-                    skip_first_scan, keywords, template_id, send_card, card_title,
-                    card_url, card_delay_seconds, checked, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    skip_first_scan, reply_group, keywords, template_id, send_card,
+                    card_title, card_url, card_delay_seconds, checked, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(account_id) DO UPDATE SET
                     enabled = excluded.enabled,
                     interval_seconds = excluded.interval_seconds,
@@ -269,6 +282,7 @@ class AutoReplyStoreMixin:
                     only_checked = excluded.only_checked,
                     skip_self_snippet = excluded.skip_self_snippet,
                     skip_first_scan = excluded.skip_first_scan,
+                    reply_group = excluded.reply_group,
                     keywords = excluded.keywords,
                     template_id = excluded.template_id,
                     send_card = excluded.send_card,
@@ -282,7 +296,8 @@ class AutoReplyStoreMixin:
                     str(account_id), config["enabled"], config["interval_seconds"],
                     config["scan_limit"], config["max_replies_per_conversation"],
                     config["only_checked"], config["skip_self_snippet"],
-                    config["skip_first_scan"], config["keywords"], config["template_id"],
+                    config["skip_first_scan"], config["reply_group"],
+                    config["keywords"], config["template_id"],
                     config["send_card"], config["card_title"], config["card_url"],
                     config["card_delay_seconds"], config["checked"], utc_now(),
                 ),
@@ -300,9 +315,9 @@ class AutoReplyStoreMixin:
                     INSERT INTO auto_reply_configs (
                         account_id, enabled, interval_seconds, scan_limit,
                         max_replies_per_conversation, only_checked, skip_self_snippet,
-                        skip_first_scan, keywords, template_id, send_card, card_title,
-                        card_url, card_delay_seconds, checked, updated_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        skip_first_scan, reply_group, keywords, template_id, send_card,
+                        card_title, card_url, card_delay_seconds, checked, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(account_id) DO UPDATE SET
                         checked = excluded.checked, updated_at = excluded.updated_at
                     """,
@@ -310,7 +325,8 @@ class AutoReplyStoreMixin:
                         str(account_id), config["enabled"], config["interval_seconds"],
                         config["scan_limit"], config["max_replies_per_conversation"],
                         config["only_checked"], config["skip_self_snippet"],
-                        config["skip_first_scan"], config["keywords"], config["template_id"],
+                        config["skip_first_scan"], config["reply_group"],
+                        config["keywords"], config["template_id"],
                         config["send_card"], config["card_title"], config["card_url"],
                         config["card_delay_seconds"], 1 if checked else 0, stamp,
                     ),

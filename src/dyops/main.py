@@ -606,6 +606,8 @@ def main() -> int:
                         tag = "周卡"
                     elif days <= 31:
                         tag = "月卡"
+                    elif days <= 183:
+                        tag = "半年卡"
                     else:
                         tag = "年卡"
                     window.plan_label.setText(tag)

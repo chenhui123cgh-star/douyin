@@ -20,6 +20,7 @@ from . import message_center_poll as poll
 from . import theme as _theme
 from .avatars import AvatarService
 from .models import AccountRecord, SessionStatus
+from .peer_directory import is_group_conversation_id
 from .proxy import parse as parse_proxy
 from .message_center_sound import SoundPlayer
 from .sensitive_words import strip_zero_width
@@ -37,7 +38,23 @@ _SETTING_LIMIT = "mc_monitor_limit"
 _SETTING_PROXY_MODE = "mc_proxy_mode"
 _SETTING_PROXY_CUSTOM = "mc_proxy_custom"
 _SETTING_HTTP = "mc_http_monitor"
+# 是否把群聊消息也一起监控推送。默认 0：群里消息量大、多数与自己的业务无关，
+# 混进推送里会把真正要跟的客户私信淹掉。
+_SETTING_MONITOR_GROUP = "mc_monitor_group"
 _SETTING_SEEN = "mc_poll_seen"
+
+
+def row_is_group(row: Dict[str, object]) -> bool:
+    """接口返回的会话是不是群聊。
+
+    单聊的 conversation_id 是 ``0:1:<自己uid>:<对方uid>``，participants 恰好
+    两个人（自己和对方）；群聊是 19 位纯数字，participants 是全部成员。
+    两个判据取「或」：id 形态最直接，成员数是报文改版后的兜底。
+    """
+    if is_group_conversation_id(row.get("conversation_id")):
+        return True
+    participants = row.get("participants")
+    return isinstance(participants, dict) and len(participants) > 2
 
 
 def build_network_proxy(raw: str) -> QNetworkProxy:
@@ -185,6 +202,15 @@ class MessageCenterSettingsDialog(QDialog):
         )
         form.addRow("接口轮询", self.http_box)
 
+        self.group_box = QCheckBox("同时监控群聊消息（不勾选＝只推送个人私信）")
+        self.group_box.setChecked(bool(self._config.get("monitor_group")))
+        self.group_box.setToolTip(
+            "群聊按私信接口里的 conversation_id 判断：纯数字是群聊，"
+            "0:1:自己uid:对方uid 是单聊。\n"
+            "不勾选时群消息不推送、不计入未读；勾选后群消息和个人私信一起推。"
+        )
+        form.addRow("群聊消息", self.group_box)
+
         self.limit_input = QSpinBox()
         self.limit_input.setRange(1, 8)
         self.limit_input.setSuffix(" 个账号")
@@ -250,6 +276,7 @@ class MessageCenterSettingsDialog(QDialog):
         tip = QLabel(
             "接口轮询：所有已启用账号由后台直接读私信接口，自己发出的消息不推送；\n"
             "首次运行只建立基线（记住每个会话最后一条消息），之后只推新收到的消息。\n"
+            "群聊按接口里的 conversation_id 区分（纯数字＝群聊），不勾选时群消息不推送。\n"
             "浏览器内嵌页的代理是全局的：选「跟随当前账号」时同一时间只能看一个账号的页面，"
             "接口轮询不受这个限制。"
         )
@@ -319,6 +346,7 @@ class MessageCenterSettingsDialog(QDialog):
             "poll_seconds": int(self.poll_input.value()),
             "background_monitor": bool(self.background_box.isChecked()),
             "http_monitor": bool(self.http_box.isChecked()),
+            "monitor_group": bool(self.group_box.isChecked()),
             "monitor_limit": int(self.limit_input.value()),
             "proxy_mode": str(self.proxy_combo.currentData() or "account"),
             "proxy_custom": self.proxy_input.text().strip(),
@@ -612,6 +640,11 @@ class MessageCenterPage(QWidget):
         return thread is not None and thread.is_alive()
 
     def _peer_name(self, row: Dict[str, object]) -> str:
+        # 群聊没有「对方 uid」（conversation_id 是纯数字），不特殊处理的话所有群
+        # 都会显示成「客户」，推送里根本分不出是哪个群。用 id 尾号做区分。
+        if row_is_group(row):
+            conversation_id = str(row.get("conversation_id") or "")
+            return "群聊·{}".format(conversation_id[-4:]) if conversation_id else "群聊"
         uid = str(row.get("peer_uid") or "")
         sec_uid = str(row.get("peer_sec_uid") or "")
         cache_key = uid or sec_uid
@@ -676,6 +709,7 @@ class MessageCenterPage(QWidget):
         self._poll_resync.discard(account_id)
         changed: List[Dict[str, object]] = []
         dirty = False
+        monitor_group = bool(self._config.get("monitor_group"))
         ordered = sorted(rows, key=lambda row: -int(row.get("last_at") or 0))
         for row in ordered:
             conversation_id = str(row.get("conversation_id") or "")
@@ -684,6 +718,14 @@ class MessageCenterPage(QWidget):
             key = "{}|{}".format(account_id, conversation_id)
             current = [str(row.get("last_message_id") or ""), int(row.get("last_at") or 0)]
             previous = self._poll_seen.get(key)
+            if not monitor_group and row_is_group(row):
+                # 不监控群聊：只维护基线，不推送、不计入未读。
+                # 基线必须照常写——否则用户以后勾上「监控群聊」，历史群消息会
+                # 被当成新消息一次性全推一遍。
+                if previous != current:
+                    self._poll_seen[key] = current
+                    dirty = True
+                continue
             if previous is None:
                 self._poll_seen[key] = current
                 dirty = True
@@ -1252,6 +1294,7 @@ class MessageCenterPage(QWidget):
             "poll_seconds": int(get(_SETTING_POLL, "20") or 20),
             "background_monitor": get(_SETTING_BACKGROUND, "1") == "1",
             "http_monitor": get(_SETTING_HTTP, "1") == "1",
+            "monitor_group": get(_SETTING_MONITOR_GROUP, "0") == "1",
             "monitor_limit": int(get(_SETTING_LIMIT, "4") or 4),
             "proxy_mode": get(_SETTING_PROXY_MODE, "account"),
             "proxy_custom": get(_SETTING_PROXY_CUSTOM, ""),
@@ -1274,6 +1317,7 @@ class MessageCenterPage(QWidget):
             (_SETTING_POLL, "poll_seconds"),
             (_SETTING_BACKGROUND, "background_monitor"),
             (_SETTING_HTTP, "http_monitor"),
+            (_SETTING_MONITOR_GROUP, "monitor_group"),
             (_SETTING_LIMIT, "monitor_limit"),
             (_SETTING_PROXY_MODE, "proxy_mode"),
             (_SETTING_PROXY_CUSTOM, "proxy_custom"),

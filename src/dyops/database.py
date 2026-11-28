@@ -12,6 +12,7 @@ from uuid import uuid4
 from .auto_reply_store import AutoReplyStoreMixin
 from .live_store import LiveStoreMixin
 from .nurture_store import NurtureStoreMixin
+from .peer_directory import PeerNicknameStoreMixin
 from .private_message_store import PrivateMessageStoreMixin
 from .private_message_outbox import PrivateMessageOutboxMixin
 from .private_targets import utc_now
@@ -47,6 +48,7 @@ class Database(
     AutoReplyStoreMixin,
     NurtureStoreMixin,
     LiveStoreMixin,
+    PeerNicknameStoreMixin,
 ):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -291,6 +293,7 @@ class Database(
             self._consolidate_private_message_targets(connection)
             self._ensure_comments_are_independent(connection)
             self.ensure_auto_reply_schema(connection)
+            self.ensure_peer_nickname_schema(connection)
             self.ensure_nurture_schema(connection)
             self.ensure_live_schema(connection)
             self.ensure_runtime_log_schema(connection)
