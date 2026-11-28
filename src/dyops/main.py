@@ -22,9 +22,9 @@ from .kauth_client import (
 from .security import CredentialStore
 from .selector_keys import bootstrap as bootstrap_selectors
 from . import selector_keys
+from .ticket_gate import build_ticket_gate
 from .ui import MainWindow
 from .ui_activation import ActivationWindow
-from .video_ticket import ticket_signature, verify_ticket_signature
 
 
 SINGLE_INSTANCE_NAME = "dyops-single-instance-v1"
@@ -443,48 +443,8 @@ def main() -> int:
 
     browser_service = EdgeBrowserService(config)
 
-    # 票据落库签名器：用商户密钥 + 设备 ID 派生，改库无法自造合法签名。
-    ticket_signer = None
-    ticket_verifier = None
-    if kauth.available() and config.kauth_program_secret:
-        _ticket_secret = config.kauth_program_secret
-        _ticket_device = kauth.device_id()
-
-        def _sign_ticket(expires_at: float) -> str:
-            """优先让服务端签（盐在远程函数里），拿不到就用本地签名兜底。
-
-            两种签名拼在一起存库："远程签名|本地签名"：
-            - 离线时用本地段校验（保证断网也能启动）
-            - 联网时再用远程段校验（改库伪造远程段过不了）
-            """
-            from .video_ticket import compose_signature
-
-            local = ticket_signature(_ticket_secret, _ticket_device, expires_at)
-            remote = ""
-            if getattr(config, "kauth_remote_ticket", False) and kauth.available():
-                try:
-                    remote = kauth.remote_ticket_sign(_ticket_device, expires_at)
-                except Exception:  # noqa: BLE001 - 远程签不了不影响本地票据
-                    remote = ""
-            return compose_signature(local, remote)
-
-        def _verify_ticket(expires_at: float, signature: str) -> bool:
-            from .video_ticket import split_signature
-
-            remote, local = split_signature(signature)
-            if not verify_ticket_signature(_ticket_secret, _ticket_device, expires_at, local):
-                return False
-            if remote and getattr(config, "kauth_remote_ticket", False) and kauth.available():
-                try:
-                    verdict = kauth.remote_ticket_verify(_ticket_device, expires_at, remote)
-                except Exception:  # noqa: BLE001 - 远程不可用时以本地段为准
-                    verdict = -1
-                if verdict == 0:
-                    return False
-            return True
-
-        ticket_signer = _sign_ticket
-        ticket_verifier = _verify_ticket
+    # 票据落库签名器：本地 HMAC + 服务端签名凭证，两层都过才认（见 ticket_gate.py）。
+    ticket_signer, ticket_verifier = build_ticket_gate(config, kauth, database)
 
     def _after_silent_relogin() -> None:
         """静默重登后同步「任务级第二道校验」的凭据。

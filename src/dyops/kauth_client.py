@@ -280,6 +280,9 @@ class KauthClient:
         self.current_username: str = ""
         # 卡密/试用登录拿不到登录名，用服务端返回的 userId 兜底。
         self.current_user_id: str = ""
+        # 最近一次服务端签名凭证（server_voucher 格式串）。它为「卡密到期时间」
+        # 提供客户端伪造不出的背书，供落库票据校验使用。
+        self.server_voucher: str = ""
 
     # ------------------------------------------------------------------ init
     def available(self) -> bool:
@@ -396,6 +399,18 @@ class KauthClient:
         }
 
     # ------------------------------------------------- 票据（服务端签发/校验）
+    @staticmethod
+    def _kv(**kwargs) -> list:
+        """远程函数的参数格式：``[{paramName, paramValue}]``。
+
+        这是 Kauth 文档的写法，也是实测唯一被接受的写法：直接传 dict 会被
+        服务端判成「参数错误」(code=1000)，空列表能过但拿不到任何参数。
+        """
+        return [
+            {"paramName": str(key), "paramValue": str(value)}
+            for key, value in kwargs.items()
+        ]
+
     def remote_ticket_sign(self, device_id: str, expires_at: float) -> str:
         """让远程函数 dyops_ticket_v1 签发票据；不可用返回空串（调用方回退本地）。"""
         if self._sdk is None:
@@ -403,8 +418,8 @@ class KauthClient:
         try:
             response = self._sdk.callFunction(
                 TICKET_FUNCTION,
-                {"action": "issue", "device": str(device_id),
-                 "exp": "{:.0f}".format(float(expires_at))},
+                self._kv(action="issue", device=device_id,
+                         exp="{:.0f}".format(float(expires_at))),
             )
         except Exception:  # noqa: BLE001 - 远程签不了就走本地
             return ""
@@ -426,8 +441,9 @@ class KauthClient:
         try:
             response = self._sdk.callFunction(
                 TICKET_FUNCTION,
-                {"action": "verify", "device": str(device_id),
-                 "exp": "{:.0f}".format(float(expires_at)), "sig": str(signature or "")},
+                self._kv(action="verify", device=device_id,
+                         exp="{:.0f}".format(float(expires_at)),
+                         sig=str(signature or "")),
             )
         except Exception:  # noqa: BLE001
             return -1
@@ -551,10 +567,33 @@ class KauthClient:
         return done({"success": True, "lease_seconds": lease_seconds})
 
     # ------------------------------------------------------------------ login
+    def _capture_voucher(self) -> None:
+        """把刚拿到的、验签通过的服务端响应存成凭证。
+
+        调用点必须紧跟一次真实请求之后（login / userInfo / callFunction 都行），
+        因为 ``last_assertion`` 只保存最近一次。凭证拿不到不影响登录，
+        只是落库票据会退回「只有本地 HMAC」的老校验。
+        """
+        try:
+            assertion = getattr(self._sdk, "last_assertion", None)
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            from . import server_voucher
+
+            if not server_voucher.verify(assertion, self._config.kauth_merchant_public_key):
+                return
+            packed = server_voucher.pack(assertion)
+            if packed:
+                self.server_voucher = packed
+        except Exception:  # noqa: BLE001 - 凭证只是加固，不该阻断登录
+            pass
+
     def _to_session(self, result: Any, fallback_msg: str = "") -> AuthSession:
         if result is None:
             return AuthSession(success=False, message=fallback_msg or "无响应")
         if getattr(result, "success", False):
+            self._capture_voucher()
             return AuthSession(
                 success=True,
                 user_id=getattr(result, "userId", "") or "",
@@ -633,6 +672,7 @@ class KauthClient:
         try:
             r = self._sdk.userInfo()
             if getattr(r, "success", False):
+                self._capture_voucher()
                 return AuthSession(
                     success=True,
                     expire_time=getattr(r, "serverExpireTime", "") or "",
@@ -679,6 +719,7 @@ class KauthClient:
         except Exception as exc:  # noqa: BLE001
             return {"network_error": "网络错误：{}".format(exc)}
         if getattr(r, "success", False):
+            self._capture_voucher()
             return {
                 "expire_time": getattr(r, "serverExpireTime", "") or "",
                 "remain_count": getattr(r, "serverRemainNum", None),

@@ -154,6 +154,10 @@ class Kauth:
         self.token = ""
         self._auto_pong_thread = None
         self._auto_pong_lock = threading.Lock()
+        # 最近一次「验签通过」的响应：url/body/nonce/time/code/reqNonce/sign。
+        # 这七项足以让白名单公钥在离线状态下重算一次签名校验，因此可以当作
+        # 服务端签发的、不可伪造的授权凭证使用（见 server_voucher.py）。
+        self.last_assertion = None
 
     def __generate_uuid(self):
         return str(uuid.uuid4()).replace('-', '')
@@ -288,6 +292,18 @@ class Kauth:
                         "success": False,
                         "data": None
                     }
+                # 验签通过的原始材料。客户端只有公钥，没有商户私钥，
+                # 因此这一段伪造不出来，可以长期保存当授权凭证用。
+                assertion = {
+                    "url": url,
+                    "body": responseDataJsonStr,
+                    "nonce": response.headers.get("ka-nonce") or response.headers.get("KA-NONCE") or "",
+                    "time": response.headers.get("ka-time") or response.headers.get("KA-TIME") or "",
+                    "code": str(responseJson.get("code", "")),
+                    "reqNonce": ka_nonce,
+                    "sign": response.headers.get("ka-sign") or response.headers.get("KA-SIGN") or "",
+                }
+                self.last_assertion = assertion
                 # 构建返回结果
                 resultData = {
                     "code": str(responseJson["code"]),
@@ -297,6 +313,7 @@ class Kauth:
                     # 追踪字段：授权日志里定位一次调用时用，旧版响应没有则为空。
                     "traceId": responseJson.get("traceId", ""),
                     "respTime": responseJson.get("respTime", ""),
+                    "_assertion": assertion,
                 }
                 if responseDataJsonStr:
                     try:
