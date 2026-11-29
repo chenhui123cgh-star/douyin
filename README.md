@@ -70,11 +70,13 @@ $env:DYOPS_KAUTH_SECRET='你的程序密钥'
 python tools\seal_kauth_secret.py
 ```
 
-换选择器密钥（重跑后重新打包即可，DLL 会自动编进新密钥）：
+换选择器密钥（**一键**：双击根目录 `一键换密钥并打包.bat`，约 40 分钟出新的安装包）：
 
 ```powershell
+一键换密钥并打包.bat          # 等价于下面三行串起来
 python tools\build_selector_tables.py --weeks 60
 build_release（Nuitka + VMP）加壳分发，含内核.bat
+python tools\make_sfx.py
 ```
 
 后台版本与强制更新：程序管理 → 编辑 → 版本配置（填版本号、版本名称、下载地址），再打开「强制更新」。
