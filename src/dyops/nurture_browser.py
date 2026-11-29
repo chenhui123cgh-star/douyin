@@ -1150,9 +1150,15 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         if not session:
             return ""
         try:
-            return str(session[1].evaluate(_VIDEO_DESC_SCRIPT) or "")[:120]
+            text = str(session[1].evaluate(_VIDEO_DESC_SCRIPT) or "")
         except (PlaywrightError, PlaywrightTimeoutError):
             return ""
+        # 描述节点的 textContent 会带上「展开 / 收起」按钮文字（真机实测
+        # 「…#情侣日常展开」），留在末尾会污染话题匹配。
+        for tail in ("展开", "收起", "…展开", "...展开"):
+            if text.endswith(tail):
+                text = text[: -len(tail)].rstrip()
+        return text[:120]
 
     def current_video_stats(self, account_id: str) -> Dict[str, object]:
         """当前这条视频的点赞数 / 评论数 / 作者昵称。
@@ -1868,19 +1874,21 @@ _CURRENT_VIDEO_SCRIPT = """
       });
       id = best;
     }
-    // 推荐流没有 aweme id 时，用最可见的 video 元素源地址作为「第几条」的标识
+    // 推荐流没有 aweme id 时，用「视口内可见面积最大」的 video 元素源地址作为标识。
+    // 垂直列表里多条 video 尺寸完全相同，按面积取会永远选中最早那条（滚出视口
+    // 仍在 DOM），必须按可见面积算，否则换条判定永远判成「没换」。
     let src = '';
-    let bestVideo = null;
     if (!id) {
-      let bestArea = 0;
+      let bestScore = 0;
       for (const v of document.querySelectorAll('video')) {
         const r = v.getBoundingClientRect();
         if (r.width < 100 || r.height < 100) continue;
-        const area = r.width * r.height;
-        if (area <= bestArea) continue;
-        bestArea = area;
+        const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+        const score = w * h;
+        if (score <= bestScore) continue;
+        bestScore = score;
         src = v.currentSrc || v.src || '';
-        bestVideo = v;
       }
     }
     // 第三重标识：作品描述 + 作者名。抖音推荐流常把 aweme id 藏在状态里取不到、
@@ -1890,20 +1898,40 @@ _CURRENT_VIDEO_SCRIPT = """
     const descSels = ['[data-e2e="video-desc"]', '[data-e2e="browse-video-desc"]',
                       '[data-e2e="video-title"]', '[data-e2e="richtext-container"]',
                       'div[class*="video-info-detail"] span'];
+    let bestDescScore = 0;
     for (const sel of descSels) {
-      const node = document.querySelector(sel);
-      if (node && node.textContent && node.textContent.trim()) { desc = node.textContent.trim().slice(0, 60); break; }
+      let nodes;
+      try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
+      for (const node of nodes) {
+        if (!node.textContent || !node.textContent.trim()) continue;
+        const r = node.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) continue;
+        const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+        const score = w * h;
+        if (score > bestDescScore) { bestDescScore = score; desc = node.textContent.trim().slice(0, 60); }
+      }
     }
     if (!desc) {
       const og = document.querySelector('meta[property="og:title"]');
       if (og && og.content) desc = String(og.content).slice(0, 60);
     }
     let author = '';
-    const authorSels = ['[data-e2e="video-author-name"]', '[data-e2e="browse-user-name"]',
-                        '[data-e2e="video-author"] span'];
+    const authorSels = ['[data-e2e="feed-video-nickname"]', '[data-e2e="video-author-name"]',
+                        '[data-e2e="browse-user-name"]', '[data-e2e="video-author"] span'];
+    let bestAuthorScore = 0;
     for (const sel of authorSels) {
-      const node = document.querySelector(sel);
-      if (node && node.textContent && node.textContent.trim()) { author = node.textContent.trim().slice(0, 30); break; }
+      let nodes;
+      try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
+      for (const node of nodes) {
+        if (!node.textContent || !node.textContent.trim()) continue;
+        const r = node.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) continue;
+        const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+        const score = w * h;
+        if (score > bestAuthorScore) { bestAuthorScore = score; author = node.textContent.trim().slice(0, 30); }
+      }
     }
     return { id: id || '', src: src || '', desc: desc || '', author: author || '' };
   } catch (e) { return { id: '', src: '', desc: '', author: '' }; }
@@ -1913,36 +1941,66 @@ _CURRENT_VIDEO_SCRIPT = """
 _VIDEO_STATS_SCRIPT = """
 (() => {
   try {
-    const pick = (sels) => {
+    // 推荐流是垂直堆叠列表，每条视频各有一份操作栏节点，滚出视口的旧节点仍留在
+    // DOM 里。用 document.querySelector 会永远取到最早那条（实测连续 10 条读数
+    // 完全相同）。这里只认「当前视口内可见面积最大」的那一份。
+    const visArea = (el) => {
+      if (!el) return 0;
+      const r = el.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) return 0;
+      const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+      return w * h;
+    };
+    const pickVisible = (sels) => {
+      let best = null, bestScore = 0;
       for (const sel of sels) {
         let nodes;
         try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
         for (const el of nodes) {
+          const score = visArea(el);
+          if (score > bestScore) { bestScore = score; best = el; }
+        }
+      }
+      return best;
+    };
+    const pickIn = (scope, sels) => {
+      for (const sel of sels) {
+        let nodes;
+        try { nodes = scope.querySelectorAll(sel); } catch (e) { continue; }
+        for (const el of nodes) {
           const t = (el.textContent || '').trim();
-          if (t && /[0-9]/.test(t) && t.length <= 12) return t;
+          if (t && /[0-9]/.test(t) && t.length <= 12 && visArea(el) > 0) return t;
         }
       }
       return '';
     };
-    const digg = pick([
+    const DIGG = [
       "[data-e2e='video-player-digg'] [class*='count']",
       "[data-e2e='video-player-digg'] span",
-      "[data-e2e='like-count']",
-      "[data-e2e='video-player-digg']"
-    ]);
-    const comment = pick([
+      "[data-e2e='video-player-digg']",
+      "[data-e2e='like-count']"
+    ];
+    // 真机实测评论数是 feed-comment-icon（文本形如 1686），旧名
+    // video-player-comment 在现行页面里不存在，保留作兼容兜底。
+    const COMMENT = [
+      "[data-e2e='feed-comment-icon'] [class*='count']",
+      "[data-e2e='feed-comment-icon'] span",
+      "[data-e2e='feed-comment-icon']",
       "[data-e2e='video-player-comment'] [class*='count']",
-      "[data-e2e='video-player-comment'] span",
-      "[data-e2e='comment-count']",
-      "[data-e2e='video-player-comment']"
-    ]);
+      "[data-e2e='video-player-comment']",
+      "[data-e2e='comment-count']"
+    ];
+    const scope = pickVisible(['[data-e2e="feed-item"]', '[data-e2e="feed-active-video"]']);
+    let digg = scope ? pickIn(scope, DIGG) : '';
+    let comment = scope ? pickIn(scope, COMMENT) : '';
+    // 操作栏可能是全局固定、不挂在 feed-item 里的，容器内找不到再退回全页可见节点。
+    if (!digg) digg = pickIn(document, DIGG);
+    if (!comment) comment = pickIn(document, COMMENT);
     let author = '';
-    const authorSels = ['[data-e2e="video-author-name"]', '[data-e2e="browse-user-name"]',
-                        '[data-e2e="feed-video-nickname"]', '[data-e2e="video-author"] span'];
-    for (const sel of authorSels) {
-      const node = document.querySelector(sel);
-      if (node && node.textContent && node.textContent.trim()) { author = node.textContent.trim().slice(0, 30); break; }
-    }
+    const authorNode = pickVisible(['[data-e2e="feed-video-nickname"]', '[data-e2e="video-author-name"]',
+                                    '[data-e2e="browse-user-name"]']);
+    if (authorNode) author = (authorNode.textContent || '').trim().slice(0, 30);
     return { digg: digg || '', comment: comment || '', author: author || '' };
   } catch (e) { return { digg: '', comment: '', author: '' }; }
 })()
@@ -1972,15 +2030,34 @@ def _parse_count(text) -> int:
 
 _VIDEO_DESC_SCRIPT = """
 (() => {
+  // 同 _VIDEO_STATS_SCRIPT：列表里每条都有自己的 desc 节点，只取当前可见的那份，
+  // 否则会一直读到滚出视口的第一条。
+  const visArea = (el) => {
+    if (!el) return 0;
+    const r = el.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return 0;
+    const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+    return w * h;
+  };
   const selectors = [
     '[data-e2e="video-desc"]', '[data-e2e="browse-video-desc"]',
     '[data-e2e="video-title"]', '[data-e2e="richtext-container"]',
     'div[class*="video-info-detail"] span',
   ];
+  let best = null, bestScore = 0;
   for (const sel of selectors) {
-    const node = document.querySelector(sel);
-    if (node && node.textContent && node.textContent.trim()) return node.textContent.trim();
+    let nodes;
+    try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
+    for (const el of nodes) {
+      const score = visArea(el);
+      if (score > bestScore && el.textContent && el.textContent.trim()) {
+        bestScore = score;
+        best = el;
+      }
+    }
   }
+  if (best) return best.textContent.trim();
   const og = document.querySelector('meta[property="og:title"]');
   return og ? (og.content || '') : '';
 })()
