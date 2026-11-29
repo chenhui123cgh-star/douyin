@@ -287,10 +287,9 @@ class PrivateMessageRunner:
             self._kill_stalled_browser(progress)
         else:
             progress("当前是可见浏览器模式，未自动结束；请手动关闭卡住的窗口")
-        try:
-            self._write(self.database.finish_private_message_run, run_id, "stopped", message)
-        except Exception:  # noqa: BLE001 - 写不进去也要继续收尾
-            pass
+        # 终态由 run() 的 finally 统一写入：卡死时主线程被 _kill_stalled_browser
+        # 打断后会走 MessageCancelled → stopped。这里不提前写库——原来调的
+        # finish_private_message_run 根本不存在，是无效调用（异常被吞），删掉即可。
         stop_event.set()
 
     def _stall_watchdog(self, run_id, stop_event, progress):

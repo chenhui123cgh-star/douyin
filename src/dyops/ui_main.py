@@ -3585,7 +3585,12 @@ class MainWindow(QMainWindow):
         try:
             if not worker.wait(3000):
                 worker.terminate()
-                worker.wait(2000)
+                if not worker.wait(2000):
+                    # 线程仍未退出：绝不能 deleteLater（运行中线程被销毁会让 Qt abort）。
+                    # 保留 worker 引用、锁住槽位，提示重启，不冒崩溃或双开的风险。
+                    self._close_abandoned_run_state()
+                    self.statusBar().showMessage("任务线程未能结束，请重启程序", 15000)
+                    return
         except Exception:
             pass
         # 强杀路径下 runner 的 finally 不会执行：把可能残留的运行态就地补写终态，
@@ -3956,15 +3961,30 @@ class MainWindow(QMainWindow):
     def quit_from_tray(self) -> None:
         """托盘菜单「退出程序」：真正退出的唯一入口。"""
         self._force_quit = True
-        if self.worker and self.worker.isRunning():
-            self.worker.request_stop()
-            self.worker.wait(5000)
-        if self.auto_reply_worker and self.auto_reply_worker.isRunning():
-            self.auto_reply_worker.request_stop()
-            self.auto_reply_worker.wait(5000)
-        if self.accounts_worker and self.accounts_worker.isRunning():
-            self.accounts_worker.request_stop()
-            self.accounts_worker.wait(5000)
+        lingering = []
+        for worker, name in (
+            (self.worker, "主任务"),
+            (self.auto_reply_worker, "自动回复"),
+            (self.accounts_worker, "账号操作"),
+        ):
+            if worker and worker.isRunning():
+                worker.request_stop()
+                if not worker.wait(5000):
+                    lingering.append(name)
+        if lingering:
+            # 带着活动线程直接 quit 会让 QThread 析构时 abort；先让用户决定。
+            if not show_confirm_dialog(
+                self,
+                "有任务未结束",
+                "{} 未能在 5 秒内停止，强制退出可能导致数据不完整。仍要退出吗？".format(
+                    "、".join(lingering)
+                ),
+                confirm_text="仍然退出",
+                cancel_text="取消",
+                danger=True,
+            ):
+                self._force_quit = False
+                return
         if self._tray_icon is not None:
             self._tray_icon.hide()
         # 退出前把还没写库的那批日志刷掉（单例上还有 aboutToQuit 兜底）
@@ -4003,16 +4023,18 @@ class MainWindow(QMainWindow):
         if slot == "main" and getattr(self, "_stop_watchdog", None) is not None:
             self._stop_watchdog.stop()
             self._stop_watchdog = None
-        surface = self._surface_for_slot(slot) or self.accounts_page
-        # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
-        status_widget = getattr(surface, "operation_status", None)
-        current_message = status_widget.text() if status_widget is not None else ""
-        transient_prefixes = ("正在", "等待", "浏览器已打开")
-        if current_message.startswith(transient_prefixes):
-            current_message = ""
-            self.statusBar().showMessage("就绪", 3000)
-        surface.set_busy(False, current_message)
-        dashboard_key = self._dashboard_key_for(surface)
+        surface = self._surface_for_slot(slot)
+        # 槽位引用已被上一次清理清空时不回退到账号页——否则二次清理会把正在跑
+        # 校验/登录的账号页误置为空闲（看门狗手动清理 + finished 信号双重触发）。
+        if surface is not None:
+            status_widget = getattr(surface, "operation_status", None)
+            current_message = status_widget.text() if status_widget is not None else ""
+            transient_prefixes = ("正在", "等待", "浏览器已打开")
+            if current_message.startswith(transient_prefixes):
+                current_message = ""
+                self.statusBar().showMessage("就绪", 3000)
+            surface.set_busy(False, current_message)
+        dashboard_key = self._dashboard_key_for(surface) if surface is not None else ""
         if dashboard_key:
             self.dashboard_page.set_task_running(dashboard_key, False)
             # 任务结束就停掉屏幕流（最后一张画面留在界面上）
