@@ -23,7 +23,7 @@ python run_app.py
 
 ## 运行
 
-环境要求：Windows 10/11、Python 3.8+、Microsoft Edge。
+环境要求：Windows 10/11、Python 3.8+。（浏览器内核随包分发，本机不必装 Chrome/Edge）
 
 ```powershell
 cd E:\抖鲸私信助手
@@ -43,10 +43,11 @@ python run_app.py
 ## 打包成 exe（分发给别人用）
 
 ```powershell
-build.bat
+build_release（Nuitka + VMP）加壳分发，含内核.bat   # Nuitka 编译 + 编译加壳 DLL + VMP 加壳
+python tools\make_sfx.py                            # 合并成单文件自解压 exe
 ```
 
-产物在 `dist\抖鲸私信助手\`（onedir 模式，含随包浏览器内核后约 577 MB）。把整个文件夹压缩分发，用户双击里面的 `抖鲸私信助手.exe` 即可运行，**不需要安装 Python、浏览器或任何依赖**。数据库会保存在 exe 同级的 `data\` 目录。
+产物是 `dist_nuitka\抖鲸私信助手.exe`（单文件，含随包浏览器内核约 480 MB）。把它分发给用户，双击即运行，**不需要安装 Python、浏览器或任何依赖**，首次运行自动解压到本机再启动，数据库/日志在用户机器本地。详见 `Nuitka-VMP发布教程.md`。
 
 浏览器内核**随包分发**（完整 Chromium 143，在 `runtime\browser\chrome-win64\`），不再依赖本机 Edge。查找顺序：显式配置 → 随包内核 → 本机 Playwright 缓存 → 系统 Chrome → 系统 Edge。登录和需要用户处理的页面用可见窗口；会话校验、采集、私信固定用新无头（`--headless=new`），UA 由内核版本派生，不带 `HeadlessChrome`。
 
@@ -60,7 +61,7 @@ build.bat
 | 程序密钥（16 位） | 程序管理 → 编辑 → 基础配置 → 程序密钥 | 用密封工具写入 `src/dyops/_kauth_secret.py`，不进仓库 |
 | 商户 RSA 公钥 | 系统设置 → 密钥配置 → RSA 公钥 | 填 `config.py` → `kauth_merchant_public_key` |
 | 报文签名算法 | `config.py` → `kauth_sign_type` | 默认 `RSA_SHA256_V2` |
-| 选择器密钥 `dyops.key` | 后台 → 远程功能 → 远程变量 | 64 位十六进制，必须与打包时用的密钥一致 |
+| 选择器密钥 | 无需后台配置 | 已内置进 `dyops_gate64.dll`，随发版自动生成/更换 |
 
 写入程序密钥：
 
@@ -69,10 +70,11 @@ $env:DYOPS_KAUTH_SECRET='你的程序密钥'
 python tools\seal_kauth_secret.py
 ```
 
-轮换选择器密钥（改完必须重新打包）：
+换选择器密钥（重跑后重新打包即可，DLL 会自动编进新密钥）：
 
 ```powershell
-python tools\build_selector_tables.py --key 新的64位十六进制
+python tools\build_selector_tables.py --weeks 60
+build_release（Nuitka + VMP）加壳分发，含内核.bat
 ```
 
 后台版本与强制更新：程序管理 → 编辑 → 版本配置（填版本号、版本名称、下载地址），再打开「强制更新」。
