@@ -72,11 +72,16 @@ class NurtureRunner:
         done = 0
         try:
             with self.transport:
-                for job in jobs:
+                for index, job in enumerate(jobs, start=1):
                     if stop_event.is_set():
                         break
                     self.pause.checkpoint(stop_event)
                     self._check_ticket()
+                    # 多账号串行时，日志里要能一眼看出「现在轮到谁」——
+                    # 否则第一个账号配成无限刷，用户会以为只有它在养。
+                    progress("当前使用账号：{}（本轮第 {}/{} 个）".format(
+                        job.get("account_name") or job.get("account_id"), index, len(jobs),
+                    ))
                     stats = self._run_account(job, stop_event, progress)
                     state = stats.get("state")
                     summary["accounts"] += 1

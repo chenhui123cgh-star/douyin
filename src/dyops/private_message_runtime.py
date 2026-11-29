@@ -330,6 +330,17 @@ class PrivateMessageRunner:
             started = current
             soft_deadline = time.monotonic()
 
+    def _account_display(self, account_id: str) -> str:
+        """发送账号的显示名；每条私信都查一次库太浪费，按账号 ID 缓存。"""
+        cache = self.__dict__.setdefault("_account_name_cache", {})
+        if account_id not in cache:
+            account = self.database.get_account(account_id) if account_id else None
+            if account is not None:
+                cache[account_id] = account.display_name or account.nickname or account.id
+            else:
+                cache[account_id] = (account_id[:8] or "未知账号")
+        return cache[account_id]
+
     def run(self, run_id, stop_event, progress):
         # gone/private 是目标侧终态，必须一起计数：缺键会让 counts[state] 抛 KeyError，
         # 一次「用户不存在」就能把整轮任务打断（实测 15 条被连累成 cancelled）。
@@ -366,6 +377,8 @@ class PrivateMessageRunner:
         threading.Thread(
             target=self._stall_watchdog, args=(run_id, stop_event, progress), daemon=True,
         ).start()
+        # 多账号任务里按「发送账号变化」输出一行，日志才能看出当前轮到谁。
+        last_sender_id = ""
         try:
             with self.transport:
                 for index, entry in enumerate(entries):
@@ -381,6 +394,9 @@ class PrivateMessageRunner:
                     snapshot = entry["snapshot"]
                     label = snapshot.get("nickname") or snapshot["dedup_key"]
                     sender_id = str(snapshot.get("sender_account_id") or "")
+                    if sender_id != last_sender_id:
+                        last_sender_id = sender_id
+                        progress("当前使用账号：{}".format(self._account_display(sender_id)))
                     if sender_id in disabled_accounts:
                         progress("跳过（发送账号已失效，待重新分配）：{}".format(label))
                         continue

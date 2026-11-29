@@ -26,8 +26,9 @@ from PySide6.QtGui import (
 )
 from playwright.sync_api import sync_playwright
 
-from PySide6.QtWidgets import QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizeGrip, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget, QVBoxLayout, QWidget
 
+from .backup import create_backup, read_manifest, restore_backup
 from .browser import (
     BrowserTaskCancelled,
     EdgeBrowserService,
@@ -674,6 +675,8 @@ class MainWindow(QMainWindow):
         self.nurture_page.pause_requested.connect(self.pause_nurture_task)
         self.nurture_page.stop_requested.connect(self.stop_current_task)
         self.nurture_page.refresh_requested.connect(self.refresh_nurture_page)
+        self.overview_page.backup_requested.connect(self.export_data_backup)
+        self.overview_page.restore_requested.connect(self.import_data_backup)
         self.settings_page.proxy_list_changed.connect(self.accounts_page.set_proxy_options)
         self.settings_page.accounts_proxy_assigned.connect(self.refresh_accounts)
         self.video_page.push_all_requested.connect(self.push_all_videos_to_comments)
@@ -2072,6 +2075,98 @@ class MainWindow(QMainWindow):
         # set_busy 会清空日志面板，启动说明放在 start_worker 之后写。
         self.nurture_page.append_collection_log(startup_summary)
 
+    # ------------------------------------------------------------ 数据备份
+    def export_data_backup(self) -> None:
+        """把数据库、头像与账号配置导出成一个 zip，用于换电脑恢复。"""
+        from .config import AppConfig
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        default_path = Path.home() / "Desktop" / "抖鲸数据备份_{}.zip".format(stamp)
+        path, _selected = QFileDialog.getSaveFileName(
+            self, "导出数据备份", str(default_path), "备份文件 (*.zip)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            manifest = create_backup(
+                self.database.path, Path(path), app_version=AppConfig().app_version
+            )
+        except Exception as error:  # noqa: BLE001 - 导出失败只提示，不弹栈
+            detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__
+            self._show_warning("导出失败", detail)
+            return
+        counts = manifest.get("counts") or {}
+        message = (
+            "已导出到：\n{}\n\n"
+            "账号 {} 个 · 视频 {} 条 · 评论 {} 条 · 私信记录 {} 条\n\n"
+            "账号登录态无法跨电脑恢复，导入后需要重新登录。"
+        ).format(
+            path,
+            len(manifest.get("accounts") or []),
+            counts.get("videos", 0),
+            counts.get("comments", 0),
+            counts.get("private_message_attempts", 0),
+        )
+        QMessageBox.information(self, "备份完成", message)
+        show_floating_toast(self.overview_page, "数据备份已导出", "success")
+
+    def import_data_backup(self) -> None:
+        """从备份文件恢复数据库与附件；恢复后必须重启程序。"""
+        if self.worker and self.worker.isRunning():
+            self._show_warning("有任务在运行", "请先停止当前任务，再恢复数据。")
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "选择备份文件", str(Path.home() / "Desktop"), "备份文件 (*.zip)"
+        )
+        if not path:
+            return
+        try:
+            manifest = read_manifest(Path(path))
+        except Exception as error:  # noqa: BLE001 - 文件损坏/选错文件都走同一条提示
+            self._show_warning(
+                "无法读取备份",
+                str(error).splitlines()[0][:200] if str(error) else "文件不是有效的备份",
+            )
+            return
+        counts = manifest.get("counts") or {}
+        if not show_confirm_dialog(
+            self,
+            "确认恢复数据",
+            "备份时间：{}\n账号：{} 个\n视频：{} 条 · 评论：{} 条 · 私信记录：{} 条\n\n"
+            "恢复会覆盖当前数据库（当前数据会先自动另存一份备份）。\n"
+            "账号登录态无法跨电脑恢复，导入后需要重新登录。".format(
+                manifest.get("created_at") or "未知",
+                len(manifest.get("accounts") or []),
+                counts.get("videos", 0),
+                counts.get("comments", 0),
+                counts.get("private_message_attempts", 0),
+            ),
+            confirm_text="开始恢复",
+            cancel_text="取消",
+            danger=True,
+        ):
+            return
+        try:
+            result = restore_backup(Path(path), self.database.path)
+        except Exception as error:  # noqa: BLE001 - 恢复失败不能污染现场
+            detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__
+            self._show_warning("恢复失败", detail)
+            return
+        previous = result.get("previous_database") or ""
+        QMessageBox.information(
+            self,
+            "恢复完成",
+            "已恢复 {} 个账号的数据与配置{}。\n\n"
+            "程序需要重启才能使用恢复后的数据，即将退出，请重新打开程序。".format(
+                result.get("accounts", 0),
+                "\n恢复前的数据库已另存为：\n{}".format(previous) if previous else "",
+            ),
+        )
+        self._force_quit = True
+        QApplication.quit()
+
     def _video_record_saved(self, task_id: str) -> None:
         """采集过程中合并刷新，避免每条记录都重建整张表。"""
         self._schedule_video_refresh()
@@ -2288,6 +2383,7 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 拿不到游标只是禁用该菜单项，不影响采集
             self.comment_page.set_batch_start_rowid(None)
         def task(stop, progress):
+            progress("当前使用账号：{}".format(account.display_name or account.id))
             total_inserted = total_duplicates = 0
             failed_videos = 0
             last_state = None
@@ -2759,6 +2855,7 @@ class MainWindow(QMainWindow):
         task_keywords = list(keywords or video_task.keywords)
 
         def task(stop, progress):
+            progress("当前使用账号：{}".format(account.display_name or account.id))
             ticket_check = None
             if self._video_ticket_provider is not None:
                 ticket_lease = VideoTicketLease(self._video_ticket_provider)

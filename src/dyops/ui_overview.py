@@ -5,7 +5,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from .private_targets import local_day_utc_range
 
-from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer
+from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -502,6 +502,10 @@ class _TrendChart(QWidget):
 class OverviewPage(QWidget):
     """概览页：账号、采集、私信、养号的当日与近 7 天状态。"""
 
+    # 备份/恢复都涉及磁盘读写与数据库替换，页面只发信号，实际动作交给主窗口做。
+    backup_requested = Signal()
+    restore_requested = Signal()
+
     def __init__(self, database=None, parent=None):
         super().__init__(parent)
         self.setObjectName("overviewPage")
@@ -620,6 +624,22 @@ class OverviewPage(QWidget):
         info.addWidget(self.user_expire_label)
 
         lay.addLayout(info, 1)
+
+        self.backup_btn = QPushButton("备份数据")
+        self.backup_btn.setObjectName("dataActionButton")
+        self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_btn.setFixedHeight(34)
+        self.backup_btn.setToolTip("导出数据库、头像与账号配置，换电脑后可用于恢复")
+        self.backup_btn.clicked.connect(self.backup_requested.emit)
+        lay.addWidget(self.backup_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.restore_btn = QPushButton("恢复数据")
+        self.restore_btn.setObjectName("dataActionButton")
+        self.restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_btn.setFixedHeight(34)
+        self.restore_btn.setToolTip("从备份文件恢复；账号登录态需重新登录")
+        self.restore_btn.clicked.connect(self.restore_requested.emit)
+        lay.addWidget(self.restore_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.check_update_btn = QPushButton("检查更新")
         self.check_update_btn.setObjectName("checkUpdateButton")
@@ -961,6 +981,27 @@ class OverviewPage(QWidget):
                 muted,
             )
         )
+
+        # 备份/恢复是次要动作：描边按钮，不与「检查更新」抢视觉重心。
+        accent_soft = theme.color("accent_soft")
+        card_border = theme.color("card_border")
+        for button in (self.backup_btn, self.restore_btn):
+            button.setStyleSheet(
+                "QPushButton#dataActionButton{background:transparent;color:%s;"
+                "border:1px solid %s;border-radius:9px;font-size:12px;padding:0 12px;}"
+                "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
+                "QPushButton#dataActionButton:pressed{background:%s;}"
+                "QPushButton#dataActionButton:disabled{color:%s;border-color:%s;}"
+                % (
+                    text,
+                    card_border,
+                    accent_soft,
+                    accent_color.name(),
+                    accent_soft,
+                    muted,
+                    card_border,
+                )
+            )
 
     def refresh_theme(self) -> None:
         self._apply_theme()
