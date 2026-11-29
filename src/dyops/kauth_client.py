@@ -637,15 +637,38 @@ class KauthClient:
             message=getattr(result, "msg", "") or fallback_msg or "验证失败",
         )
 
+    def _vmp_hwid(self) -> str:
+        """取本机 VMP 硬件 ID；未启用授权锁（或取不到）返回空串，登录照常。"""
+        try:
+            from . import native_gate
+
+            return native_gate.hwid()
+        except Exception:  # noqa: BLE001 - 取不到不影响登录
+            return ""
+
+    def _apply_vmp_serial(self, result: Any) -> None:
+        """登录成功后把下发的 vmpSerial 回填给原生模块；失败静默（不阻断登录）。"""
+        serial = getattr(result, "vmpSerial", "") or ""
+        if not serial:
+            return
+        try:
+            from . import native_gate
+
+            state = native_gate.set_serial(serial)
+            _LOG.info("[授权锁] 已写入 vmpSerial，状态=%s", state)
+        except Exception as exc:  # noqa: BLE001 - 授权锁只是加固
+            _LOG.warning("[授权锁] 写入 vmpSerial 失败：%s", exc)
+
     def login_by_account(self, username: str, password: str) -> AuthSession:
         if not self.available():
             return AuthSession(success=False, message=self._last_error)
         try:
             u = username.strip().upper()
-            r = self._sdk.pwdLogin(u, password, "", "")
+            r = self._sdk.pwdLogin(u, password, "", "", self._vmp_hwid())
             s = self._to_session(r, "账号或密码错误")
             if s.success:
                 self.current_username = u
+                self._apply_vmp_serial(r)
             return s
         except Exception as exc:  # noqa: BLE001
             return AuthSession(success=False, message="网络错误：{}".format(exc))
@@ -662,11 +685,12 @@ class KauthClient:
             return AuthSession(success=False, message=self._last_error)
         try:
             r = self._sdk.kaPwdLogin(
-                card_key, self._config.kauth_platform_type, "", ""
+                card_key, self._config.kauth_platform_type, "", "", self._vmp_hwid()
             )
             s = self._to_session(r, "卡密无效或已过期")
             if s.success:
                 self.current_user_id = str(getattr(r, "userId", "") or "")
+                self._apply_vmp_serial(r)
             return s
         except Exception as exc:  # noqa: BLE001
             return AuthSession(success=False, message="网络错误：{}".format(exc))
@@ -675,10 +699,11 @@ class KauthClient:
         if not self.available():
             return AuthSession(success=False, message=self._last_error)
         try:
-            r = self._sdk.trialLogin()
+            r = self._sdk.trialLogin(self._vmp_hwid())
             s = self._to_session(r, "试用失败或已用完")
             if s.success:
                 self.current_user_id = str(getattr(r, "userId", "") or "")
+                self._apply_vmp_serial(r)
             return s
         except Exception as exc:  # noqa: BLE001
             return AuthSession(success=False, message="网络错误：{}".format(exc))

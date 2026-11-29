@@ -462,14 +462,17 @@ class Kauth:
         return result
 
     # 卡密登录
-    def kaPwdLogin(self, kaPwd, platformType, captchaCode, captchaUuid):
-        httpResult = self.__httpPost("/api/consumer/user/kaLogin", {
+    def kaPwdLogin(self, kaPwd, platformType, captchaCode, captchaUuid, hardwareId=""):
+        param = {
             "kaPwd": kaPwd,
             "platformType": platformType,
             "deviceId": self.kauthConfig.deviceId,
             "captchaCode": captchaCode,
             "captchaUuid": captchaUuid,
-        })
+        }
+        if hardwareId:
+            param["hardwareId"] = hardwareId
+        httpResult = self.__httpPost("/api/consumer/user/kaLogin", param)
 
         # 处理httpResult可能为None的情况
         if httpResult is None:
@@ -493,6 +496,7 @@ class Kauth:
             self.token = httpResult["data"]["token"]
             result.userId = httpResult["data"]["userId"]  # 注意字段顺序
             result.nickName = httpResult["data"]["nickName"]  # 注意字段顺序
+            result.vmpSerial = httpResult["data"].get("vmpSerial", "") or ""
         return result
 
     # 获取用户配置
@@ -675,13 +679,14 @@ class Kauth:
         return result
 
     # 账号密码登录
-    def pwdLogin(self, loginName, password, captchaCode, captchaUuid):
+    def pwdLogin(self, loginName, password, captchaCode, captchaUuid, hardwareId=""):
         """
         账号密码登录
         :param loginName: 登录名
         :param password: 密码
         :param captchaCode: 验证码
         :param captchaUuid: 验证码UUID
+        :param hardwareId: VMP 硬件ID（可选，未启用授权锁时留空）
         :return: KaPwdLoginResp 对象
         """
         deviceId = self.__get_device_id()
@@ -693,6 +698,8 @@ class Kauth:
             "captchaUuid": captchaUuid,
             "deviceId": deviceId
         }
+        if hardwareId:
+            param["hardwareId"] = hardwareId
         httpResult = self.__httpPost("/api/consumer/user/pwdlogin", param)
 
         # 处理httpResult可能为None的情况
@@ -717,6 +724,7 @@ class Kauth:
             result.userId = httpResult["data"].get("userId", "")
             result.nickName = httpResult["data"].get("nickName", "")
             self.token = httpResult["data"].get("token", "")
+            result.vmpSerial = httpResult["data"].get("vmpSerial", "") or ""
 
         return result
 
@@ -833,9 +841,10 @@ class Kauth:
         return result
 
     # 试用登录
-    def trialLogin(self):
+    def trialLogin(self, hardwareId=""):
         """
         试用登录
+        :param hardwareId: VMP 硬件ID（可选）
         :return: KaPwdLoginResp 对象
         """
         deviceId = self.__get_device_id()
@@ -843,6 +852,8 @@ class Kauth:
         param = {
             "deviceId": deviceId
         }
+        if hardwareId:
+            param["hardwareId"] = hardwareId
         httpResult = self.__httpPost("/api/consumer/user/trialLogin", param)
 
         # 处理httpResult可能为None的情况
@@ -867,6 +878,7 @@ class Kauth:
             result.userId = httpResult["data"].get("userId", "")
             result.nickName = httpResult["data"].get("nickName", "")
             self.token = httpResult["data"].get("token", "")
+            result.vmpSerial = httpResult["data"].get("vmpSerial", "") or ""
 
         return result
 

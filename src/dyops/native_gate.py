@@ -136,6 +136,11 @@ def _load() -> Any:
             lib.dyops_selfcheck.argtypes = [ctypes.c_char_p]
             lib.dyops_selfcheck.restype = ctypes.c_int
             lib.dyops_version.restype = ctypes.c_int
+            lib.dyops_hwid.argtypes = [ctypes.c_char_p, ctypes.c_int]
+            lib.dyops_hwid.restype = ctypes.c_int
+            lib.dyops_set_serial.argtypes = [ctypes.c_char_p]
+            lib.dyops_set_serial.restype = ctypes.c_int
+            lib.dyops_serial_state.restype = ctypes.c_int
         except OSError as exc:
             _detail = "加载 {} 失败：{}".format(path.name, exc)
             continue
@@ -340,3 +345,45 @@ def version() -> int:
         return int(lib.dyops_version())
     except Exception:  # noqa: BLE001
         return 0
+
+
+# ------------------------------------------------------ VMP 授权锁对接口
+#
+# 这三个函数只有在「加壳启用 Licensing（用后台上传的 .vmp 产品密钥）」时才有效；
+# 未启用时 hwid() 返回空串、set_serial()/serial_state() 返回非 0。调用方（登录
+# 流程）必须据此「跳过」而不是「报错」，这样授权锁未就绪时登录完全不受影响。
+
+def hwid() -> str:
+    """取本机 VMP 硬件 ID；取不到（未启用 Licensing）返回空串。"""
+    lib = _load()
+    if lib is None:
+        return ""
+    buf = ctypes.create_string_buffer(256)
+    try:
+        if lib.dyops_hwid(buf, len(buf)) != 0:
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return buf.value.decode("ascii", "ignore")
+
+
+def set_serial(serial: str) -> int:
+    """写入登录下发的 vmpSerial，返回序列号状态位；0 = 正确。"""
+    lib = _load()
+    if lib is None or not serial:
+        return -1
+    try:
+        return int(lib.dyops_set_serial(serial.encode("ascii", "ignore")))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def serial_state() -> int:
+    """查询当前序列号状态位；未启用 Licensing 时返回非 0。"""
+    lib = _load()
+    if lib is None:
+        return -1
+    try:
+        return int(lib.dyops_serial_state())
+    except Exception:  # noqa: BLE001
+        return -1

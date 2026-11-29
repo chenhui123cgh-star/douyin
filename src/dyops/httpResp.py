@@ -20,9 +20,12 @@ class ApiResult:
 @dataclass
 class KaPwdLoginResp(ApiResult):
     # 用户ID
-    userId: str
+    userId: str = ""
     # 用户昵称
-    nickName: str
+    nickName: str = ""
+    # VMP 授权锁序列号：后台配置了 VMP 密钥且请求带了 hardwareId 时才下发，
+    # 否则为空。客户端拿到后应回填给原生模块（VMProtectSetSerialNumber）。
+    vmpSerial: str = ""
 
 
 @dataclass

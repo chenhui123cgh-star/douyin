@@ -37,6 +37,17 @@
  *   int dyops_text_hash(char *out_hex, int cap);
  *       主程序 .text 段 SHA-256 的十六进制（64 字符 + NUL），0 表示成功。
  *   int dyops_version(void);
+ *
+ * 以下三个是 Kauth「VMP 授权锁」的对接口（配合 VMProtectBeginUltraLockByKey）：
+ *   int dyops_hwid(char *out, int cap);
+ *       取本机 VMP 硬件 ID（VMProtectGetCurrentHWID）。0 = 成功，非 0 = 失败。
+ *       只有加壳时启用 Licensing（用后台上传的 .vmp 产品密钥）才返回有效值；
+ *       未启用时返回失败，调用方据此跳过授权锁，登录完全不受影响。
+ *   int dyops_set_serial(const char *serial);
+ *       写入登录下发的 vmpSerial（VMProtectSetSerialNumber）。返回序列号状态位，
+ *       0 = 正确。
+ *   int dyops_serial_state(void);
+ *       查询当前序列号状态位（VMProtectGetSerialNumberState）。
  */
 
 #include <windows.h>
@@ -514,6 +525,69 @@ __declspec(dllexport) int dyops_selfcheck(const char *expect_sha256) {
 
 __declspec(dllexport) int dyops_version(void) {
     return 1;
+}
+
+/* --------------------------------------------------- VMP 授权锁对接口 */
+
+/*
+ * 这三个函数故意不包 VMProtectBeginUltra：它们是授权 API 调用，不是关键算法。
+ * 真正的「锁」要靠 VMProtectBeginUltraLockByKey 把解密那段包起来——没有有效
+ * 序列号时那段代码不执行。
+ *
+ * 授权 API 用 GetProcAddress 动态取，而不是静态导入：静态导入会让 VMProtect
+ * 在加壳时识别到授权调用、进而要求「授权参数已初始化」——而产品密钥文件
+ * （.vmp）尚未就绪时这会直接导致加壳失败。动态取则在未启用 Licensing 时
+ * 静默返回失败（取不到 VMProtectSDK64.dll），加壳照常，登录也不受影响。
+ */
+typedef int(__stdcall *fn_vmp_hwid)(char *, int);
+typedef int(__stdcall *fn_vmp_set_serial)(const char *);
+typedef int(__stdcall *fn_vmp_serial_state)(void);
+
+static HMODULE vmp_sdk_module(void) {
+    return GetModuleHandleW(L"VMProtectSDK64.dll");
+}
+
+__declspec(dllexport) int dyops_hwid(char *out, int cap) {
+    if (!out || cap <= 0) {
+        return -1;
+    }
+    out[0] = '\0';
+    HMODULE m = vmp_sdk_module();
+    if (!m) {
+        return -1;
+    }
+    fn_vmp_hwid fn = (fn_vmp_hwid)(void *)GetProcAddress(m, "VMProtectGetCurrentHWID");
+    if (!fn) {
+        return -1;
+    }
+    return fn(out, cap);
+}
+
+__declspec(dllexport) int dyops_set_serial(const char *serial) {
+    if (!serial || !serial[0]) {
+        return -1;
+    }
+    HMODULE m = vmp_sdk_module();
+    if (!m) {
+        return -1;
+    }
+    fn_vmp_set_serial fn = (fn_vmp_set_serial)(void *)GetProcAddress(m, "VMProtectSetSerialNumber");
+    if (!fn) {
+        return -1;
+    }
+    return fn(serial);
+}
+
+__declspec(dllexport) int dyops_serial_state(void) {
+    HMODULE m = vmp_sdk_module();
+    if (!m) {
+        return -1;
+    }
+    fn_vmp_serial_state fn = (fn_vmp_serial_state)(void *)GetProcAddress(m, "VMProtectGetSerialNumberState");
+    if (!fn) {
+        return -1;
+    }
+    return fn();
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
