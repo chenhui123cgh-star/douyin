@@ -694,10 +694,14 @@ class AccountsPage(QWidget):
             self.validate_progress.setValue(self._validate_done)
         self._validate_text.setText(message or self._validate_text.text())
 
-    def finish_validation(self, message: str) -> None:
-        """校验结束：进度条换成彩色结果文字，30 秒后自动收起。"""
+    def finish_validation(self, message: str, tone: Optional[str] = None) -> None:
+        """校验结束：进度条换成彩色结果文字，30 秒后自动收起。
+
+        tone 由调用方按真实状态（status / 统计计数）给，不解析文案——结果串
+        必然含「失败 0」这类字样，靠关键字猜会误判颜色。
+        """
         self._validate_mode = "done"
-        self._validate_tone = self._result_tone(message)
+        self._validate_tone = tone or self._default_tone(message)
         self.validate_progress.setVisible(False)
         self._validate_text.setText(message or "校验结束")
         self.validate_bar.setVisible(True)
@@ -709,27 +713,19 @@ class AccountsPage(QWidget):
         self._validate_timer.start(30000)
 
     @staticmethod
-    def _result_tone(message: str) -> str:
-        """按结果里的数字分级，不能直接复用关键词匹配——结果串必然带“失败”
-        二字（“失败 0”），关键词匹配会把它一律判成红色。"""
+    def _default_tone(message: str) -> str:
+        """兜底分级：只看结果里的条数，不做任何文案匹配。"""
         text = message or ""
 
         def count(label: str) -> int:
             match = re.search(label + r"\s*(\d+)", text)
-            return int(match.group(1)) if match else -1
+            return int(match.group(1)) if match else 0
 
-        failed = count("失败")
-        expired = count("失效")
-        human = count("待验证")
-        if failed > 0:
+        if count("失败") > 0:
             return "bad"
-        if expired > 0 or human > 0:
+        if count("失效") > 0 or count("待验证") > 0:
             return "warn"
-        if "过期" in text:
-            return "warn"
-        if "有效" in text or "成功" in text:
-            return "ok"
-        return _StatusBadge._tone_for(text)
+        return "info"
 
     def validation_running(self) -> bool:
         return self._validate_mode == "running"

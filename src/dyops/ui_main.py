@@ -3210,16 +3210,23 @@ class MainWindow(QMainWindow):
                 if value.status == SessionStatus.NEEDS_HUMAN:
                     self.database.open_verification_incident(account_id, value.message)
             self.refresh_accounts()
-            self.accounts_page.finish_validation(value.message)
+            status_tone = {
+                SessionStatus.VALID: "ok",
+                SessionStatus.NEEDS_HUMAN: "warn",
+                SessionStatus.EXPIRED: "warn",
+                SessionStatus.ERROR: "bad",
+            }.get(value.status, "info")
+            self.accounts_page.finish_validation(value.message, status_tone)
             if value.status == SessionStatus.NEEDS_HUMAN:
                 self.accounts_page.operation_status.setText(value.message)
             else:
                 self.accounts_page.operation_status.setText(value.message)
                 self.statusBar().showMessage(value.message, 6000)
 
-        self.accounts_page.begin_validation(1, "正在校验会话...")
         if not self._start_worker(task, apply_result, "正在校验会话...", slot="accounts"):
-            self.accounts_page.finish_validation("校验未启动")
+            return
+        # 启动成功后才接管横幅；失败（已有任务在跑）直接返回，不动正在进行的横幅。
+        self.accounts_page.begin_validation(1, "正在校验会话...")
 
     def start_validate_all(self) -> None:
         accounts = self.database.list_accounts()
@@ -3283,12 +3290,13 @@ class MainWindow(QMainWindow):
                 valid, expired, human, errors
             )
             self.accounts_page.operation_status.setText(message)
-            self.accounts_page.finish_validation(message)
+            batch_tone = "bad" if errors else ("warn" if (expired or human) else "ok")
+            self.accounts_page.finish_validation(message, batch_tone)
             self.statusBar().showMessage(message, 10000)
 
-        self.accounts_page.begin_validation(max(1, len(prepared)), "正在依次校验全部账号...")
         if not self._start_worker(task, apply_batch, "正在依次校验全部账号...", slot="accounts"):
-            self.accounts_page.finish_validation("校验未启动")
+            return
+        self.accounts_page.begin_validation(max(1, len(prepared)), "正在依次校验全部账号...")
 
     def start_verification(self, account_id: str, resume_collection: bool = False) -> None:
         """打开可见浏览器让操作员过验证。
@@ -3837,7 +3845,7 @@ class MainWindow(QMainWindow):
                 surface.operation_status.setText("操作失败")
                 surface.operation_status.setVisible(True)
                 if surface is self.accounts_page and surface.validation_running():
-                    surface.finish_validation("操作失败")
+                    surface.finish_validation("操作失败", "bad")
         self._show_warning("浏览器操作失败", message)
 
     def _on_cancelled(self, message: str, slot: str = "main") -> None:
@@ -3856,7 +3864,7 @@ class MainWindow(QMainWindow):
             surface.operation_status.setText(message or "操作已取消")
             surface.operation_status.setVisible(True)
             if surface.validation_running():
-                surface.finish_validation(message or "操作已取消")
+                surface.finish_validation(message or "操作已取消", "warn")
         self.statusBar().showMessage(message or "操作已取消", 5000)
 
     def _notify_private_task_finished(self, result: object) -> None:
@@ -4021,7 +4029,7 @@ class MainWindow(QMainWindow):
             # 校验状态条若还停在进度中（异常路径没走到结束回调），这里收尾，
             # 避免横幅永远卡在“正在校验”。
             if self.accounts_page.validation_running():
-                self.accounts_page.finish_validation("校验已结束")
+                self.accounts_page.finish_validation("校验已结束", "info")
             # 账号操作槽结束：只清理自己的引用，采集/自动回复照常并行。
             if self.accounts_worker:
                 self.accounts_worker.deleteLater()
