@@ -215,6 +215,15 @@ def _read_program_id() -> str:
     return _read_sealed("program_id", "DYOPS_KAUTH_PROGRAM_ID")
 
 
+def _read_public_key() -> str:
+    """商户验签公钥：源码里不写明文，避免静态检索看到公钥特征。
+
+    公钥本身不是秘密（RSA 公钥天然公开、只用于验签，推不出私钥），
+    但把它和域名一起藏掉，静态检索就再也看不出对接的是哪家验证。
+    """
+    return _read_sealed("public_key", "DYOPS_KAUTH_PUBLIC_KEY")
+
+
 @dataclass(frozen=True)
 class AppConfig:
     database_path: Path = DATABASE_PATH
@@ -226,12 +235,12 @@ class AppConfig:
     # 显式指定浏览器内核（留空则按「内置 Chromium → 系统 Chrome → 系统 Edge」自动找）
     browser_executable: Optional[Path] = None
 
-    # 网络验证配置：域名 / 程序 ID / 商户密钥都不进源码，
+    # 网络验证配置：域名 / 程序 ID / 商户密钥 / 验签公钥都不进源码，
     # 统一由 _kauth_secret 密封模块提供（见 _read_sealed）。
     kauth_api_domain: str = field(default_factory=_read_api_domain)
     kauth_program_id: str = field(default_factory=_read_program_id)
     kauth_program_secret: str = field(default_factory=_read_program_secret)
-    kauth_merchant_public_key: str = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1loLgFBTzsKLJWkbyEnZvqRN85PxK6vibQkpZf8XErnAoUF1FyYtPSc9R9+ZHnv8XpNS38Nvc5CchgMYk1uCuD5NT2Te7HtiiKImGum6Vjm9PVlJoaq4EEF7B6Yf4JV2MRwQkUodfrBG9mNF9jW+oGlG5XD1Zdo+iAeG6Fn+rcwIDAQAB"
+    kauth_merchant_public_key: str = field(default_factory=_read_public_key)
     kauth_platform_type: str = "python_pc"
     # 报文签名算法：默认用 V2 强签名（实测服务端各类算法都返回 200）。
     # 后台把 v1 算法关掉后，只有这个客户端还能登录，相当于多一道版本闸。

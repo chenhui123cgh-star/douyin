@@ -42,6 +42,7 @@ TARGET = PROJECT_ROOT / "src" / "dyops" / "_kauth_secret.py"
 ENV_SECRET = "DYOPS_KAUTH_SECRET"
 ENV_DOMAIN = "DYOPS_KAUTH_DOMAIN"
 ENV_PROGRAM_ID = "DYOPS_KAUTH_PROGRAM_ID"
+ENV_PUBLIC_KEY = "DYOPS_KAUTH_PUBLIC_KEY"
 
 TEMPLATE = '''# -*- coding: utf-8 -*-
 """由 tools/seal_kauth_secret.py 生成，不要手改，也不要提交（.gitignore 已排除）。"""
@@ -141,9 +142,15 @@ def main(argv) -> int:
     secret = os.environ.get(ENV_SECRET, "").strip()
     domain = os.environ.get(ENV_DOMAIN, "").strip()
     program_id = os.environ.get(ENV_PROGRAM_ID, "").strip()
+    public_key = os.environ.get(ENV_PUBLIC_KEY, "").strip()
 
     if "--upgrade" in argv:
-        return _upgrade({"secret": secret, "domain": domain, "program_id": program_id})
+        return _upgrade({
+            "secret": secret,
+            "domain": domain,
+            "program_id": program_id,
+            "public_key": public_key,
+        })
 
     if not secret:
         print("[fail] 没有读到环境变量 {}。".format(ENV_SECRET))
@@ -161,12 +168,14 @@ def main(argv) -> int:
         entries["domain"] = domain
     if program_id:
         entries["program_id"] = program_id
+    if public_key:
+        entries["public_key"] = public_key
     _write({name: _seal(value) for name, value in entries.items()})
     print("[ok] 已写入 {}（条目：{}，长度 {}，未回显内容）".format(
         TARGET, ", ".join(sorted(entries)), len(secret.encode("utf-8"))))
-    if "domain" not in entries or "program_id" not in entries:
-        print("[提醒] 没给 {} / {}，客户端会退回源码里的默认值。建议一起密封。".format(
-            ENV_DOMAIN, ENV_PROGRAM_ID))
+    if "domain" not in entries or "program_id" not in entries or "public_key" not in entries:
+        print("[提醒] 没给 {} / {} / {}，客户端会退回源码里的默认值。建议一起密封。".format(
+            ENV_DOMAIN, ENV_PROGRAM_ID, ENV_PUBLIC_KEY))
     return 0
 
 
