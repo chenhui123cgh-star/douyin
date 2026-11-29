@@ -373,24 +373,30 @@ class NurtureRunner:
                 watch_seconds = self.rng.uniform(watch_min, watch_max)
                 video_id = signature
                 desc = self.transport.current_video_desc(account_id)
-                progress("[{}] 观看第 {} 条 {:.0f} 秒{}".format(
-                    account_name, counters["videos"], watch_seconds,
-                    "（{}）".format(desc[:24]) if desc else "",
-                ))
                 self._check_ticket()
-                self.transport.watch(account_id, watch_seconds, stop_event, self.pause)
-                self._log(account_id, account_name, "video", "观看 {:.0f}s".format(watch_seconds),
-                          detail="{}|{}".format(video_id, desc))
+                skip_reason = self._filter_skip_reason(account_id, config)
+                if skip_reason:
+                    # 低于点赞/评论阈值，或作者昵称命中跳过词：不看不互动，直接下一条。
+                    self._log(account_id, account_name, "skip", skip_reason, detail=video_id)
+                    progress("[{}] {}，跳过这条".format(account_name, skip_reason))
+                else:
+                    progress("[{}] 观看第 {} 条 {:.0f} 秒{}".format(
+                        account_name, counters["videos"], watch_seconds,
+                        "（{}）".format(desc[:24]) if desc else "",
+                    ))
+                    self.transport.watch(account_id, watch_seconds, stop_event, self.pause)
+                    self._log(account_id, account_name, "video", "观看 {:.0f}s".format(watch_seconds),
+                              detail="{}|{}".format(video_id, desc))
 
-                # 看完再确认一次：停留期间滑到直播就跳过，不再做互动动作。
-                # 这里不自己按方向键/滚轮（直播间里滑不动），统一交给下一轮
-                # 循环头的 live 分支处理，避免同一场景两套退出逻辑。
-                if self.transport.live_current(account_id):
-                    self._log(account_id, account_name, "skip", "观看后确认是直播，跳过互动")
-                    progress("[{}] 这条其实是直播，跳过互动".format(account_name))
-                    continue
+                    # 看完再确认一次：停留期间滑到直播就跳过，不再做互动动作。
+                    # 这里不自己按方向键/滚轮（直播间里滑不动），统一交给下一轮
+                    # 循环头的 live 分支处理，避免同一场景两套退出逻辑。
+                    if self.transport.live_current(account_id):
+                        self._log(account_id, account_name, "skip", "观看后确认是直播，跳过互动")
+                        progress("[{}] 这条其实是直播，跳过互动".format(account_name))
+                        continue
 
-                self._maybe_actions(account_id, account_name, config, counters, stop_event, progress)
+                    self._maybe_actions(account_id, account_name, config, counters, stop_event, progress)
 
                 # 切下一条：切不动就重新取内容源，别把同一条重复算成两条
                 if not self.transport.next_video(account_id, stop_event, self.pause):
@@ -580,6 +586,31 @@ class NurtureRunner:
             self._log(account_id, account_name, "error", "离开直播间失败：{}".format(detail))
             progress("[{}] 离开直播间出错：{}".format(account_name, detail))
             return False
+
+    def _filter_skip_reason(self, account_id, config) -> str:
+        """按配置判断当前这条要不要整体跳过；返回原因，空串表示放行。
+
+        - 作者昵称含 ``skip_nicknames`` 任一关键词 → 跳过；
+        - 点赞数 / 评论数已知且低于阈值 → 跳过；取不到数字（-1）一律放行，
+          免得页面改版读不到数就把所有视频误杀。
+        """
+        nicknames = parse_nurture_keywords(config.get("skip_nicknames"))
+        stats = {}
+        if hasattr(self.transport, "current_video_stats"):
+            stats = self.transport.current_video_stats(account_id) or {}
+        author = str(stats.get("author") or "")
+        for keyword in nicknames:
+            if keyword and keyword in author:
+                return "作者昵称含「{}」".format(keyword)
+        min_like = int(config.get("min_like_count") or 0)
+        min_comment = int(config.get("min_comment_count") or 0)
+        like = int(stats.get("like", -1))
+        comment = int(stats.get("comment", -1))
+        if min_like > 0 and 0 <= like < min_like:
+            return "点赞 {} 低于 {}".format(like, min_like)
+        if min_comment > 0 and 0 <= comment < min_comment:
+            return "评论 {} 低于 {}".format(comment, min_comment)
+        return ""
 
     def _maybe_actions(self, account_id, account_name, config, counters, stop_event, progress) -> None:
         """按概率抽签出本条的互动动作，然后打乱顺序执行（参考实现同款）。"""

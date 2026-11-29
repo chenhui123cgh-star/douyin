@@ -17,7 +17,7 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QMenu,
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
     QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -125,6 +125,31 @@ class NurtureConfigDialog(QDialog):
         self.keywords_input.setPlainText(str(config["keywords"] or ""))
         self.keywords_field = _field("关键词（关键词模式必填，一行一个）", self.keywords_input)
         root.addWidget(self.keywords_field)
+
+        root.addWidget(_section_label("互动筛选（低于数量的直接跳过）"))
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        self.min_like_spin = QSpinBox()
+        self.min_like_spin.setRange(0, 1000000000)
+        self.min_like_spin.setSingleStep(1000)
+        self.min_like_spin.setSpecialValueText("不限")
+        self.min_like_spin.setValue(int(config["min_like_count"]))
+        self.min_like_spin.setToolTip("点赞数低于该值的视频不点赞/评论/收藏；0 为不限")
+        self.min_comment_spin = QSpinBox()
+        self.min_comment_spin.setRange(0, 1000000000)
+        self.min_comment_spin.setSingleStep(1000)
+        self.min_comment_spin.setSpecialValueText("不限")
+        self.min_comment_spin.setValue(int(config["min_comment_count"]))
+        self.min_comment_spin.setToolTip("评论数低于该值的视频不点赞/评论/收藏；0 为不限")
+        filter_row.addWidget(_field("最低点赞数", self.min_like_spin))
+        filter_row.addWidget(_field("最低评论数", self.min_comment_spin))
+        root.addLayout(filter_row)
+
+        self.skip_nicknames_input = QLineEdit()
+        self.skip_nicknames_input.setPlaceholderText("作者昵称包含这些词的直接跳过，多个用逗号分隔")
+        self.skip_nicknames_input.setText(str(config["skip_nicknames"] or ""))
+        self.skip_nicknames_input.setToolTip("命中任一关键词的视频直接跳过（不看不互动）")
+        root.addWidget(_field("跳过昵称关键词（逗号分隔）", self.skip_nicknames_input))
 
         grid = QHBoxLayout()
         grid.setSpacing(10)
@@ -275,6 +300,9 @@ class NurtureConfigDialog(QDialog):
         self.profile_scroll_max.setValue(int(config["profile_scroll_max"]))
         self.profile_stay_min.setValue(int(config["profile_stay_min"]))
         self.profile_stay_max.setValue(int(config["profile_stay_max"]))
+        self.min_like_spin.setValue(int(config["min_like_count"]))
+        self.min_comment_spin.setValue(int(config["min_comment_count"]))
+        self.skip_nicknames_input.setText(str(config["skip_nicknames"] or ""))
 
     def values(self) -> Dict[str, object]:
         return normalize_nurture_config(
@@ -300,6 +328,9 @@ class NurtureConfigDialog(QDialog):
                 "profile_scroll_max": self.profile_scroll_max.value(),
                 "profile_stay_min": self.profile_stay_min.value(),
                 "profile_stay_max": self.profile_stay_max.value(),
+                "min_like_count": self.min_like_spin.value(),
+                "min_comment_count": self.min_comment_spin.value(),
+                "skip_nicknames": self.skip_nicknames_input.text(),
             }
         )
 

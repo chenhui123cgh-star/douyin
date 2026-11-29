@@ -1154,6 +1154,25 @@ class NurtureBrowserTransport(MessageVerificationMixin):
         except (PlaywrightError, PlaywrightTimeoutError):
             return ""
 
+    def current_video_stats(self, account_id: str) -> Dict[str, object]:
+        """当前这条视频的点赞数 / 评论数 / 作者昵称。
+
+        取不到的数字返回 -1，调用方据此放行（宁可不过滤，也不误杀）。数字文本
+        可能是「1.2万」这类中文单位，交给 _parse_count 统一解析。
+        """
+        session = self._contexts.get(account_id)
+        if not session:
+            return {"like": -1, "comment": -1, "author": ""}
+        try:
+            info = session[1].evaluate(_VIDEO_STATS_SCRIPT) or {}
+        except (PlaywrightError, PlaywrightTimeoutError):
+            return {"like": -1, "comment": -1, "author": ""}
+        return {
+            "like": _parse_count(info.get("digg")),
+            "comment": _parse_count(info.get("comment")),
+            "author": "".join(str(info.get("author") or "").split())[:30],
+        }
+
     def live_current(self, account_id: str) -> bool:
         """只在「URL 是直播页」或「画面上有直播组件」时才算直播。
 
@@ -1890,6 +1909,66 @@ _CURRENT_VIDEO_SCRIPT = """
   } catch (e) { return { id: '', src: '', desc: '', author: '' }; }
 })()
 """
+
+_VIDEO_STATS_SCRIPT = """
+(() => {
+  try {
+    const pick = (sels) => {
+      for (const sel of sels) {
+        let nodes;
+        try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
+        for (const el of nodes) {
+          const t = (el.textContent || '').trim();
+          if (t && /[0-9]/.test(t) && t.length <= 12) return t;
+        }
+      }
+      return '';
+    };
+    const digg = pick([
+      "[data-e2e='video-player-digg'] [class*='count']",
+      "[data-e2e='video-player-digg'] span",
+      "[data-e2e='like-count']",
+      "[data-e2e='video-player-digg']"
+    ]);
+    const comment = pick([
+      "[data-e2e='video-player-comment'] [class*='count']",
+      "[data-e2e='video-player-comment'] span",
+      "[data-e2e='comment-count']",
+      "[data-e2e='video-player-comment']"
+    ]);
+    let author = '';
+    const authorSels = ['[data-e2e="video-author-name"]', '[data-e2e="browse-user-name"]',
+                        '[data-e2e="feed-video-nickname"]', '[data-e2e="video-author"] span'];
+    for (const sel of authorSels) {
+      const node = document.querySelector(sel);
+      if (node && node.textContent && node.textContent.trim()) { author = node.textContent.trim().slice(0, 30); break; }
+    }
+    return { digg: digg || '', comment: comment || '', author: author || '' };
+  } catch (e) { return { digg: '', comment: '', author: '' }; }
+})()
+"""
+
+
+def _parse_count(text) -> int:
+    """把「1.2万」「3.4w」「12,345」解析成整数；取不到返回 -1（未知）。"""
+    raw = str(text or "").strip().replace(",", "").replace("，", "")
+    if not raw:
+        return -1
+    mult = 1
+    if "亿" in raw:
+        mult = 100000000
+        raw = raw.replace("亿", "")
+    elif "万" in raw:
+        mult = 10000
+        raw = raw.replace("万", "")
+    elif raw[-1:].lower() == "w":
+        mult = 10000
+        raw = raw[:-1]
+    try:
+        return int(round(float(raw) * mult))
+    except (TypeError, ValueError):
+        return -1
+
 
 _VIDEO_DESC_SCRIPT = """
 (() => {

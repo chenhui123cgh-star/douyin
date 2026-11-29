@@ -49,6 +49,11 @@ NURTURE_DEFAULTS: Dict[str, object] = {
     # 与参考实现「3 次 / 11 分钟、并发 1」同思路，只拦「反复重启打转」。
     "account_window_max": 4,
     "account_window_minutes": 60,
+    # 互动筛选：低于阈值的视频不做点赞/评论/收藏；0=不限。默认各 1 万。
+    "min_like_count": 10000,
+    "min_comment_count": 10000,
+    # 作者昵称含这些词（逗号或换行分隔）直接跳过。
+    "skip_nicknames": "",
 }
 
 NURTURE_INT_RANGES: Dict[str, tuple] = {
@@ -71,6 +76,8 @@ NURTURE_INT_RANGES: Dict[str, tuple] = {
     "profile_stay_max": (1, 120),
     "account_window_max": (0, 99),
     "account_window_minutes": (1, 1440),
+    "min_like_count": (0, 1000000000),
+    "min_comment_count": (0, 1000000000),
 }
 
 NURTURE_EVENT_KINDS = {
@@ -117,6 +124,8 @@ def normalize_nurture_config(values: Optional[Dict[str, object]]) -> Dict[str, o
     mode = str(config["mode"] or "").strip()
     config["mode"] = mode if mode in NURTURE_MODE_LABELS else NURTURE_MODE_RECOMMEND
     config["keywords"] = "\n".join(parse_nurture_keywords(config["keywords"]))
+    # 昵称关键词统一成逗号分隔，重启读回时格式稳定。
+    config["skip_nicknames"] = ",".join(parse_nurture_keywords(config["skip_nicknames"]))
     for key in ("enabled", "checked"):
         config[key] = 1 if str(config[key]).strip() not in ("", "0", "False", "false", "None") else 0
     # 区间下限大于上限时对调，避免任务启动后取到负数区间。
@@ -170,6 +179,9 @@ class NurtureStoreMixin:
                 profile_stay_max INTEGER NOT NULL DEFAULT 6,
                 account_window_max INTEGER NOT NULL DEFAULT 4,
                 account_window_minutes INTEGER NOT NULL DEFAULT 60,
+                min_like_count INTEGER NOT NULL DEFAULT 10000,
+                min_comment_count INTEGER NOT NULL DEFAULT 10000,
+                skip_nicknames TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
 
@@ -220,6 +232,9 @@ class NurtureStoreMixin:
             "checked": "ALTER TABLE nurture_configs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0",
             "account_window_max": "ALTER TABLE nurture_configs ADD COLUMN account_window_max INTEGER NOT NULL DEFAULT 4",
             "account_window_minutes": "ALTER TABLE nurture_configs ADD COLUMN account_window_minutes INTEGER NOT NULL DEFAULT 60",
+            "min_like_count": "ALTER TABLE nurture_configs ADD COLUMN min_like_count INTEGER NOT NULL DEFAULT 10000",
+            "min_comment_count": "ALTER TABLE nurture_configs ADD COLUMN min_comment_count INTEGER NOT NULL DEFAULT 10000",
+            "skip_nicknames": "ALTER TABLE nurture_configs ADD COLUMN skip_nicknames TEXT NOT NULL DEFAULT ''",
         }
         for column, statement in additions.items():
             if column not in existing:
