@@ -374,7 +374,7 @@ class NurtureRunner:
                 video_id = signature
                 desc = self.transport.current_video_desc(account_id)
                 self._check_ticket()
-                skip_reason = self._filter_skip_reason(account_id, config)
+                skip_reason = self._filter_skip_reason(account_id, config, desc)
                 if skip_reason:
                     # 低于点赞/评论阈值，或作者昵称命中跳过词：不看不互动，直接下一条。
                     self._log(account_id, account_name, "skip", skip_reason, detail=video_id)
@@ -587,10 +587,11 @@ class NurtureRunner:
             progress("[{}] 离开直播间出错：{}".format(account_name, detail))
             return False
 
-    def _filter_skip_reason(self, account_id, config) -> str:
+    def _filter_skip_reason(self, account_id, config, desc: str = "") -> str:
         """按配置判断当前这条要不要整体跳过；返回原因，空串表示放行。
 
         - 作者昵称含 ``skip_nicknames`` 任一关键词 → 跳过；
+        - 作品描述/话题含 ``skip_topics`` 任一关键词 → 跳过；
         - 点赞数 / 评论数已知且低于阈值 → 跳过；取不到数字（-1）一律放行，
           免得页面改版读不到数就把所有视频误杀。
         """
@@ -602,6 +603,9 @@ class NurtureRunner:
         for keyword in nicknames:
             if keyword and keyword in author:
                 return "作者昵称含「{}」".format(keyword)
+        for keyword in parse_nurture_keywords(config.get("skip_topics")):
+            if keyword and desc and keyword in desc:
+                return "话题/文案含「{}」".format(keyword)
         min_like = int(config.get("min_like_count") or 0)
         min_comment = int(config.get("min_comment_count") or 0)
         like = int(stats.get("like", -1))

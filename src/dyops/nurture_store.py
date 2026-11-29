@@ -54,6 +54,8 @@ NURTURE_DEFAULTS: Dict[str, object] = {
     "min_comment_count": 10000,
     # 作者昵称含这些词（逗号或换行分隔）直接跳过。
     "skip_nicknames": "",
+    # 作品描述/话题含这些词（逗号或换行分隔）直接跳过。
+    "skip_topics": "",
 }
 
 NURTURE_INT_RANGES: Dict[str, tuple] = {
@@ -124,8 +126,9 @@ def normalize_nurture_config(values: Optional[Dict[str, object]]) -> Dict[str, o
     mode = str(config["mode"] or "").strip()
     config["mode"] = mode if mode in NURTURE_MODE_LABELS else NURTURE_MODE_RECOMMEND
     config["keywords"] = "\n".join(parse_nurture_keywords(config["keywords"]))
-    # 昵称关键词统一成逗号分隔，重启读回时格式稳定。
+    # 昵称/话题关键词统一成逗号分隔，重启读回时格式稳定。
     config["skip_nicknames"] = ",".join(parse_nurture_keywords(config["skip_nicknames"]))
+    config["skip_topics"] = ",".join(parse_nurture_keywords(config["skip_topics"]))
     for key in ("enabled", "checked"):
         config[key] = 1 if str(config[key]).strip() not in ("", "0", "False", "false", "None") else 0
     # 区间下限大于上限时对调，避免任务启动后取到负数区间。
@@ -182,6 +185,7 @@ class NurtureStoreMixin:
                 min_like_count INTEGER NOT NULL DEFAULT 10000,
                 min_comment_count INTEGER NOT NULL DEFAULT 10000,
                 skip_nicknames TEXT NOT NULL DEFAULT '',
+                skip_topics TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
 
@@ -235,6 +239,7 @@ class NurtureStoreMixin:
             "min_like_count": "ALTER TABLE nurture_configs ADD COLUMN min_like_count INTEGER NOT NULL DEFAULT 10000",
             "min_comment_count": "ALTER TABLE nurture_configs ADD COLUMN min_comment_count INTEGER NOT NULL DEFAULT 10000",
             "skip_nicknames": "ALTER TABLE nurture_configs ADD COLUMN skip_nicknames TEXT NOT NULL DEFAULT ''",
+            "skip_topics": "ALTER TABLE nurture_configs ADD COLUMN skip_topics TEXT NOT NULL DEFAULT ''",
         }
         for column, statement in additions.items():
             if column not in existing:

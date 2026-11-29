@@ -151,6 +151,12 @@ class NurtureConfigDialog(QDialog):
         self.skip_nicknames_input.setToolTip("命中任一关键词的视频直接跳过（不看不互动）")
         root.addWidget(_field("跳过昵称关键词（逗号分隔）", self.skip_nicknames_input))
 
+        self.skip_topics_input = QLineEdit()
+        self.skip_topics_input.setPlaceholderText("作品话题/文案含这些词的直接跳过，多个用逗号分隔")
+        self.skip_topics_input.setText(str(config["skip_topics"] or ""))
+        self.skip_topics_input.setToolTip("命中任一关键词的视频直接跳过（不看不互动）")
+        root.addWidget(_field("跳过话题/文案关键词（逗号分隔）", self.skip_topics_input))
+
         grid = QHBoxLayout()
         grid.setSpacing(10)
         self.reseed_spin = QSpinBox()
@@ -303,6 +309,7 @@ class NurtureConfigDialog(QDialog):
         self.min_like_spin.setValue(int(config["min_like_count"]))
         self.min_comment_spin.setValue(int(config["min_comment_count"]))
         self.skip_nicknames_input.setText(str(config["skip_nicknames"] or ""))
+        self.skip_topics_input.setText(str(config["skip_topics"] or ""))
 
     def values(self) -> Dict[str, object]:
         return normalize_nurture_config(
@@ -331,6 +338,7 @@ class NurtureConfigDialog(QDialog):
                 "min_like_count": self.min_like_spin.value(),
                 "min_comment_count": self.min_comment_spin.value(),
                 "skip_nicknames": self.skip_nicknames_input.text(),
+                "skip_topics": self.skip_topics_input.text(),
             }
         )
 
