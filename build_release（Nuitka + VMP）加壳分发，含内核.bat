@@ -8,6 +8,7 @@ set "VMP=C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe"
 set "PY=C:\Program Files\python\python.exe"
 set "MINGW=C:\Users\HP\msys64\msys64\mingw64\bin"
 set "NO_BROWSER=0"
+if not defined NUITKA_JOBS set "NUITKA_JOBS=4"
 if /i "%~1"=="nobrowser" set "NO_BROWSER=1"
 
 if not exist "%ROOT%src\dyops\config.py" (
@@ -27,7 +28,7 @@ set "PATH=C:\Users\HP\ccache;%MINGW%;C:\Program Files\python;C:\Program Files\py
 set "PYTHONPATH=%BUILD%\src"
 pushd "%BUILD%"
 if exist "%BUILD%\dist_release" rmdir /s /q "%BUILD%\dist_release"
-"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=4 ^
+"%PY%" -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=%NUITKA_JOBS% ^
   --enable-plugin=pyside6 ^
   --include-package=dyops --include-package=playwright --include-package=ddddocr --include-package=onnxruntime ^
   --include-package-data=playwright --include-package-data=ddddocr ^
