@@ -20,7 +20,7 @@
 - 调试器附加会被 VMProtect 检测；
 - 压缩后 exe 约 40 MB（未加壳 68.8 MB）。
 
-代价：每次发版要重新编译（约 40 分钟）+ 加壳（约 5 分钟）。
+代价：每次发版要重新编译（约 22 分钟，慢的问题见 7.7 排查）+ 加壳（约 5 分钟）。
 
 ---
 
@@ -45,17 +45,17 @@
 改完源码后，按顺序跑两条命令：
 
 ```bat
-:: 1) 编译 + 加壳（约 40 分钟）
-build_release.bat
+:: 1) 编译 + 加壳（约 22 分钟）
+"build_release（Nuitka + VMP）加壳分发，含内核.bat"
 
 :: 2) 打单文件包（约 3 分钟）
 python tools\make_sfx.py
 ```
 
-**第一条** `build_release.bat` 会依次：
+**第一条** 脚本会依次：
 
 1. 把 `src` 同步到 `E:\dyops_build\src`；
-2. Nuitka 编译（约 40 分钟）；
+2. Nuitka 编译（约 22 分钟）；
 3. 拷 `runtime/browser`；
 4. 生成 `run_app_orig.exe`；
 5. 用 `run_app.vmp` 加壳；
@@ -82,7 +82,7 @@ copy /Y "E:\抖鲸私信助手\run_app.py" "E:\dyops_build\run_app.py"
 set PATH=C:\Users\HP\msys64\msys64\mingw64\bin;C:\Program Files\python;C:\Program Files\python\Scripts;%PATH%
 set PYTHONPATH=E:\dyops_build\src
 cd /d E:\dyops_build
-python -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=2 ^
+python -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=4 ^
   --enable-plugin=pyside6 ^
   --include-package=dyops --include-package=playwright --include-package=ddddocr --include-package=onnxruntime ^
   --include-package-data=playwright --include-package-data=ddddocr ^
@@ -91,8 +91,8 @@ python -m nuitka --standalone --assume-yes-for-downloads --mingw64 --jobs=2 ^
   --nofollow-import-to=PyInstaller --nofollow-import-to=pytest ^
   --nofollow-import-to=sympy --nofollow-import-to=mpmath --nofollow-import-to=onnxruntime.transformers ^
   --windows-icon-from-ico=src/dyops/assets/whale.ico ^
-  --windows-console-mode=disable ^
-  --file-version=1.0.2 --product-version=1.0.2 ^
+  --windows-console-mode=disable --python-flag=-OO ^
+  --file-version=1.0.3 --product-version=1.0.3 ^
   --output-dir=dist_release run_app.py
 
 :: 3) 拷内核
@@ -101,7 +101,7 @@ robocopy "E:\抖鲸私信助手\runtime\browser" "E:\dyops_build\dist_release\ru
 :: 4) 准备加壳输入
 cd /d E:\dyops_build\dist_release\run_app.dist
 copy /Y run_app.exe run_app_orig.exe
-copy /Y "E:\抖鲸私信助手\dist_nuitka\run_app.vmp" run_app_orig.exe.vmp
+copy /Y "E:\抖鲸私信助手\dist_nuitka\run_app.exe.vmp" run_app_orig.exe.vmp
 
 :: 5) 加壳（必须在 run_app.dist 目录执行）
 "C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe" run_app_orig.exe run_app.exe -pf run_app_orig.exe.vmp
@@ -230,7 +230,7 @@ Nuitka 只认它自己下载的 winlibs，或者缓存里的 gcc。当前已用 
 ### 7.3 编译到某个模块报 `Error 1`、无错误详情
 
 - 先确认不是中文路径（本项目已走 `E:\dyops_build`）；
-- 确认 `--jobs=2`（默认并行太高会内存不足）；
+- 确认 `--jobs=4`（`--jobs=6` 及以上会在链接阶段触发 ccache 死锁、界面卡住不报错，`--jobs=2` 又太慢，4 是实测稳定值）；
 - 确认排除了 `sympy` / `mpmath` / `onnxruntime.transformers`（运行时不需要，编译极慢）。
 
 ### 7.4 加壳报「无法打开文件 run_app.exe」
@@ -254,6 +254,16 @@ Nuitka 只认它自己下载的 winlibs，或者缓存里的 gcc。当前已用 
 ### 7.8 目标机器缺 `msvcp140.dll`
 
 当前产物里已自带 `msvcp140.dll` / `msvcp140_1.dll`。如果以后构建机换环境又缺了，在构建机装一次 VC++ 2015-2022 运行库即可。
+
+### 7.9 打包突然变慢（几小时 vs 20 多分钟）
+
+按顺序排查，最常见的是前两条：
+
+1. **`--low-memory` 是拖慢主因**：加了这个参数，全量编译从 22 分钟退回到 4 小时。不要加它；内存不够用 `--jobs=4` 控制，而不是 `--low-memory`。
+2. **`--jobs` 取值**：`--jobs=2` 太慢、`--jobs=6` 及以上会在链接阶段 ccache 死锁（卡住不报错），`--jobs=4` 是稳定值。
+3. **ccache 生效**：`C:\Users\HP\ccache` 必须在 PATH 里（构建脚本已设），否则每次全量重编。
+4. **删旧产物慢**：cmd 的 `rmdir /s /q` 删 1100 个小文件异常慢（3 分钟删 15 个），用 PowerShell `Remove-Item -Recurse -Force` 只要 1.5 秒。
+5. **杀软拖慢**：Windows Defender 实时扫描会拖慢编译，可临时把 `E:\dyops_build` 加入排除项。
 
 ---
 

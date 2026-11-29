@@ -57,20 +57,28 @@ python tools\make_sfx.py                            # 合并成单文件自解�
 
 | 配置项 | 位置 | 说明 |
 |---|---|---|
-| 程序 ID | `src/dyops/config.py` → `kauth_program_id` | 程序管理 → 程序列表 |
-| 程序密钥（16 位） | 程序管理 → 编辑 → 基础配置 → 程序密钥 | 用密封工具写入 `src/dyops/_kauth_secret.py`，不进仓库 |
-| 商户 RSA 公钥 | 系统设置 → 密钥配置 → RSA 公钥 | 填 `config.py` → `kauth_merchant_public_key` |
+| 程序 ID | 密封模块 `_kauth_secret.py` → `program_id` | 程序管理 → 程序列表 |
+| 程序密钥（16 位） | 密封模块 → `secret` | 程序管理 → 编辑 → 基础配置 → 程序密钥 |
+| 接口域名 | 密封模块 → `domain` | 静态检索看不到对接的是哪家验证 |
+| 商户 RSA 公钥 | 密封模块 → `public_key` | 系统设置 → 密钥配置 → RSA 公钥；仅验签用，推不出私钥 |
 | 报文签名算法 | `config.py` → `kauth_sign_type` | 默认 `RSA_SHA256_V2` |
 | 选择器密钥 | 无需后台配置 | 已内置进 `dyops_gate64.dll`，随发版自动生成/更换 |
 
-写入程序密钥：
+四项授权配置（ID / 密钥 / 域名 / 公钥）都密封进 `src/dyops/_kauth_secret.py`（已被
+`.gitignore` 排除，不进仓库），源码里不留明文。一次性密封：
 
 ```powershell
 $env:DYOPS_KAUTH_SECRET='你的程序密钥'
+$env:DYOPS_KAUTH_DOMAIN='https://api.xxx.cn'
+$env:DYOPS_KAUTH_PROGRAM_ID='2114227220760637442'
+$env:DYOPS_KAUTH_PUBLIC_KEY='商户RSA公钥'
 python tools\seal_kauth_secret.py
 ```
 
-换选择器密钥（**一键**：双击根目录 `一键换密钥并打包.bat`，约 40 分钟出新的安装包）：
+以后只想补/换其中一项（不用知道密钥明文）：`python tools\seal_kauth_secret.py --upgrade`。
+验证能否还原：`python tools\seal_kauth_secret.py --check`。
+
+换选择器密钥（**一键**：双击根目录 `一键换密钥并打包.bat`，约 22 分钟出新的安装包）：
 
 ```powershell
 一键换密钥并打包.bat          # 等价于下面三行串起来

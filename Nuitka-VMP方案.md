@@ -192,13 +192,13 @@ build_nuitka.bat
 构建脚本：`E:\dyops_build\build_nuitka.bat`（内容与第三节命令一致，额外加了）：
 
 ```
---jobs=2
+--jobs=4
 --nofollow-import-to=PyInstaller --nofollow-import-to=pytest
 --nofollow-import-to=sympy --nofollow-import-to=mpmath
 --nofollow-import-to=onnxruntime.transformers
 ```
 
-排除 sympy/mpmath 的依据：运行时 `import onnxruntime` / `import ddddocr` 都不会加载 sympy（实测 `sys.modules` 中不存在），排除后编译时间从数小时降到约 40 分钟。
+排除 sympy/mpmath 的依据：运行时 `import onnxruntime` / `import ddddocr` 都不会加载 sympy（实测 `sys.modules` 中不存在），排除后编译时间从数小时降到约 22 分钟（不要加 `--low-memory`，否则又退回数小时，详见 `Nuitka-VMP发布教程.md` 7.9）。
 
 ### 源码兼容修复
 
@@ -235,7 +235,7 @@ VMProtect_Con.exe "run_app.dist\run_app.exe" "dist_nuitka4\run_app_vmp.exe"
 
 1. 默认加壳只覆盖压缩/变异/保护模式检测；**Debugger detection、Integrity check、Import/Resource protection 需要在 VMProtect GUI 里勾选并保存 `.vmp` 工程**，再用 `VMProtect_Con -pf project.vmp` 批量加壳。具体步骤见下节。
 2. Nuitka 警告缺少 `msvcp140.dll` / `msvcp140_1.dll`（VC++ 运行库），目标机器需安装 VC++ 2015-2022 运行库，或后续在构建机安装 VS 后随包分发。
-3. 构建耗时约 40 分钟（优化 15 分钟 + 编译 25 分钟），每次发版都要重跑。
+3. 构建耗时约 22 分钟，每次发版都要重跑。
 4. 加壳后未做完整功能回归（登录、私信、采集、养号），需要实际登录验证。
 
 ### 反调试/完整性（已配置）
