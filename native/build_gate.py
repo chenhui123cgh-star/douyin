@@ -165,12 +165,36 @@ VMP_TEMPLATE = """<?xml version="1.0" encoding="UTF-8" ?>
         <Procedures />
         <Objects />
     </Protection>
+    {license}
     <DLLBox>
         <Folders />
     </DLLBox>
     <Script />
 </Document>
 """
+
+
+def read_license_manager() -> str:
+    """从产品密钥文件读取 LicenseManager 节点，供加壳项目文件引用。
+
+    产品密钥由 VMProtect GUI「文件→保存授权为 vmp」导出，含 RSA 私钥，绝不能入库。
+    这里只取 LicenseManager 开标签的属性（ProductCode/PublicExp/PrivateExp/Modulus），
+    去掉示例 License 子节点，转成自闭合节点插入加壳项目文件。
+    没有产品密钥文件时返回空串（加壳会因静态导入授权 API 而失败，正好兜底）。
+    """
+    import re
+
+    key_file = ROOT / "build_out" / "product_key.vmp"
+    if not key_file.exists():
+        return ""
+    text = key_file.read_text(encoding="utf-8")
+    match = re.search(r"<LicenseManager\b[^>]*?>", text)
+    if not match:
+        return ""
+    tag = match.group(0).rstrip()
+    if tag.endswith("/>"):
+        return tag
+    return tag.rstrip(">") + " />"
 
 # 与 dist_nuitka\run_app.exe.vmp 里的 Options 一致：
 # 压缩 + 内存保护 + 导入保护。虚拟化不靠这个位，而是靠 C 源码里的
@@ -195,8 +219,11 @@ def pack_with_vmp() -> None:
     if packed.exists():
         packed.unlink()
 
-    project.write_text(VMP_TEMPLATE.format(input=str(raw), options=VMP_OPTIONS),
-                       encoding="utf-8")
+    project.write_text(
+        VMP_TEMPLATE.format(input=str(raw), options=VMP_OPTIONS,
+                            license=read_license_manager()),
+        encoding="utf-8",
+    )
 
     cmd = [str(VMP_CON), str(raw), str(packed), "-pf", str(project)]
     print("加壳：", " ".join(cmd))

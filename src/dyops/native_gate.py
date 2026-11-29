@@ -354,13 +354,17 @@ def version() -> int:
 # 流程）必须据此「跳过」而不是「报错」，这样授权锁未就绪时登录完全不受影响。
 
 def hwid() -> str:
-    """取本机 VMP 硬件 ID；取不到（未启用 Licensing）返回空串。"""
+    """取本机 VMP 硬件 ID；取不到（未启用 Licensing）返回空串。
+
+    注意：``VMProtectGetCurrentHWID`` 返回的是 HWID 长度（>0 表示成功），
+    不是 0/非 0 成功标志；0 或负数是失败。
+    """
     lib = _load()
     if lib is None:
         return ""
     buf = ctypes.create_string_buffer(256)
     try:
-        if lib.dyops_hwid(buf, len(buf)) != 0:
+        if lib.dyops_hwid(buf, len(buf)) <= 0:
             return ""
     except Exception:  # noqa: BLE001
         return ""
