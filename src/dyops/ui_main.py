@@ -333,6 +333,11 @@ class MainWindow(QMainWindow):
         self.auto_reply_worker: Optional[BrowserTaskThread] = None
         self._auto_reply_success_handler: Optional[Callable[[object], None]] = None
         self._auto_reply_surface: Optional[QWidget] = None
+        # 账号操作独立槽位：登录/校验/重新验证/Cookie 重登不再被采集任务阻塞，
+        # 有账号需要重新登录时，其他任务在跑也能对这个账号操作。
+        self.accounts_worker: Optional[BrowserTaskThread] = None
+        self._accounts_success_handler: Optional[Callable[[object], None]] = None
+        self._accounts_surface: Optional[QWidget] = None
         self._pending_video_restart: Optional[str] = None
         self._pending_video_verification: Optional[str] = None
         self._pending_comment_verification: Optional[str] = None
@@ -624,7 +629,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.reset_env_requested.connect(self.reset_account_browser_env)
         self.accounts_page.enable_all_requested.connect(self.set_all_accounts_enabled)
         self.accounts_page.refresh_requested.connect(self.refresh_accounts)
-        self.accounts_page.stop_requested.connect(self.stop_current_task)
+        self.accounts_page.stop_requested.connect(lambda: self.stop_current_task("accounts"))
         self.video_page.start_requested.connect(self.quick_start_video_collection)
         self.video_page.stop_requested.connect(self.stop_current_task)
         self.video_page.refresh_requested.connect(self.refresh_video_page)
@@ -2923,7 +2928,7 @@ class MainWindow(QMainWindow):
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 8000)
 
-        self._start_worker(task, save_new, "等待 Edge 登录...")
+        self._start_worker(task, save_new, "等待 Edge 登录...", slot="accounts")
 
     def start_cookie_import(self, cookie_text: str) -> None:
         """用粘贴的 Cookie 登录：先无头校验，确认有效再入库。"""
@@ -2948,7 +2953,7 @@ class MainWindow(QMainWindow):
             self.accounts_page.operation_status.setVisible(True)
             self.statusBar().showMessage(message, 8000)
 
-        self._start_worker(task, save_imported, "正在校验 Cookie...")
+        self._start_worker(task, save_imported, "正在校验 Cookie...", slot="accounts")
 
     def start_cookie_relogin(self, account_id: str, cookie_text: str) -> None:
         """用 Cookie 给已有账号找回登录态（免扫码重登）。
@@ -2979,7 +2984,7 @@ class MainWindow(QMainWindow):
             self.accounts_page.operation_status.setVisible(True)
             self.statusBar().showMessage(message, 8000)
 
-        self._start_worker(task, save_relogin, "正在校验 Cookie...")
+        self._start_worker(task, save_relogin, "正在校验 Cookie...", slot="accounts")
 
     def copy_account_cookie(self, account_id: str, mode: str = "all") -> None:
         """把账号当前的 Cookie 拼成 `k=v; k2=v2` 放到剪贴板。
@@ -3211,7 +3216,7 @@ class MainWindow(QMainWindow):
                 self.accounts_page.operation_status.setText(value.message)
                 self.statusBar().showMessage(value.message, 6000)
 
-        self._start_worker(task, apply_result, "正在校验会话...")
+        self._start_worker(task, apply_result, "正在校验会话...", slot="accounts")
 
     def start_validate_all(self) -> None:
         accounts = self.database.list_accounts()
@@ -3277,7 +3282,7 @@ class MainWindow(QMainWindow):
             self.accounts_page.operation_status.setText(message)
             self.statusBar().showMessage(message, 10000)
 
-        self._start_worker(task, apply_batch, "正在依次校验全部账号...")
+        self._start_worker(task, apply_batch, "正在依次校验全部账号...", slot="accounts")
 
     def start_verification(self, account_id: str, resume_collection: bool = False) -> None:
         """打开可见浏览器让操作员过验证。
@@ -3331,7 +3336,7 @@ class MainWindow(QMainWindow):
         self.database.set_session_status(account_id, SessionStatus.NEEDS_HUMAN)
         self.database.open_verification_incident(account_id, "操作员打开验证窗口")
         self.refresh_accounts()
-        started = self._start_worker(task, save_existing, "等待人工验证...")
+        started = self._start_worker(task, save_existing, "等待人工验证...", slot="accounts")
         if not started:
             # 验证窗口没能打开（授权未就绪 / 已有任务在跑）：把刚写进去的
             # NEEDS_HUMAN 和 incident 回滚，否则账号会被标成「待人工处理」却
@@ -3520,6 +3525,13 @@ class MainWindow(QMainWindow):
                 append_log("正在停止自动回复，请稍候...")
             self.statusBar().showMessage("正在停止自动回复...")
             return
+        if slot == "accounts":
+            worker = self.accounts_worker
+            if not worker or not worker.isRunning():
+                return
+            worker.request_stop()
+            self.statusBar().showMessage("正在停止账号操作...")
+            return
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             if self._active_surface is self.private_message_page:
@@ -3676,6 +3688,28 @@ class MainWindow(QMainWindow):
         config = ai_keywords.load_config(self.database)
         return ai_keywords.recommend_keywords(industry, config)
 
+    def _slot_worker(self, slot: str) -> Optional[BrowserTaskThread]:
+        """按槽位取对应的浏览器任务线程。"""
+        if slot == "auto_reply":
+            return self.auto_reply_worker
+        if slot == "accounts":
+            return self.accounts_worker
+        return self.worker
+
+    def _surface_for_slot(self, slot: str) -> Optional[QWidget]:
+        if slot == "auto_reply":
+            return self._auto_reply_surface
+        if slot == "accounts":
+            return self._accounts_surface
+        return self._active_surface
+
+    def _handler_for_slot(self, slot: str):
+        if slot == "auto_reply":
+            return self._auto_reply_success_handler
+        if slot == "accounts":
+            return self._accounts_success_handler
+        return self._success_handler
+
     def _start_worker(
         self,
         task,
@@ -3697,7 +3731,7 @@ class MainWindow(QMainWindow):
             if not allowed:
                 self._show_warning("无法启动任务", reason)
                 return False
-        running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
+        running_worker = self._slot_worker(slot)
         if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
             return False
@@ -3711,7 +3745,7 @@ class MainWindow(QMainWindow):
         surface: Optional[QWidget] = None,
         slot: str = "main",
     ) -> bool:
-        running_worker = self.auto_reply_worker if slot == "auto_reply" else self.worker
+        running_worker = self._slot_worker(slot)
         if running_worker and running_worker.isRunning():
             self._show_warning("任务正在运行", "请先停止或等待当前浏览器操作完成。")
             return False
@@ -3719,6 +3753,10 @@ class MainWindow(QMainWindow):
             self._auto_reply_success_handler = success_handler
             self._auto_reply_surface = surface or self.auto_reply_page
             active_surface = self._auto_reply_surface
+        elif slot == "accounts":
+            self._accounts_success_handler = success_handler
+            self._accounts_surface = surface or self.accounts_page
+            active_surface = self._accounts_surface
         else:
             self._success_handler = success_handler
             self._active_surface = surface or self.accounts_page
@@ -3726,9 +3764,11 @@ class MainWindow(QMainWindow):
         worker = BrowserTaskThread(task, self)
         if slot == "auto_reply":
             self.auto_reply_worker = worker
+        elif slot == "accounts":
+            self.accounts_worker = worker
         else:
             self.worker = worker
-        # 信号带上槽位：两个任务同时跑时，进度/结果必须只落到各自的页面。
+        # 信号带上槽位：不同任务同时跑时，进度/结果必须只落到各自的页面。
         worker.progress.connect(lambda message, s=slot: self._on_progress(message, s))
         worker.succeeded.connect(lambda result, s=slot: self._on_success(result, s))
         worker.failed.connect(lambda message, s=slot: self._on_failure(message, s))
@@ -3746,7 +3786,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_progress(self, message: str, slot: str = "main") -> None:
-        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        surface = self._surface_for_slot(slot)
         if surface:
             if surface in (self.video_page, self.comment_page, self.live_page):
                 if surface is self.video_page:
@@ -3762,10 +3802,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_success(self, result: object, slot: str = "main") -> None:
-        handler = (
-            self._auto_reply_success_handler if slot == "auto_reply" else self._success_handler
-        )
-        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        handler = self._handler_for_slot(slot)
+        surface = self._surface_for_slot(slot)
         try:
             if handler:
                 handler(result)
@@ -3775,7 +3813,7 @@ class MainWindow(QMainWindow):
             self._notify_private_task_finished(result)
 
     def _on_failure(self, message: str, slot: str = "main") -> None:
-        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        surface = self._surface_for_slot(slot)
         if surface:
             if surface in (self.video_page, self.comment_page, self.live_page):
                 if surface is self.video_page:
@@ -3793,7 +3831,7 @@ class MainWindow(QMainWindow):
         self._show_warning("浏览器操作失败", message)
 
     def _on_cancelled(self, message: str, slot: str = "main") -> None:
-        surface = self._auto_reply_surface if slot == "auto_reply" else self._active_surface
+        surface = self._surface_for_slot(slot)
         if surface in (self.video_page, self.comment_page, self.live_page):
             surface.append_collection_log(message or "操作已停止")
         elif surface in (self.auto_reply_page, self.nurture_page):
@@ -3904,6 +3942,9 @@ class MainWindow(QMainWindow):
         if self.auto_reply_worker and self.auto_reply_worker.isRunning():
             self.auto_reply_worker.request_stop()
             self.auto_reply_worker.wait(5000)
+        if self.accounts_worker and self.accounts_worker.isRunning():
+            self.accounts_worker.request_stop()
+            self.accounts_worker.wait(5000)
         if self._tray_icon is not None:
             self._tray_icon.hide()
         # 退出前把还没写库的那批日志刷掉（单例上还有 aboutToQuit 兜底）
@@ -3938,15 +3979,11 @@ class MainWindow(QMainWindow):
 
     def _on_worker_finished(self, slot: str = "main") -> None:
         # worker 已结束：停掉停止看门狗，避免它误把下一个任务当「卡死」。
-        # 看门狗只针对主任务，自动回复结束不要动它。
-        if slot != "auto_reply" and getattr(self, "_stop_watchdog", None) is not None:
+        # 看门狗只针对主任务，自动回复 / 账号操作结束都不要动它。
+        if slot == "main" and getattr(self, "_stop_watchdog", None) is not None:
             self._stop_watchdog.stop()
             self._stop_watchdog = None
-        surface = (
-            self._auto_reply_surface
-            if slot == "auto_reply"
-            else (self._active_surface or self.accounts_page)
-        )
+        surface = self._surface_for_slot(slot) or self.accounts_page
         # 私信页不再有状态徽章（提示统一进任务日志），这里兼容取不到的情况。
         status_widget = getattr(surface, "operation_status", None)
         current_message = status_widget.text() if status_widget is not None else ""
@@ -3967,6 +4004,14 @@ class MainWindow(QMainWindow):
             self.auto_reply_worker = None
             self._auto_reply_success_handler = None
             self._auto_reply_surface = None
+            return
+        if slot == "accounts":
+            # 账号操作槽结束：只清理自己的引用，采集/自动回复照常并行。
+            if self.accounts_worker:
+                self.accounts_worker.deleteLater()
+            self.accounts_worker = None
+            self._accounts_success_handler = None
+            self._accounts_surface = None
             return
         if surface is self.private_message_page:
             self.private_message_page.load_targets(preserve_status=True)
@@ -4043,6 +4088,12 @@ class MainWindow(QMainWindow):
             self.auto_reply_worker.request_stop()
             if not self.auto_reply_worker.wait(5000):
                 show_floating_toast(self, "自动回复仍在结束，请稍后再次关闭窗口。", "warning")
+                event.ignore()
+                return
+        if self.accounts_worker and self.accounts_worker.isRunning():
+            self.accounts_worker.request_stop()
+            if not self.accounts_worker.wait(5000):
+                show_floating_toast(self, "账号操作仍在结束，请稍后再次关闭窗口。", "warning")
                 event.ignore()
                 return
         if self._tray_icon is not None:

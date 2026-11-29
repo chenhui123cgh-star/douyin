@@ -18,6 +18,7 @@ from .ui_common import (
     CardGlyph,
     LivePill,
     PillBadge,
+    _rgba,
     line_icon,
     show_confirm_dialog,
     show_floating_toast,
@@ -41,6 +42,72 @@ _BUTTON_ICONS = {
     ),
     "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
 }
+
+
+class _StatusBadge(QFrame):
+    """账号管理工具栏右侧的操作状态徽章：状态圆点 + 12px 文字，随主题自动换色。
+
+    对外只暴露 setText / text / refresh_theme，与 QLabel 的 operation_status 用法兼容。
+    """
+
+    _TONE_KEYWORDS = (
+        ("bad", ("失败", "错误", "停止", "取消", "异常", "不存在", "无法", "未就绪")),
+        ("warn", ("等待", "待人工", "手动", "需要", "风险")),
+        ("ok", ("完成", "成功", "恢复", "已保存", "已删除", "已启用", "已停用")),
+    )
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("opStatusBadge")
+        self.setFixedHeight(26)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(11, 0, 11, 0)
+        layout.setSpacing(6)
+        self._dot = QLabel("")
+        self._dot.setObjectName("opStatusDot")
+        self._dot.setFixedSize(7, 7)
+        layout.addWidget(self._dot)
+        self._label = QLabel("空闲")
+        self._label.setObjectName("opStatusText")
+        layout.addWidget(self._label)
+        self._tone = "neutral"
+        self.refresh_theme()
+
+    def setText(self, text: str) -> None:  # noqa: N802 - 兼容 QLabel 调用方
+        text = str(text or "").strip() or "空闲"
+        self._label.setText(text)
+        self._tone = self._tone_for(text)
+        self.refresh_theme()
+
+    def text(self) -> str:
+        return self._label.text()
+
+    @classmethod
+    def _tone_for(cls, text: str) -> str:
+        for tone, keywords in cls._TONE_KEYWORDS:
+            if any(keyword in text for keyword in keywords):
+                return tone
+        if text not in ("空闲", "就绪"):
+            return "info"
+        return "neutral"
+
+    def refresh_theme(self) -> None:
+        if self._tone == "bad":
+            fg, bg = theme.color("danger"), _rgba(theme.color("danger"), 26)
+        elif self._tone == "ok":
+            fg, bg = theme.color("success"), _rgba(theme.color("success"), 26)
+        elif self._tone == "warn":
+            fg, bg = theme.color("warning"), _rgba(theme.color("warning"), 26)
+        elif self._tone == "info":
+            fg, bg = theme.color("accent"), theme.color("accent_soft")
+        else:
+            fg, bg = theme.color("muted"), theme.color("hover")
+        self.setStyleSheet(
+            "QFrame#opStatusBadge{background:%s;border:1px solid %s;border-radius:13px;}"
+            "QLabel#opStatusDot{background:%s;border-radius:3px;}"
+            "QLabel#opStatusText{background:transparent;color:%s;font-size:12px;font-weight:600;}"
+            % (bg, _rgba(fg, 46), fg, fg)
+        )
 
 
 class AccountsPage(QWidget):
@@ -135,6 +202,8 @@ class AccountsPage(QWidget):
         toolbar_hint = QLabel("右键：校验该账号 / 校验全部 / 批量删除 / 刷新")
         toolbar_hint.setObjectName("toolbarHint")
         action_row.addWidget(toolbar_hint)
+        self.operation_status = _StatusBadge()
+        action_row.addWidget(self.operation_status)
         toolbar_layout.addLayout(action_row)
         root.addWidget(toolbar)
 
@@ -154,19 +223,6 @@ class AccountsPage(QWidget):
         panel_note.setObjectName("cardNote")
         panel_head.addWidget(panel_note)
         panel_head.addStretch(1)
-        self._op_badge = QFrame()
-        self._op_badge.setObjectName("statusBadge")
-        self._op_badge.setFixedHeight(24)
-        op_layout = QHBoxLayout(self._op_badge)
-        op_layout.setContentsMargins(8, 0, 8, 0)
-        op_layout.setSpacing(4)
-        self._op_prefix = QLabel("当前操作：")
-        self._op_prefix.setObjectName("cardNote")
-        op_layout.addWidget(self._op_prefix)
-        self.operation_status = QLabel("空闲")
-        self.operation_status.setObjectName("mutedLabel")
-        op_layout.addWidget(self.operation_status)
-        panel_head.addWidget(self._op_badge)
         panel_layout.addLayout(panel_head)
         # 10 列：序号提到最前面（账号多了以后按序号定位更方便）
         self._avatar_service = None
@@ -316,17 +372,7 @@ class AccountsPage(QWidget):
         """主题切换时只重算表格里的语义色，不重载账号数据。"""
         self._apply_button_icons()
         muted = theme.color("muted")
-        accent = theme.color("accent")
-        self._op_badge.setStyleSheet(
-            "QFrame#statusBadge{background:%s;border-radius:10px;}"
-            % theme.color("accent_soft")
-        )
-        self._op_prefix.setStyleSheet(
-            "background:transparent;color:%s;font-size:10px;" % muted
-        )
-        self.operation_status.setStyleSheet(
-            "background:transparent;color:%s;font-size:10px;font-weight:600;" % accent
-        )
+        self.operation_status.refresh_theme()
         self._count_pill.refresh_theme()
         self._pager_pending.refresh_theme()
         self._pager_expired.refresh_theme()
