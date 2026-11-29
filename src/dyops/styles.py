@@ -411,12 +411,6 @@ QPushButton#tagClose:hover {
     font-weight: 700;
 }
 
-#toolbarHint {
-    background: transparent;
-    color: #647b99;
-    font-size: 10.5px;
-}
-
 #metricDivider {
     background: #d8e5f5;
 }

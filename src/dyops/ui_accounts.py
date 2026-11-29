@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import List, Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .models import (
     AccountRecord,
@@ -137,6 +138,12 @@ class AccountsPage(QWidget):
         self._proxy_options: List[str] = []
         # Guard so repopulating the table does not look like an operator toggle.
         self._loading = False
+        # 校验状态条运行态：running（进度中）/ done（结果展示）/ 空（隐藏）
+        self._validate_mode = ""
+        self._validate_total = 1
+        self._validate_done = 0
+        self._validate_timer: Optional[QTimer] = None
+        self._validate_tone = "info"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 12, 18, 14)
@@ -199,9 +206,6 @@ class AccountsPage(QWidget):
         ):
             action_row.addWidget(button)
         action_row.addStretch(1)
-        toolbar_hint = QLabel("右键：校验该账号 / 校验全部 / 批量删除 / 刷新")
-        toolbar_hint.setObjectName("toolbarHint")
-        action_row.addWidget(toolbar_hint)
         self.operation_status = _StatusBadge()
         action_row.addWidget(self.operation_status)
         toolbar_layout.addLayout(action_row)
@@ -224,6 +228,28 @@ class AccountsPage(QWidget):
         panel_head.addWidget(panel_note)
         panel_head.addStretch(1)
         panel_layout.addLayout(panel_head)
+        # 校验状态条：校验中显示进度条与当前账号，结束后显示彩色结果，默认隐藏；
+        # 放在列表标题正下方而不是角落徽章，避免校验反馈被忽略。
+        self.validate_bar = QFrame()
+        self.validate_bar.setObjectName("validateBar")
+        self.validate_bar.setVisible(False)
+        bar_layout = QHBoxLayout(self.validate_bar)
+        bar_layout.setContentsMargins(12, 7, 12, 7)
+        bar_layout.setSpacing(9)
+        self._validate_dot = QLabel("")
+        self._validate_dot.setObjectName("validateDot")
+        self._validate_dot.setFixedSize(8, 8)
+        bar_layout.addWidget(self._validate_dot)
+        self._validate_text = QLabel("")
+        self._validate_text.setObjectName("validateText")
+        bar_layout.addWidget(self._validate_text, 1)
+        self.validate_progress = QProgressBar()
+        self.validate_progress.setObjectName("validateProgress")
+        self.validate_progress.setTextVisible(False)
+        self.validate_progress.setFixedHeight(6)
+        self.validate_progress.setFixedWidth(180)
+        bar_layout.addWidget(self.validate_progress)
+        panel_layout.addWidget(self.validate_bar)
         # 10 列：序号提到最前面（账号多了以后按序号定位更方便）
         self._avatar_service = None
         self.table = QTableWidget(0, 10)
@@ -373,6 +399,8 @@ class AccountsPage(QWidget):
         self._apply_button_icons()
         muted = theme.color("muted")
         self.operation_status.refresh_theme()
+        if self.validate_bar.isVisible():
+            self._style_validate_bar(self._validate_tone)
         self._count_pill.refresh_theme()
         self._pager_pending.refresh_theme()
         self._pager_expired.refresh_theme()
@@ -635,6 +663,104 @@ class AccountsPage(QWidget):
         self.stop_button.setVisible(busy)
         self.operation_status.setText(message or ("正在执行..." if busy else "空闲"))
         self._sync_action_state(busy=busy)
+
+    # ------------------------------------------------------------ 校验状态条
+
+    _VALIDATE_PROGRESS_RE = re.compile(r"第\s*(\d+)\s*/\s*(\d+)")
+
+    def begin_validation(self, total: int, label: str = "正在校验...") -> None:
+        """校验开始：弹出进度条并清零，替代原先只在角落徽章里滚动的文字。"""
+        self._validate_total = max(1, int(total or 1))
+        self._validate_done = 0
+        self._validate_mode = "running"
+        if self._validate_timer is not None:
+            self._validate_timer.stop()
+        self.validate_progress.setVisible(True)
+        self.validate_progress.setRange(0, self._validate_total)
+        self.validate_progress.setValue(0)
+        self._validate_text.setText(label)
+        self.validate_bar.setVisible(True)
+        self._style_validate_bar("info")
+
+    def update_validation(self, message: str) -> None:
+        """校验进度回调：从「第 X/Y 个账号」解析进度，其它消息只更新文字。"""
+        if self._validate_mode != "running":
+            return
+        match = self._VALIDATE_PROGRESS_RE.search(message or "")
+        if match:
+            self._validate_done = int(match.group(1))
+            self._validate_total = max(int(match.group(2)), 1)
+            self.validate_progress.setRange(0, self._validate_total)
+            self.validate_progress.setValue(self._validate_done)
+        self._validate_text.setText(message or self._validate_text.text())
+
+    def finish_validation(self, message: str) -> None:
+        """校验结束：进度条换成彩色结果文字，30 秒后自动收起。"""
+        self._validate_mode = "done"
+        self._validate_tone = self._result_tone(message)
+        self.validate_progress.setVisible(False)
+        self._validate_text.setText(message or "校验结束")
+        self.validate_bar.setVisible(True)
+        self._style_validate_bar(self._validate_tone)
+        if self._validate_timer is None:
+            self._validate_timer = QTimer(self)
+            self._validate_timer.setSingleShot(True)
+            self._validate_timer.timeout.connect(self._hide_validate_bar)
+        self._validate_timer.start(30000)
+
+    @staticmethod
+    def _result_tone(message: str) -> str:
+        """按结果里的数字分级，不能直接复用关键词匹配——结果串必然带“失败”
+        二字（“失败 0”），关键词匹配会把它一律判成红色。"""
+        text = message or ""
+
+        def count(label: str) -> int:
+            match = re.search(label + r"\s*(\d+)", text)
+            return int(match.group(1)) if match else -1
+
+        failed = count("失败")
+        expired = count("失效")
+        human = count("待验证")
+        if failed > 0:
+            return "bad"
+        if expired > 0 or human > 0:
+            return "warn"
+        if "过期" in text:
+            return "warn"
+        if "有效" in text or "成功" in text:
+            return "ok"
+        return _StatusBadge._tone_for(text)
+
+    def validation_running(self) -> bool:
+        return self._validate_mode == "running"
+
+    def _hide_validate_bar(self) -> None:
+        self._validate_mode = ""
+        self.validate_bar.setVisible(False)
+
+    def _style_validate_bar(self, tone: str) -> None:
+        colors = {
+            "bad": theme.color("danger"),
+            "warn": theme.color("warning"),
+            "ok": theme.color("success"),
+            "info": theme.color("accent"),
+        }
+        fg = colors.get(tone, theme.color("accent"))
+        self.validate_bar.setStyleSheet(
+            "QFrame#validateBar{background:%s;border:1px solid %s;border-radius:8px;}"
+            "QLabel#validateDot{background:%s;border-radius:4px;}"
+            "QLabel#validateText{background:transparent;color:%s;font-size:13px;font-weight:600;}"
+            "QProgressBar#validateProgress{background:%s;border:none;border-radius:3px;}"
+            "QProgressBar#validateProgress::chunk{background:%s;border-radius:3px;}"
+            % (
+                _rgba(fg, 18),
+                _rgba(fg, 40),
+                fg,
+                theme.color("text"),
+                _rgba(fg, 26),
+                fg,
+            )
+        )
 
     def selected_account_id(self) -> Optional[str]:
         row = self.table.currentRow()
