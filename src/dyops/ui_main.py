@@ -378,8 +378,9 @@ class MainWindow(QMainWindow):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1120, 700)
         # 卡片 + 任务画面 + 日志侧栏一起看时 840 太矮，默认拉高到 980；
+        # 宽度默认 1400（比旧 1360 略宽，概览三列更舒展）；
         # 但在 1366x768 这类屏幕仍要按可用区域收（否则标题栏/状态栏被切掉）。
-        default_width, default_height = 1360, 980
+        default_width, default_height = 1400, 980
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
