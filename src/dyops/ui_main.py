@@ -374,7 +374,7 @@ class MainWindow(QMainWindow):
         self._comment_refresh_timer.setInterval(400)
         self._comment_refresh_timer.timeout.connect(self._flush_comment_refresh)
 
-        self.setWindowTitle("抖鲸私信助手")
+        self.setWindowTitle("AI客信通")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(1120, 700)
         # 卡片 + 任务画面 + 日志侧栏一起看时 840 太矮，默认拉高到 980；
@@ -460,7 +460,7 @@ class MainWindow(QMainWindow):
             )
         brand_text = QVBoxLayout()
         brand_text.setSpacing(1)
-        brand = QLabel("抖鲸私信助手")
+        brand = QLabel("AI客信通")
         brand.setObjectName("brandLabel")
         brand_subtitle = QLabel("抖音私信营销工作台")
         brand_subtitle.setObjectName("brandSubtitle")
@@ -2083,7 +2083,7 @@ class MainWindow(QMainWindow):
         from .config import AppConfig
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M")
-        default_path = Path.home() / "Desktop" / "抖鲸数据备份_{}.zip".format(stamp)
+        default_path = Path.home() / "Desktop" / "AI客信通数据备份_{}.zip".format(stamp)
         path, _selected = QFileDialog.getSaveFileName(
             self, "导出数据备份", str(default_path), "备份文件 (*.zip)"
         )
@@ -4027,7 +4027,7 @@ class MainWindow(QMainWindow):
         if icon.isNull():
             return None
         self._tray_icon = QSystemTrayIcon(icon, self)
-        self._tray_icon.setToolTip("抖鲸私信助手")
+        self._tray_icon.setToolTip("AI客信通")
         self._tray_icon.activated.connect(self._restore_from_tray)
         self._install_tray_menu(self._tray_icon)
         self._tray_icon.show()
@@ -4067,7 +4067,7 @@ class MainWindow(QMainWindow):
             self._tray_hint_shown = True
             # 只提示一次：Win11 默认把托盘图标折叠进「^」里，不提示用户会以为程序退出了
             tray.showMessage(
-                "抖鲸私信助手",
+                "AI客信通",
                 "程序已缩小到托盘，仍在后台运行。\n右键托盘图标可以显示窗口或退出程序。",
                 QSystemTrayIcon.MessageIcon.Information,
                 6000,

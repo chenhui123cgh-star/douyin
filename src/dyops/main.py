@@ -228,10 +228,16 @@ def main() -> int:
     from .chat_embed import prepare_webengine_environment
 
     prepare_webengine_environment()
-    # 不再显式设置 AppUserModelID：没有注册快捷方式时，Windows 会用默认图标
-    # 覆盖窗口图标，任务栏就变成空白块。交给窗口自己的 HICON 更可靠。
+    # 显式设置 AppUserModelID：Win10/11 任务栏按它决定图标，不设置会用 exe
+    # 默认图标甚至空白块。设置后配合窗口 setWindowIcon 才能正确显示程序 logo。
+    try:
+        import ctypes as _ctypes
+
+        _ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LocalTools.AI客信通")
+    except Exception:  # noqa: BLE001 - 非 Windows 或调用失败不影响启动
+        pass
     app = QApplication(sys.argv)
-    app.setApplicationName("抖鲸私信助手")
+    app.setApplicationName("AI客信通")
     app.setOrganizationName("LocalTools")
     app.setStyle("Fusion")
     load_chinese_ui_font(app)

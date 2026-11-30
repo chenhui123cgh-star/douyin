@@ -2013,6 +2013,19 @@ class Database(
             ).fetchone()
         return int(row["max_rowid"] or 0), str(row["max_updated"] or "")
 
+    def comment_cache_key(self):
+        """评论列表的缓存键：(条数, 最大 rowid, 最大 updated_at)。
+
+        条数反映增删、最大 rowid 反映新增、最大 updated_at 反映资料回填等更新。
+        refresh_comments 用它判断数据是否变化：没变就跳过全量读，消除切页卡顿。
+        """
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS c, COALESCE(MAX(rowid), 0) AS mr, "
+                "COALESCE(MAX(updated_at), '') AS mu FROM comments"
+            ).fetchone()
+        return int(row["c"] or 0), int(row["mr"] or 0), str(row["mu"] or "")
+
     def list_comments_changed_since(self, last_rowid: int = 0):
         """只取 rowid 大于游标的新评论，供采集过程中的增量刷新使用。
 

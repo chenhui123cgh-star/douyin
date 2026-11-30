@@ -480,6 +480,12 @@ class CommentCollectionPage(QWidget):
 
         self._database = None
         self._comment_rows: List[Dict[str, object]] = []
+        # 上次全量读的缓存键 + 是否已加载：数据没变时跳过全量读，消除切页卡顿
+        self._comment_cache_key = None
+        self._comment_loaded = False
+        # 筛选结果缓存：筛选条件 + 数据键都没变时，连 filter_rows 全量过滤也跳过
+        self._filter_cache_key = None
+        self._filtered_rows_cache = None
         # 表格里当前显示的行（筛选后）；推送/导出都按它来
         self._visible_rows: List[Dict[str, object]] = []
         # 本次采集开始时的 rowid 游标：右键「推送本次采集新增的」用它取新增评论
@@ -687,7 +693,18 @@ class CommentCollectionPage(QWidget):
             QDesktopServices.openUrl(QUrl(item.text().strip()))
 
     def refresh_comments(self) -> None:
-        self.set_comments(self._database.list_comments() if self._database else [])
+        if self._database is None:
+            self.set_comments([])
+            return
+        # 数据没变化时跳过全量读（list_comments 会 SELECT * 全表 2.6 万条），
+        # 只按当前筛选重算显示，消除每次切到评论采集页的卡顿。
+        key = self._database.comment_cache_key()
+        if self._comment_loaded and key == self._comment_cache_key:
+            self.apply_filters()
+            return
+        self._comment_cache_key = key
+        self._comment_loaded = True
+        self.set_comments(self._database.list_comments())
 
     def current_video_id(self) -> str:
         row = self.queue_table.currentRow()
@@ -911,8 +928,29 @@ class CommentCollectionPage(QWidget):
             rows = [row for row in rows if excludes not in str(row.get("content") or "").casefold()]
         return rows
 
+    def _filter_signature(self) -> tuple:
+        """所有筛选器的当前取值，作为筛选结果缓存的键之一。"""
+        return (
+            str(self.time_filter.currentData() or "all"),
+            str(self.gender_filter.currentText()),
+            str(self.start_date_filter.text().strip()),
+            str(self.end_date_filter.text().strip()),
+            str(self.ip_filter.text().strip().casefold()),
+            str(self.exclude_ip_filter.text().strip().casefold()),
+            str(self.contains_filter.text().strip().casefold()),
+            str(self.excludes_filter.text().strip().casefold()),
+            str(self.phone_filter.currentData() or "all"),
+        )
+
     def apply_filters(self) -> None:
-        rows = self.filter_rows(self._comment_rows)
+        # 筛选条件 + 数据都没变时，复用上次的筛选结果，跳过 filter_rows 全量过滤
+        cache_key = (self._filter_signature(), self._comment_cache_key)
+        if self._filtered_rows_cache is not None and cache_key == self._filter_cache_key:
+            rows = self._filtered_rows_cache
+        else:
+            rows = self.filter_rows(self._comment_rows)
+            self._filter_cache_key = cache_key
+            self._filtered_rows_cache = rows
         self._rendered_keys = set()
         self._row_index_by_key = {}
         # 表格当前可见的行（= 筛选后的结果）。右键「推送当前结果」和导出都以它为准，

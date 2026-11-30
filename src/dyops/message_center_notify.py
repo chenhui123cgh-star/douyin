@@ -77,4 +77,4 @@ def send_message(config: Dict[str, object], title: str, lines: List[str]) -> Tup
 
 
 def send_test(config: Dict[str, object]) -> Tuple[bool, str]:
-    return send_message(config, "抖鲸私信助手 · 消息聚合测试推送", ["收到这条说明 Webhook 配置可用。"])
+    return send_message(config, "AI客信通 · 消息聚合测试推送", ["收到这条说明 Webhook 配置可用。"])

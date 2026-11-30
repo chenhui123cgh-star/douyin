@@ -1,4 +1,4 @@
-"""抖鲸私信助手 · 启动激活窗口（现代商务 · 竖版单列）。
+"""AI客信通 · 启动激活窗口（现代商务 · 竖版单列）。
 
 完全重写，不复用旧版任何 UI 与排版：
 - 竖向单列布局：品牌栏、公告、三段页签、表单堆栈依次排列。
@@ -373,7 +373,7 @@ class ActivationWindow(QDialog):
         # 公告文本：主窗口的侧边栏要复用这一条
         self.notice_text = ""
 
-        self.setWindowTitle("抖鲸私信助手")
+        self.setWindowTitle("AI客信通")
         # 图标：传入的图标为空时退回应用级图标，避免把窗口图标设成 null
         window_icon = icon if icon is not None and not icon.isNull() else QApplication.windowIcon()
         if window_icon is not None and not window_icon.isNull():
@@ -539,7 +539,7 @@ class ActivationWindow(QDialog):
         logo.setFixedSize(36, 36)
         h.addWidget(logo)
 
-        name = QLabel("抖鲸私信助手", parent)
+        name = QLabel("AI客信通", parent)
         name.setStyleSheet(
             "color:%s;font-size:16px;font-weight:700;background:transparent;"
             % _theme.color("text")
