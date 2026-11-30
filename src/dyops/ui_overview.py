@@ -517,17 +517,32 @@ def _compact_number(value: int) -> str:
 
 
 def _backup_when(iso_text: str) -> str:
-    """ISO 时间 → 「08:30」/「昨天 08:30」/「11-28 08:30」；解析不了返回空串。"""
+    """ISO 时间 → 「今天 08:30」/「昨天 08:30」/「11-28 08:30」；解析不了返回空串。"""
     try:
         moment = datetime.fromisoformat(str(iso_text))
     except (TypeError, ValueError):
         return ""
     days = (datetime.now().date() - moment.date()).days
     if days == 0:
-        return moment.strftime("%H:%M")
+        return "今天 " + moment.strftime("%H:%M")
     if days == 1:
         return "昨天 " + moment.strftime("%H:%M")
     return moment.strftime("%m-%d %H:%M")
+
+
+def _compact_size(value) -> str:
+    """字节数 → 「4.2 MB」。没记录时给「—」，不假装知道。"""
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return "—"
+    if size <= 0:
+        return "—"
+    if size >= 1024 ** 3:
+        return "{:.1f} GB".format(size / float(1024 ** 3))
+    if size >= 1024 ** 2:
+        return "{:.1f} MB".format(size / float(1024 ** 2))
+    return "{:.0f} KB".format(size / 1024.0)
 
 
 class OverviewPage(QWidget):
@@ -557,11 +572,19 @@ class OverviewPage(QWidget):
     #: 跟着一起跑等于每 5 秒白扫一遍库；条数变化远没这么快，60 秒足够。
     BACKUP_CACHE_SECONDS = 60.0
 
+    #: 中间区右列：折线图固定高度，卡片高度由它决定；剩下的竖直空间留给
+    #: 「数据备份」卡（原来折线图会被 stretch 撑到卡片四五百高，大半是空白）。
+    TREND_CHART_HEIGHT = 158
+    TREND_CARD_HEIGHT = 206
+
     def __init__(self, database=None, parent=None):
         super().__init__(parent)
         self._backup_cache = None
         self._backup_at = 0.0
         self._backup_tone = None
+        # 备份卡的四个指标块：key → (数值标签, 标题标签)
+        self._backup_values: dict = {}
+        self._backup_captions: dict = {}
         # 已应用过的调色板：没变就不再重设整页样式
         self._theme_signature = None
         self.setObjectName("overviewPage")
@@ -681,42 +704,8 @@ class OverviewPage(QWidget):
 
         lay.addLayout(info, 1)
 
-        # 备份状态独立成两行小字：按钮只负责「点一下导出」，状态、时间、条数
-        # 都放在旁边，一眼能看出要不要备、上次何时备的、现在有多少条。
-        self.backup_state_label = QLabel("未备份")
-        self.backup_state_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.backup_detail_label = QLabel("")
-        self.backup_detail_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        state_box = QVBoxLayout()
-        state_box.setContentsMargins(0, 0, 0, 0)
-        state_box.setSpacing(1)
-        state_box.addWidget(self.backup_state_label)
-        state_box.addWidget(self.backup_detail_label)
-        state_host = QWidget()
-        state_host.setLayout(state_box)
-        state_host.setStyleSheet("background:transparent;")
-        lay.addWidget(state_host, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.backup_btn = QPushButton("备份数据")
-        self.backup_btn.setObjectName("dataActionButton")
-        self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.backup_btn.setFixedHeight(34)
-        self.backup_btn.setToolTip("导出数据库、头像与账号配置，换电脑后可用于恢复")
-        self.backup_btn.clicked.connect(self.backup_requested.emit)
-        lay.addWidget(self.backup_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.restore_btn = QPushButton("恢复数据")
-        self.restore_btn.setObjectName("dataActionButton")
-        self.restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.restore_btn.setFixedHeight(34)
-        self.restore_btn.setToolTip("从备份文件恢复；账号登录态需重新登录")
-        self.restore_btn.clicked.connect(self.restore_requested.emit)
-        lay.addWidget(self.restore_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
+        # 备份/恢复已下沉到「数据备份」独立卡片（见 _build_backup_card）：
+        # 账号条只留身份与更新，不再挤两行状态字和两个按钮。
         self.check_update_btn = QPushButton("检查更新")
         self.check_update_btn.setObjectName("checkUpdateButton")
         self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -807,13 +796,22 @@ class OverviewPage(QWidget):
         trend_head.addStretch(1)
         trend_layout.addLayout(trend_head)
         self._trend = _TrendChart()
-        self._trend.setMinimumHeight(176)
-        self._trend.setMaximumHeight(380)
-        # 上下留白均分：卡片被拉高时折线图居中，不会贴在顶部、底部空一大块
-        trend_layout.addStretch(1)
+        # 原来靠上下 stretch 把卡片撑到四五百像素、折线图只居中占 176，大半是空白。
+        # 这里压成固定高度，把省下的竖直空间让给下面的「数据备份」卡。
+        self._trend.setFixedHeight(self.TREND_CHART_HEIGHT)
         trend_layout.addWidget(self._trend)
-        trend_layout.addStretch(1)
-        row.addWidget(trend_card, 4)
+        trend_card.setFixedHeight(self.TREND_CARD_HEIGHT)
+
+        # 右列竖向两块：近 7 天（固定矮）+ 数据备份（占剩余高度）
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(12)
+        right.addWidget(trend_card, 0)
+        right.addWidget(self._build_backup_card(), 1)
+        right_host = QWidget()
+        right_host.setStyleSheet("background:transparent;")
+        right_host.setLayout(right)
+        row.addWidget(right_host, 4)
 
         self._tasks_card = tasks_card  # type: ignore[attr-defined]
         self._trend_card = trend_card  # type: ignore[attr-defined]
@@ -825,6 +823,86 @@ class OverviewPage(QWidget):
         # 中间区吸收窗口剩余高度：任务表和趋势图跟着拉高，
         # 避免页面底部留一大块空白（原来靠末尾 stretch 顶住，窗口一高就露白）。
         self.body.addWidget(self._middle_widget, 1)
+
+    def _build_backup_card(self) -> "_Card":
+        """数据备份卡：把备份拆成四个独立指标 + 明细 + 路径 + 两个按钮。
+
+        原来这些信息挤在账号条右侧的两行小字里，看不出「上次何时备的、之后
+        新增多少、包有多大」。拆开之后每项都有固定位置，扫一眼就知道该不该备。
+        """
+        card = _Card()
+        card.setObjectName("backupCard")
+        card.setMinimumHeight(132)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(5)
+
+        # 标题行自带两个动作按钮：比另起一行省 40px 高度，页面最小高度才不会被顶高
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(7)
+        head.addWidget(CardGlyph("box"))
+        title = QLabel("数据备份")
+        title.setObjectName("cardTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        self.backup_state_label = QLabel("● 未备份")
+        self.backup_state_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        head.addWidget(self.backup_state_label)
+        head.addSpacing(6)
+        self.backup_btn = QPushButton("备份数据")
+        self.backup_btn.setObjectName("dataActionButton")
+        self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_btn.setFixedHeight(28)
+        self.backup_btn.setToolTip("导出数据库、头像与账号配置，换电脑后可用于恢复")
+        self.backup_btn.clicked.connect(self.backup_requested.emit)
+        head.addWidget(self.backup_btn)
+        self.restore_btn = QPushButton("恢复数据")
+        self.restore_btn.setObjectName("dataActionButton")
+        self.restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_btn.setFixedHeight(28)
+        self.restore_btn.setToolTip("从备份文件恢复；账号登录态需重新登录")
+        self.restore_btn.clicked.connect(self.restore_requested.emit)
+        head.addWidget(self.restore_btn)
+        layout.addLayout(head)
+
+        metrics = QHBoxLayout()
+        metrics.setContentsMargins(0, 0, 0, 0)
+        metrics.setSpacing(10)
+        for index, (key, caption) in enumerate((
+            ("last", "上次备份"),
+            ("new", "待备份新增"),
+            ("total", "数据总量"),
+            ("size", "备份包"),
+        )):
+            if index:
+                divider = QFrame()
+                divider.setObjectName("metricDivider")
+                divider.setFixedSize(1, 30)
+                metrics.addWidget(divider)
+            box = QVBoxLayout()
+            box.setSpacing(0)
+            value = QLabel("—")
+            label = QLabel(caption)
+            box.addWidget(value)
+            box.addWidget(label)
+            metrics.addLayout(box, 1)
+            self._backup_values[key] = value
+            self._backup_captions[key] = label
+        layout.addLayout(metrics)
+
+        # 卡片被拉高时把空白放在指标与文件信息之间：上面看数据，下面看文件
+        layout.addStretch(1)
+
+        # 分表明细：哪些数据在里面，直接列出来，不用去悬停猜
+        self.backup_detail_label = QLabel("还没有备份过")
+        layout.addWidget(self.backup_detail_label)
+        # 备份文件名（超长靠 tooltip 看全路径）
+        self.backup_path_label = QLabel("")
+        layout.addWidget(self.backup_path_label)
+        return card
 
     def _build_footer(self) -> None:
         row = QHBoxLayout()
@@ -1066,7 +1144,7 @@ class OverviewPage(QWidget):
         )
 
         # 备份/恢复是次要动作：描边按钮，不与「检查更新」抢视觉重心。
-        # 备份状态放在按钮左侧的两行小字里，状态词配色由 refresh 按需重上。
+        # 按钮配色在 _apply_backup_labels 里按状态重上，这里只补默认态。
         self._style_data_button(self.restore_btn)
         self._style_data_button(self.backup_btn)
         self._backup_tone = None
@@ -1153,58 +1231,88 @@ class OverviewPage(QWidget):
         self.refresh_backup_state()
 
     def refresh_backup_state(self, force: bool = False) -> None:
-        """更新按钮旁的两行状态：状态词 + 时间/条数。
+        """把备份状态填进「数据备份」卡的四个指标块。
 
-        依据是上次导出时落库的 manifest 摘要（时间 + 各表条数），与当前条数
-        相减即「上次备份后新增了多少」。没有摘要就是从未备份过。
+        依据是上次导出时落库的 manifest 摘要（时间 + 各表条数 + 包大小），
+        与当前条数相减即「上次备份后新增了多少」。没有摘要就是从未备份过。
 
         整页每 5 秒重算一次，而 9 张表的 count(*) 实测要 30ms：结果按
         BACKUP_CACHE_SECONDS 缓存，且只在文案/配色真正变化时才碰控件。
         """
-        if self._db is None or not hasattr(self, "backup_btn"):
+        if self._db is None or not self._backup_values:
             return
         now = time.monotonic()
         cached = self._backup_cache
         if not force and cached is not None and now - self._backup_at < self.BACKUP_CACHE_SECONDS:
-            state_text, detail_text, tip, tone = cached
+            snapshot = cached
         else:
-            state_text, detail_text, tip, tone = self._compute_backup_state()
-            self._backup_cache = (state_text, detail_text, tip, tone)
+            snapshot = self._compute_backup_state()
+            self._backup_cache = snapshot
             self._backup_at = now
-        if self.backup_state_label.text() != state_text:
-            self.backup_state_label.setText(state_text)
-        if self.backup_detail_label.text() != detail_text:
-            self.backup_detail_label.setText(detail_text)
-        if self.backup_btn.toolTip() != tip:
-            self.backup_btn.setToolTip(tip)
+
+        if self.backup_state_label.text() != snapshot["state"]:
+            self.backup_state_label.setText(snapshot["state"])
+        for key in ("last", "new", "total", "size"):
+            label = self._backup_values.get(key)
+            text = snapshot.get(key) or "—"
+            if label is not None and label.text() != text:
+                label.setText(text)
+        if self.backup_detail_label.text() != snapshot["detail"]:
+            self.backup_detail_label.setText(snapshot["detail"])
+        if self.backup_path_label.text() != snapshot["path"]:
+            self.backup_path_label.setText(snapshot["path"])
+        tip = snapshot["tip"]
+        if self.backup_path_label.toolTip() != tip:
+            self.backup_path_label.setToolTip(tip)
             self.backup_state_label.setToolTip(tip)
-        if tone != self._backup_tone:
+            for label in self._backup_values.values():
+                label.setToolTip(tip)
+        tone = snapshot["tone"]
+        if tone != self._backup_tone or force:
             self._apply_backup_labels(tone)
             self._backup_tone = tone
 
     def _apply_backup_labels(self, tone: str) -> None:
-        """状态词按语义上色：待备份用强调色、已同步用成功色、未备份用灰色。"""
+        """备份卡配色：状态词按语义上色，待备份新增用强调色，其余走常规文字色。
+
+        主题切换后 _apply_theme 会再调一次（缓存签名挡住了重复刷新，这里不能省）。
+        """
         palette = {
             "accent": theme.color("accent"),
             "success": theme.color("success"),
             "muted": theme.color("muted"),
         }
         self.backup_state_label.setStyleSheet(
-            "background:transparent;color:%s;font-size:13px;font-weight:600;"
+            "background:transparent;color:%s;font-size:12px;font-weight:600;"
             % palette.get(tone, palette["muted"])
         )
+        for key, label in self._backup_values.items():
+            color = palette["accent"] if (key == "new" and tone == "accent") else theme.color("text")
+            label.setStyleSheet(
+                "background:transparent;color:%s;font-size:16px;font-weight:600;" % color
+            )
+        for label in self._backup_captions.values():
+            label.setStyleSheet(
+                "background:transparent;color:%s;font-size:11px;" % theme.color("muted")
+            )
         self.backup_detail_label.setStyleSheet(
-            "background:transparent;color:%s;font-size:12px;" % theme.color("subtext")
+            "background:transparent;color:%s;font-size:11px;" % theme.color("subtext")
         )
+        self.backup_path_label.setStyleSheet(
+            "background:transparent;color:%s;font-size:11px;" % theme.color("muted")
+        )
+        self._style_data_button(self.backup_btn)
+        self._style_data_button(self.restore_btn)
 
-    def _compute_backup_state(self):
-        """算出 (状态词, 明细, 悬停提示, 色调)。"""
+    def _compute_backup_state(self) -> dict:
+        """算出备份卡要显示的整份快照。"""
         try:
             last_at = str(self._db.get_setting("backup.last_at", "") or "")
             last_path = str(self._db.get_setting("backup.last_path", "") or "")
+            last_size = self._db.get_setting("backup.last_size", "") or ""
             raw = str(self._db.get_setting("backup.last_counts", "") or "")
         except Exception:  # noqa: BLE001 - 读不到摘要就按未备份显示
-            last_at, last_path, raw = "", "", ""
+            last_at, last_path, last_size, raw = "", "", "", ""
         try:
             last_counts = json.loads(raw) if raw else {}
         except (TypeError, ValueError):
@@ -1216,14 +1324,26 @@ class OverviewPage(QWidget):
         total_now = sum(
             max(0, int(current.get(table) or 0)) for table in self.BACKUP_COUNT_TABLES
         )
+        # 分表明细固定顺序、固定四项：数字变化时标签不会跳来跳去
+        detail = " · ".join(
+            "{} {}".format(self.BACKUP_TABLE_LABELS.get(table, table),
+                           _compact_number(int(current.get(table) or 0)))
+            for table in ("videos", "comments", "private_message_attempts", "nurture_runs")
+        ) or "暂无数据"
 
         if not last_at or not last_counts:
-            return (
-                "● 未备份",
-                "共 {}条".format(_compact_number(total_now)),
-                "还没有备份过。\n\n导出数据库、头像与账号配置，换电脑后可用于恢复。",
-                "muted",
-            )
+            return {
+                "state": "● 未备份",
+                "tone": "muted",
+                "last": "从未备份",
+                "new": "—",
+                "total": _compact_number(total_now) + "条",
+                "size": "—",
+                "detail": detail,
+                "path": "还没有备份过 · 导出后换电脑可用于恢复",
+                "tip": "还没有备份过。\n\n导出数据库、头像与账号配置，换电脑后可用于恢复。\n\n"
+                       "账号登录态用 Windows DPAPI 加密，换电脑后需要重新登录。",
+            }
 
         changes = []
         total_delta = 0
@@ -1237,26 +1357,18 @@ class OverviewPage(QWidget):
 
         when = _backup_when(last_at) or "上次"
         if total_delta > 0:
-            state = "● 有新的可备份"
-            detail = "{} · 新增 {} · 共 {}条".format(
-                when, _compact_number(total_delta), _compact_number(total_now)
-            )
-            tone = "accent"
+            state, tone = "● 有新的可备份", "accent"
         elif total_delta == 0:
-            state = "● 已备份"
-            detail = "{} · 共 {}条".format(when, _compact_number(total_now))
-            tone = "success"
+            state, tone = "● 已备份", "success"
         else:
-            state = "● 有变动"
-            detail = "{} · 共 {}条".format(when, _compact_number(total_now))
-            tone = "muted"
+            state, tone = "● 有变动", "muted"
 
-        tips = []
-        if when:
-            tips.append("上次备份：" + when)
+        exists = bool(last_path) and Path(last_path).is_file()
+        tips = ["上次备份：" + when]
         if last_path:
             tips.append("文件：" + last_path)
-            if not Path(last_path).is_file():
+            tips.append("大小：" + _compact_size(last_size))
+            if not exists:
                 tips.append("（该文件已不存在，建议重新备份）")
         if total_delta > 0:
             tips.append("")
@@ -1268,7 +1380,21 @@ class OverviewPage(QWidget):
             tips.append("数据没有变化，不需要重复备份")
         else:
             tips.append("数据有减少（删过记录），可以重新备份")
-        return state, detail, "\n".join(tips), tone
+
+        name = Path(last_path).name if last_path else ""
+        if name and not exists:
+            name += "（文件已不存在）"
+        return {
+            "state": state,
+            "tone": tone,
+            "last": when,
+            "new": "{:,} 条".format(total_delta),
+            "total": _compact_number(total_now) + "条",
+            "size": _compact_size(last_size),
+            "detail": detail,
+            "path": name,
+            "tip": "\n".join(tips),
+        }
 
     # ---- 最近任务
     def _status_colors(self) -> dict:

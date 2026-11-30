@@ -2103,6 +2103,10 @@ class MainWindow(QMainWindow):
         try:
             self.database.set_setting("backup.last_at", str(manifest.get("created_at") or ""))
             self.database.set_setting("backup.last_path", str(path))
+            try:
+                self.database.set_setting("backup.last_size", str(Path(path).stat().st_size))
+            except OSError:
+                self.database.set_setting("backup.last_size", "")
             self.database.set_setting(
                 "backup.last_counts", json.dumps(counts, ensure_ascii=False)
             )
