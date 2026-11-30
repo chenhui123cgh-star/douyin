@@ -253,6 +253,12 @@ QPushButton#navButton:checked {
     font-weight: 600;
 }
 
+QPushButton#navButton:checked:hover {
+    background: #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+}
+
 #titleBarStatus {
     background: transparent;
     border: none;
