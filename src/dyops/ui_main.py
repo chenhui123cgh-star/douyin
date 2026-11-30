@@ -2098,6 +2098,17 @@ class MainWindow(QMainWindow):
             self._show_warning("导出失败", detail)
             return
         counts = manifest.get("counts") or {}
+        # 记下这次备份的摘要，概览页据此显示「上次何时备份 / 之后新增多少」。
+        # 只落库不动备份格式；记录失败不影响已经导出的文件。
+        try:
+            self.database.set_setting("backup.last_at", str(manifest.get("created_at") or ""))
+            self.database.set_setting("backup.last_path", str(path))
+            self.database.set_setting(
+                "backup.last_counts", json.dumps(counts, ensure_ascii=False)
+            )
+        except Exception:  # noqa: BLE001 - 摘要写不进去不应该让备份失败
+            pass
+        self.overview_page.refresh_backup_state(force=True)
         message = (
             "已导出到：\n{}\n\n"
             "账号 {} 个 · 视频 {} 条 · 评论 {} 条 · 私信记录 {} 条\n\n"

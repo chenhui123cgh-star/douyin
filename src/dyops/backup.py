@@ -73,6 +73,27 @@ def _counts(conn: sqlite3.Connection) -> Dict[str, int]:
     return out
 
 
+def current_counts(database_path: Path) -> Dict[str, int]:
+    """只读当前各表条数，用于和上次备份的 manifest 对比出「新增多少」。
+
+    与 ``_counts`` 的区别：这里直接读活动库、不做快照复制。只做计数，
+    评论表实测 2.6 万行 count(*) 在毫秒级，不会拖慢界面刷新。
+    """
+    database_path = Path(database_path)
+    if not database_path.is_file():
+        return {}
+    try:
+        conn = _ro(sqlite3.connect(str(database_path)))
+    except sqlite3.Error:
+        return {}
+    try:
+        return _counts(conn)
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def _account_rows(conn: sqlite3.Connection) -> List[Dict[str, str]]:
     """账号清单。只取能跨机恢复的字段，登录态列（encrypted_storage_state）不出库。"""
     rows: List[Dict[str, str]] = []

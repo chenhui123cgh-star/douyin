@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from .backup import current_counts
 from .private_targets import local_day_utc_range
 
 from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer, Signal
@@ -499,15 +503,65 @@ class _TrendChart(QWidget):
         painter.end()
 
 
+def _compact_number(value: int) -> str:
+    """按钮与提示里用的紧凑数字：满万折成「万」，否则带千分位。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return "0"
+    if number >= 10000:
+        text = "{:.1f}".format(number / 10000.0)
+        return (text[:-2] if text.endswith(".0") else text) + "万"
+    return "{:,}".format(number)
+
+
+def _backup_when(iso_text: str) -> str:
+    """ISO 时间 → 「08:30」/「昨天 08:30」/「11-28 08:30」；解析不了返回空串。"""
+    try:
+        moment = datetime.fromisoformat(str(iso_text))
+    except (TypeError, ValueError):
+        return ""
+    days = (datetime.now().date() - moment.date()).days
+    if days == 0:
+        return moment.strftime("%H:%M")
+    if days == 1:
+        return "昨天 " + moment.strftime("%H:%M")
+    return moment.strftime("%m-%d %H:%M")
+
+
 class OverviewPage(QWidget):
     """概览页：账号、采集、私信、养号的当日与近 7 天状态。"""
+
+    #: 备份统计只看用户能感知的业务表。accounts / app_settings 不计：
+    #: 加个账号或改个开关，不该让用户以为「有一条新数据等着备份」。
+    BACKUP_COUNT_TABLES = (
+        "videos", "comments", "private_message_targets",
+        "private_message_attempts", "auto_reply_records",
+        "nurture_runs", "nurture_events",
+    )
+    BACKUP_TABLE_LABELS = {
+        "videos": "视频",
+        "comments": "评论",
+        "private_message_targets": "私信目标",
+        "private_message_attempts": "私信记录",
+        "auto_reply_records": "自动回复",
+        "nurture_runs": "养号记录",
+        "nurture_events": "养号事件",
+    }
 
     # 备份/恢复都涉及磁盘读写与数据库替换，页面只发信号，实际动作交给主窗口做。
     backup_requested = Signal()
     restore_requested = Signal()
 
+    #: 备份状态缓存秒数。整页每 5 秒重算一次，而 9 张表的 count(*) 实测要 30ms，
+    #: 跟着一起跑等于每 5 秒白扫一遍库；条数变化远没这么快，60 秒足够。
+    BACKUP_CACHE_SECONDS = 60.0
+
     def __init__(self, database=None, parent=None):
         super().__init__(parent)
+        self._backup_cache = None
+        self._backup_at = 0.0
+        self._backup_style_highlight = None
         self.setObjectName("overviewPage")
         self._db = database
         self._bg_color = theme.color("bg")
@@ -983,28 +1037,46 @@ class OverviewPage(QWidget):
         )
 
         # 备份/恢复是次要动作：描边按钮，不与「检查更新」抢视觉重心。
+        # 备份按钮的强调态由 refresh_backup_state 按「有没有新数据」决定。
+        self._style_data_button(self.restore_btn)
+        self._style_data_button(self.backup_btn)
+
+    def _style_data_button(self, button: QPushButton, highlight: bool = False) -> None:
+        """备份/恢复共用的描边样式。
+
+        highlight=True 时换成强调色描边 + 淡底 + 加粗，表示「上次备份后
+        又有新数据」，让按钮自己说话，不用用户去猜该不该点。
+        颜色全部取自 theme，深浅主题切换时跟着变。
+        """
+        accent = theme.color("accent")
         accent_soft = theme.color("accent_soft")
-        card_border = theme.color("card_border")
-        for button in (self.backup_btn, self.restore_btn):
-            button.setStyleSheet(
-                "QPushButton#dataActionButton{background:transparent;color:%s;"
-                "border:1px solid %s;border-radius:9px;font-size:12px;padding:0 12px;}"
-                "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
-                "QPushButton#dataActionButton:pressed{background:%s;}"
-                "QPushButton#dataActionButton:disabled{color:%s;border-color:%s;}"
-                % (
-                    text,
-                    card_border,
-                    accent_soft,
-                    accent_color.name(),
-                    accent_soft,
-                    muted,
-                    card_border,
-                )
+        text = accent if highlight else theme.color("text")
+        border = accent if highlight else theme.color("card_border")
+        background = accent_soft if highlight else "transparent"
+        button.setStyleSheet(
+            "QPushButton#dataActionButton{background:%s;color:%s;"
+            "border:1px solid %s;border-radius:9px;font-size:12px;padding:0 12px;"
+            "font-weight:%s;}"
+            "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
+            "QPushButton#dataActionButton:pressed{background:%s;}"
+            "QPushButton#dataActionButton:disabled{color:%s;border-color:%s;}"
+            % (
+                background,
+                text,
+                border,
+                "600" if highlight else "400",
+                accent_soft,
+                accent,
+                accent_soft,
+                theme.color("muted"),
+                theme.color("card_border"),
             )
+        )
 
     def refresh_theme(self) -> None:
         self._apply_theme()
+        # _apply_theme 会把两个按钮重刷成默认样式，强调态要靠这里补回来。
+        self.refresh_backup_state(force=True)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
@@ -1054,6 +1126,89 @@ class OverviewPage(QWidget):
         self._fill_trend(now)
         self._fill_queues()
         self._fill_risk(now)
+        self.refresh_backup_state()
+
+    def refresh_backup_state(self, force: bool = False) -> None:
+        """备份按钮三态：未备份 / 有新增 N 条 / 已备份 HH:MM。
+
+        依据是上次导出时落库的 manifest 摘要（时间 + 各表条数），与当前条数
+        相减即「上次备份后新增了多少」。没有摘要就是从未备份过。
+
+        整页每 5 秒重算一次，而 9 张表的 count(*) 实测要 30ms：结果按
+        BACKUP_CACHE_SECONDS 缓存，并且只在文案/高亮真正变化时才碰控件，
+        不给这个 5 秒定时器添负担。
+        """
+        if self._db is None or not hasattr(self, "backup_btn"):
+            return
+        now = time.monotonic()
+        cached = self._backup_cache
+        if not force and cached is not None and now - self._backup_at < self.BACKUP_CACHE_SECONDS:
+            text, tip, highlight = cached
+        else:
+            text, tip, highlight = self._compute_backup_state()
+            self._backup_cache = (text, tip, highlight)
+            self._backup_at = now
+        if self.backup_btn.text() != text:
+            self.backup_btn.setText(text)
+        if self.backup_btn.toolTip() != tip:
+            self.backup_btn.setToolTip(tip)
+        if force or highlight != self._backup_style_highlight:
+            self._style_data_button(self.backup_btn, highlight=highlight)
+            self._backup_style_highlight = highlight
+
+    def _compute_backup_state(self):
+        """算出 (按钮文案, 悬停提示, 是否高亮)。"""
+        try:
+            last_at = str(self._db.get_setting("backup.last_at", "") or "")
+            last_path = str(self._db.get_setting("backup.last_path", "") or "")
+            raw = str(self._db.get_setting("backup.last_counts", "") or "")
+        except Exception:  # noqa: BLE001 - 读不到摘要就按未备份显示
+            last_at, last_path, raw = "", "", ""
+        try:
+            last_counts = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            last_counts = {}
+        if not isinstance(last_counts, dict):
+            last_counts = {}
+
+        if not last_at or not last_counts:
+            return "备份数据", "导出数据库、头像与账号配置，换电脑后可用于恢复", False
+
+        current = current_counts(Path(self._db.path))
+        changes = []
+        total = 0
+        for table in self.BACKUP_COUNT_TABLES:
+            before = int(last_counts.get(table) or 0)
+            now = int(current.get(table, before) or 0)
+            delta = now - before
+            if delta:
+                changes.append((delta, self.BACKUP_TABLE_LABELS.get(table, table)))
+                total += delta
+
+        when = _backup_when(last_at)
+        if total > 0:
+            text = "备份 · 新增 " + _compact_number(total)
+        else:
+            text = "已备份" + (" " + when if when else "")
+
+        tips = []
+        if when:
+            tips.append("上次备份：" + when)
+        if last_path:
+            tips.append("文件：" + last_path)
+            if not Path(last_path).is_file():
+                tips.append("（该文件已不存在，建议重新备份）")
+        if total > 0:
+            tips.append("")
+            tips.append("上次备份后新增 {} 条：".format(_compact_number(total)))
+            for delta, label in sorted(changes, key=lambda item: -abs(item[0]))[:4]:
+                verb = "新增" if delta > 0 else "减少"
+                tips.append("  {} {} {}".format(label, verb, _compact_number(abs(delta))))
+        elif total == 0:
+            tips.append("数据没有变化，不需要重复备份")
+        else:
+            tips.append("数据有减少（删过记录），可以重新备份")
+        return text, "\n".join(tips), total > 0
 
     # ---- 最近任务
     def _status_colors(self) -> dict:
