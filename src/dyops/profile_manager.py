@@ -21,11 +21,14 @@ import random
 import shutil
 from typing import Dict, Optional
 
-PROFILE_DIR_NAME = "抖鲸私信助手"
+PROFILE_DIR_NAME = "AI客信通"
 
 
 def profile_root() -> Path:
-    """浏览器环境根目录：%LOCALAPPDATA%\\抖鲸私信助手\\profiles。"""
+    """浏览器环境根目录：%LOCALAPPDATA%\\AI客信通\\profiles。
+
+    旧版目录（抖鲸私信助手）由 launcher 首次启动时自动重命名迁移过来。
+    """
     local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(local) / PROFILE_DIR_NAME / "profiles"
 

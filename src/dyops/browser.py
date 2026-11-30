@@ -1505,13 +1505,17 @@ class EdgeBrowserService:
         return options
 
     def launch_args(self):
-        """启动 Chromium 的通用参数（静音 + 反自动化开关）。"""
+        """启动 Chromium 的通用参数（静音 + 反自动化 + 内存优化）。"""
         args = [
             "--disable-blink-features=AutomationControlled",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-features=Translate,MediaRouter",
             "--disable-backgrounding-occluded-windows",
+            # 内存优化：无头采集/私信用软件渲染即可，禁用 GPU 进程省 100~200MB/实例；
+            # 限制 renderer 进程数，避免 Chromium 为多站点各开一个渲染进程吃内存。
+            "--disable-gpu",
+            "--renderer-process-limit=2",
         ]
         if getattr(self, "mute_browser_audio", True):
             args.append("--mute-audio")

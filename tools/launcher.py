@@ -1,7 +1,7 @@
-"""抖鲸私信助手 自解压启动器。
+"""AI客信通 自解压启动器。
 
 exe 尾部附加一个 zip（完整 run_app.dist 目录），首次运行解压到
-%LOCALAPPDATA%\\抖鲸私信助手\\app，之后直接启动 run_app.exe。
+%LOCALAPPDATA%\\AI客信通\\app，之后直接启动 run_app.exe。
 
 双击到主界面之间有一段「什么都不显示」的时间（校验 475MB 安装包 + 解压几百个
 文件，实测 30~90 秒）。用户看不到任何反馈就会以为没反应，反复双击。所以这里
@@ -26,9 +26,12 @@ import zipfile
 
 APP_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"),
-    "抖鲸私信助手",
+    "AI客信通",
     "app",
 )
+# 旧版数据目录名（抖鲸私信助手），首次启动时自动迁移到 AI客信通
+OLD_DATA_DIR_NAME = "抖鲸私信助手"
+NEW_DATA_DIR_NAME = "AI客信通"
 LOG = os.path.join(os.environ.get("TEMP") or ".", "dyops_launcher.log")
 MARKER = "run_app.exe"
 VERSION_MARKER = ".release_version"
@@ -286,7 +289,7 @@ class _Splash:
         y = max(0, (screen_h - self.HEIGHT) // 2)
         self.hwnd = user32.CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-            WND_CLASS, "抖鲸私信助手", WS_POPUP | WS_VISIBLE,
+            WND_CLASS, "AI客信通", WS_POPUP | WS_VISIBLE,
             x, y, self.WIDTH, self.HEIGHT, None, None, hinst, None,
         )
         if not self.hwnd:
@@ -691,7 +694,7 @@ def _kill_orphan_browsers() -> None:
     try:
         result = subprocess.run(
             ["wmic", "process", "where",
-             "ExecutablePath like '%AppData%\\抖鲸私信助手\\app\\%'", "delete"],
+             "ExecutablePath like '%AppData%\\AI客信通\\app\\%'", "delete"],
             capture_output=True, timeout=25, creationflags=flag,
         )
         if result.returncode == 0:
@@ -766,7 +769,7 @@ def _main_window_shown(splash, pid: int = 0) -> bool:
             if pid and owner.value == pid:
                 found.append(hwnd)
                 return True
-            if _window_title(hwnd) == "抖鲸私信助手":
+            if _window_title(hwnd) == "AI客信通":
                 found.append(hwnd)
         except Exception:  # noqa: BLE001 - 枚举失败不影响启动
             pass
@@ -792,9 +795,28 @@ def _wait_main_window(splash, timeout: float = 45.0, pid: int = 0) -> bool:
     return False
 
 
+def _migrate_old_data_dir() -> None:
+    """把旧数据目录（抖鲸私信助手）整体迁移到新目录（AI客信通）。
+
+    只在旧目录存在、新目录不存在时执行一次；os.rename 同盘是秒级操作，
+    不复制文件，profiles / chat-profiles / app\\data 全量数据都保留。
+    迁移失败（如旧目录被占用）不阻塞启动，旧数据留在旧目录，下次再试。
+    """
+    local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    old = os.path.join(local, OLD_DATA_DIR_NAME)
+    new = os.path.join(local, NEW_DATA_DIR_NAME)
+    try:
+        if os.path.isdir(old) and not os.path.exists(new):
+            os.rename(old, new)
+            _log("migrated data dir: %s -> %s" % (old, new))
+    except OSError as error:
+        _log("migrate data dir failed: %s" % error)
+
+
 def _run(splash: "_Splash") -> int:
     """真正的启动逻辑（跑在 worker 线程里，主线程负责刷新进度窗）。"""
     _log("start executable=%s argv0=%s" % (sys.executable, sys.argv[0] if sys.argv else ""))
+    _migrate_old_data_dir()
     target = os.path.join(APP_DIR, MARKER)
 
     splash.update("正在启动中…")
