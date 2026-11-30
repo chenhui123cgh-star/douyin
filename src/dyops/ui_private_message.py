@@ -1795,6 +1795,7 @@ class PrivateMessagePage(QWidget):
         if not eligible_targets:
             self.append_task_log("没有待发送目标：已发送/失败/结果未知/待人工项不会自动重发；失败项可右键重置")
             self._set_status("没有待发送目标，请检查状态或右键查看记录")
+            show_floating_toast(self, "没有待发送目标：请从评论采集推送新用户，或右键重置失败项", "warning")
             return
         self.save_task_parameters()
         self._prepare_target_assignments(valid_accounts, keep_existing=True)

@@ -107,6 +107,7 @@ nuitka_cmd = [
     "--nofollow-import-to=onnxruntime.transformers",
     "--windows-icon-from-ico=src/dyops/assets/whale.ico",
     "--windows-console-mode=disable", "--python-flag=-OO",
+    "--file-description=AI客信通", "--product-name=AI客信通", "--company-name=AI客信通",
     "--file-version=1.0.3", "--product-version=1.0.3",
     "--output-dir=" + OUT_DIR, "run_app.py",
 ]
