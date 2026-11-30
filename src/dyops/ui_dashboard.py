@@ -357,7 +357,9 @@ class _TerminalView(QTextBrowser):
 
     def fill(self, entries: List[LogEntry], max_chars: int = 0) -> None:
         self.clear()
-        for entry in entries:
+        # 侧边终端可能拿到几千条历史，逐条 append HTML 会把主线程卡住；
+        # 只渲染最后 300 条，完整历史始终在 LOG_BUS 里。卡内终端只有几行，不受影响。
+        for entry in entries[-300:]:
             self.append_entry(entry, max_chars=max_chars)
         self.scroll_to_bottom()
 
@@ -1285,7 +1287,6 @@ class DashboardPage(QFrame):
             card.seed_from_history(LOG_BUS.history(card.key)[-CARD_LINES:])
             card.refresh_stats()
             card.set_running(self._running.get(card.key, False))
-            card._progress.setStyleSheet(_progress_style())
         # 只在第一次（开机/首次进页面）自动落到最近有日志的任务；用户删过卡之后再回来，
         # 不要自作主张又选一个，否则看着像"删掉的又回来了"。
         if not self._current and not self._auto_selected:

@@ -36,6 +36,11 @@ _COMMENT_ICONS = {
     "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
 }
 
+# 评论结果表最多渲染的行数。评论动辄几万条，整表逐行 setItem 会把主线程
+# 卡上好几秒（切到评论采集页就卡一下）；只渲染前 N 行，超出部分靠筛选缩小，
+# 全量数据仍保留在 _visible_rows 供「推送当前结果 / 导出」使用。
+MAX_RENDER_ROWS = 2000
+
 
 class CommentCollectionPage(QWidget):
     # 测试可注入临时 QSettings，避免把测试值写进用户注册表。
@@ -609,25 +614,29 @@ class CommentCollectionPage(QWidget):
         selected = self.current_video_id()
         self._queue_rows = rows
         self._update_queue_stats(rows)
-        self.queue_table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            aweme_id = str(row.get("aweme_id") or "")
-            status = str(row.get("status") or "pending")
-            labels = {"pending": "待采集", "collecting": "采集中", "completed": "已完成",
-                      "failed": "失败", "paused": "暂停"}
-            video_url = str(row.get("video_url") or "https://www.douyin.com/video/{}".format(aweme_id))
-            for column, value in enumerate([
-                str(row_index + 1), aweme_id, video_url, labels.get(status, status),
-                str(row.get("comment_count") or 0),
-            ]):
-                item = QTableWidgetItem(value)
-                if column == 3:
-                    item.setToolTip(str(row.get("error_message") or labels.get(status, status)))
-                if column == 1:
-                    item.setData(Qt.ItemDataRole.UserRole, aweme_id)
-                if column == 2:
-                    item.setToolTip("双击在浏览器中打开\n" + video_url)
-                self.queue_table.setItem(row_index, column, item)
+        self.queue_table.setUpdatesEnabled(False)
+        try:
+            self.queue_table.setRowCount(len(rows))
+            for row_index, row in enumerate(rows):
+                aweme_id = str(row.get("aweme_id") or "")
+                status = str(row.get("status") or "pending")
+                labels = {"pending": "待采集", "collecting": "采集中", "completed": "已完成",
+                          "failed": "失败", "paused": "暂停"}
+                video_url = str(row.get("video_url") or "https://www.douyin.com/video/{}".format(aweme_id))
+                for column, value in enumerate([
+                    str(row_index + 1), aweme_id, video_url, labels.get(status, status),
+                    str(row.get("comment_count") or 0),
+                ]):
+                    item = QTableWidgetItem(value)
+                    if column == 3:
+                        item.setToolTip(str(row.get("error_message") or labels.get(status, status)))
+                    if column == 1:
+                        item.setData(Qt.ItemDataRole.UserRole, aweme_id)
+                    if column == 2:
+                        item.setToolTip("双击在浏览器中打开\n" + video_url)
+                    self.queue_table.setItem(row_index, column, item)
+        finally:
+            self.queue_table.setUpdatesEnabled(True)
         target_row = next(
             (index for index, row in enumerate(rows) if row.get("aweme_id") == selected),
             0 if rows else -1,
@@ -644,7 +653,13 @@ class CommentCollectionPage(QWidget):
         queued = self.queue_table.rowCount()
         self.header_pill.set_text("已采 {} 条 · 队列 {}".format(total, queued))
         shown = self.result_table.rowCount()
-        self.result_filter_badge.set_text("筛选后 {} 条".format(shown))
+        full = len(getattr(self, "_visible_rows", []) or [])
+        if full > shown:
+            self.result_filter_badge.set_text(
+                "筛选后 {} 条 · 已显示前 {} 条".format(full, shown)
+            )
+        else:
+            self.result_filter_badge.set_text("筛选后 {} 条".format(shown))
 
     def _apply_action_icons(self) -> None:
         """按 B 给采集参数行补线性图标，颜色跟随主题。"""
@@ -903,12 +918,17 @@ class CommentCollectionPage(QWidget):
         # 表格当前可见的行（= 筛选后的结果）。右键「推送当前结果」和导出都以它为准，
         # 序号也按这里的顺序从 1 连续编号：筛选后应该看到 1、2、3，而不是原来的 1、5、9。
         self._visible_rows = rows
-        self.result_table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
-            self._fill_row(row_index, row, row_index + 1)
-            self._rendered_keys.add(key)
-            self._row_index_by_key[key] = row_index
+        display_rows = rows[:MAX_RENDER_ROWS]
+        self.result_table.setUpdatesEnabled(False)
+        try:
+            self.result_table.setRowCount(len(display_rows))
+            for row_index, row in enumerate(display_rows):
+                key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+                self._fill_row(row_index, row, row_index + 1)
+                self._rendered_keys.add(key)
+                self._row_index_by_key[key] = row_index
+        finally:
+            self.result_table.setUpdatesEnabled(True)
         self._update_header_pill()
 
     def _fill_row(self, row_index: int, row: Dict[str, object], sequence: object) -> None:
@@ -999,12 +1019,19 @@ class CommentCollectionPage(QWidget):
 
         if new_rows:
             base = self.result_table.rowCount()
-            self.result_table.setRowCount(base + len(new_rows))
-            for offset, row in enumerate(new_rows):
-                key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
-                self._fill_row(base + offset, row, base + offset + 1)
-                self._rendered_keys.add(key)
-                self._row_index_by_key[key] = base + offset
+            room = MAX_RENDER_ROWS - base
+            if room > 0:
+                appendable = new_rows[:room]
+                self.result_table.setUpdatesEnabled(False)
+                try:
+                    self.result_table.setRowCount(base + len(appendable))
+                    for offset, row in enumerate(appendable):
+                        key = (str(row.get("aweme_id") or ""), str(row.get("comment_id") or ""))
+                        self._fill_row(base + offset, row, base + offset + 1)
+                        self._rendered_keys.add(key)
+                        self._row_index_by_key[key] = base + offset
+                finally:
+                    self.result_table.setUpdatesEnabled(True)
         return len(new_rows), updated_rows
 
     def append_comments(self, rows: List[Dict[str, object]]) -> int:

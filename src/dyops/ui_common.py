@@ -1587,6 +1587,7 @@ class ConfirmDialog(QDialog):
         message: str = "",
         buttons=None,
         danger: bool = False,
+        align: str = "center",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -1623,8 +1624,13 @@ class ConfirmDialog(QDialog):
         if message:
             message_label = QLabel(message)
             message_label.setObjectName("confirmMessage")
-            message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            message_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft
+                if align == "left"
+                else Qt.AlignmentFlag.AlignCenter
+            )
             message_label.setWordWrap(True)
+            message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             layout.addWidget(message_label)
 
         role_objects = {
@@ -1694,6 +1700,26 @@ def show_confirm_dialog(
     )
     dialog.exec()
     return dialog.result_role() in ("accept", "destructive")
+
+
+def show_info_dialog(
+    parent,
+    title: str,
+    message: str,
+    button_text: str = "知道了",
+) -> None:
+    """无边框信息弹窗：替代 QMessageBox.information（原生标题栏在深色主题下仍是白色）。
+
+    正文左对齐（路径等长文本好读），单个按钮，主题一致。
+    """
+    dialog = ConfirmDialog(
+        parent,
+        title=title,
+        message=message,
+        buttons=[(button_text, "accept")],
+        align="left",
+    )
+    dialog.exec()
 
 
 class NavButton(QPushButton):

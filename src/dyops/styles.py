@@ -1398,11 +1398,12 @@ QStatusBar {
 }
 
 QToolTip {
-    background: #0f172a;
-    color: #f1f5f9;
-    border: 0;
-    border-radius: 6px;
-    padding: 6px 9px;
+    background: #ffffff;
+    color: #1e293b;
+    border: 1px solid #c9d9ec;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
 }
 """
 
@@ -1423,15 +1424,18 @@ def _patch_dark(qss: str) -> str:
         "QTextBrowser#collectionLogOutput {\n"
         "    background: #050a14;",
     )
-    # tooltip：浅色下深底浅字，映射后深底被换，修回
-    qss = qss.replace(
-        "QToolTip {\n    background: #e8f1fd;\n    color: #0a1421;",
-        "QToolTip {\n    background: #0c1e38;\n    color: #e8f1fd;",
-    )
-    qss = qss.replace(
-        "QToolTip {\n    background: #29425f;",
-        "QToolTip {\n    background: #0c1e38;",
-    )
+    # tooltip：浅色真源是白底深字，映射后变成深底浅字已经可用，但底和深色卡片
+    # 太接近，这里显式覆盖成更深的底 + 浅字 + 深边框，保证在深色主题下浮出。
+    qss += """
+QToolTip {
+    background: #0c1e38;
+    color: #e8f1fd;
+    border: 1px solid #33506f;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+}
+"""
     # 未读角标：全局映射会把底 #dc2626 提亮成 #f87171、把白字 #ffffff 变成深字，
     # 结果白字压浅红对比度只有 2.8:1，夜间基本看不清。这里整块定点改回
     # 饱和红底 + 白字（对比度 4.8:1）。放在末尾覆盖，同选择器后者生效。

@@ -345,10 +345,10 @@ class _TaskTable(QWidget):
             return
 
         rows = self._rows
-        # 行高在 34~56 之间自适应，并把整块列表垂直居中：
-        # 卡片被拉高时行距跟着变松，不会挤在顶部、剩一大片空底。
+        # 行高在 34~56 之间自适应；任务从卡片顶部顺延排列，不再垂直居中
+        # （居中会让数据少时上下各空一大块，视觉上像「悬在半空」）。
         row_h = max(34.0, min(56.0, height / max(1, len(rows))))
-        offset = max(2.0, (height - row_h * len(rows)) / 2.0)
+        offset = 6.0
         metrics = QFontMetrics(body_font)
         for index, (keywords, status, total, created) in enumerate(rows):
             top = offset + index * row_h
@@ -1352,7 +1352,7 @@ class OverviewPage(QWidget):
                 else theme.color("text")
             )
             label.setStyleSheet(
-                "background:transparent;color:%s;font-size:17px;font-weight:600;"
+                "background:transparent;color:%s;font-size:15px;font-weight:600;"
                 % color
             )
         for label in self._backup_captions.values():

@@ -76,6 +76,7 @@ from .ui_common import (
     line_icon,
     show_confirm_dialog,
     show_floating_toast,
+    show_info_dialog,
     NAVIGATION_ICONS,
     style_menu,
 )
@@ -2124,7 +2125,7 @@ class MainWindow(QMainWindow):
             counts.get("comments", 0),
             counts.get("private_message_attempts", 0),
         )
-        QMessageBox.information(self, "备份完成", message)
+        show_info_dialog(self, "备份完成", message)
         show_floating_toast(self.overview_page, "数据备份已导出", "success")
 
     def import_data_backup(self) -> None:
@@ -2172,7 +2173,7 @@ class MainWindow(QMainWindow):
             self._show_warning("恢复失败", detail)
             return
         previous = result.get("previous_database") or ""
-        QMessageBox.information(
+        show_info_dialog(
             self,
             "恢复完成",
             "已恢复 {} 个账号的数据与配置{}。\n\n"
