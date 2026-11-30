@@ -141,6 +141,40 @@ def _mix(base: QColor, tint: QColor, amount: float) -> QColor:
     )
 
 
+class _ElidedLabel(QLabel):
+    """单行文本标签：可用宽度不够时用省略号截断，悬停仍能看全文。
+
+    用在备份卡的路径行——完整路径往往很长，直接平铺会把同行的按钮挤掉，
+    所以按实际可用宽度省略号截断，完整路径交给 tooltip。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full_text = ""
+        # Ignored 让布局在按钮需要空间时压缩本标签，而不是反向撑大。
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+
+    @property
+    def full_text(self) -> str:
+        return self._full_text
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        self._full_text = str(text)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        super().setText(
+            self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width() - 2)
+            )
+        )
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_elide()
+
+
 class _Card(QFrame):
     """B · 雾面白昼卡片容器：半透明底 + 顶部高光 + 主题阴影，自绘。
 
@@ -777,7 +811,9 @@ class OverviewPage(QWidget):
         tasks_layout = QVBoxLayout(tasks_card)
         tasks_layout.setContentsMargins(16, 12, 16, 12)
         tasks_layout.setSpacing(6)
-        tasks_layout.addLayout(self._card_head("最近采集任务", "最近 5 次", "list"))
+        tasks_layout.addLayout(
+            self._card_head("最近采集任务", "最近 %d 条" % MAX_RECENT_TASKS, "list")
+        )
         self._task_table = _TaskTable()
         tasks_layout.addWidget(self._task_table)
         row.addWidget(tasks_card, 5)
@@ -876,20 +912,23 @@ class OverviewPage(QWidget):
             self._backup_captions[key] = label
         layout.addLayout(metrics)
 
-        # 分隔线：把指标区和「明细 + 文件 + 操作」区分开
-        self._backup_sep = QFrame()
-        self._backup_sep.setFixedHeight(1)
-        layout.addWidget(self._backup_sep)
-
-        # 分表明细
+        # 分表明细：收进一个浅色 info 条，兼作指标区与操作区的视觉分隔，
+        # 让「视频 / 评论 / 私信 / 养号」从一行灰字变成一个清晰的信息块。
+        self._backup_detail_bar = QFrame()
+        self._backup_detail_bar.setObjectName("backupDetailBar")
+        detail_layout = QHBoxLayout(self._backup_detail_bar)
+        detail_layout.setContentsMargins(10, 5, 10, 5)
+        detail_layout.setSpacing(0)
         self.backup_detail_label = QLabel("还没有备份过")
-        layout.addWidget(self.backup_detail_label)
+        detail_layout.addWidget(self.backup_detail_label)
+        detail_layout.addStretch(1)
+        layout.addWidget(self._backup_detail_bar)
 
         # 底行：文件名在左，两个按钮在右
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(8)
-        self.backup_path_label = QLabel("")
+        self.backup_path_label = _ElidedLabel()
         footer.addWidget(self.backup_path_label, 1)
         self.backup_btn = QPushButton("备份数据")
         self.backup_btn.setObjectName("dataActionButton")
@@ -1147,32 +1186,48 @@ class OverviewPage(QWidget):
             )
         )
 
-        # 备份/恢复是次要动作：描边按钮，不与「检查更新」抢视觉重心。
-        # 按钮配色在 _apply_backup_labels 里按状态重上，这里只补默认态。
+        # 备份/恢复按钮的默认态；强调配色在 _apply_backup_labels 里按状态重上。
+        self._style_data_button(self.backup_btn, primary=True)
         self._style_data_button(self.restore_btn)
-        self._style_data_button(self.backup_btn)
         self._backup_tone = None
 
-    def _style_data_button(self, button: QPushButton) -> None:
-        """备份/恢复共用的描边样式：次要动作，不抢视觉重心。"""
+    def _style_data_button(self, button: QPushButton, primary: bool = False) -> None:
+        """备份/恢复按钮样式。「备份数据」是日常主动作用实心主按钮，
+        「恢复数据」是低频被动作用描边次按钮，一眼分清主次。"""
         accent = theme.color("accent")
         accent_soft = theme.color("accent_soft")
-        button.setStyleSheet(
-            "QPushButton#dataActionButton{background:transparent;color:%s;"
-            "border:1px solid %s;border-radius:9px;font-size:12px;padding:0 12px;}"
-            "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
-            "QPushButton#dataActionButton:pressed{background:%s;}"
-            "QPushButton#dataActionButton:disabled{color:%s;border-color:%s;}"
-            % (
-                theme.color("text"),
-                theme.color("card_border"),
-                accent_soft,
-                accent,
-                accent_soft,
-                theme.color("muted"),
-                theme.color("card_border"),
+        if primary:
+            hover = QColor(accent).darker(108).name()
+            pressed = QColor(accent).darker(122).name()
+            button.setStyleSheet(
+                "QPushButton#dataActionButton{background:%s;color:#ffffff;"
+                "border:1px solid %s;border-radius:9px;font-size:12px;"
+                "font-weight:600;padding:0 12px;}"
+                "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
+                "QPushButton#dataActionButton:pressed{background:%s;}"
+                "QPushButton#dataActionButton:disabled{background:%s;color:%s;border-color:%s;}"
+                % (
+                    accent, accent, hover, hover, pressed,
+                    accent_soft, theme.color("muted"), theme.color("card_border"),
+                )
             )
-        )
+        else:
+            button.setStyleSheet(
+                "QPushButton#dataActionButton{background:transparent;color:%s;"
+                "border:1px solid %s;border-radius:9px;font-size:12px;padding:0 12px;}"
+                "QPushButton#dataActionButton:hover{background:%s;border-color:%s;}"
+                "QPushButton#dataActionButton:pressed{background:%s;}"
+                "QPushButton#dataActionButton:disabled{color:%s;border-color:%s;}"
+                % (
+                    theme.color("text"),
+                    theme.color("card_border"),
+                    accent_soft,
+                    accent,
+                    accent_soft,
+                    theme.color("muted"),
+                    theme.color("card_border"),
+                )
+            )
 
     def refresh_theme(self) -> None:
         self._apply_theme()
@@ -1262,7 +1317,7 @@ class OverviewPage(QWidget):
                 label.setText(text)
         if self.backup_detail_label.text() != snapshot["detail"]:
             self.backup_detail_label.setText(snapshot["detail"])
-        if self.backup_path_label.text() != snapshot["path"]:
+        if self.backup_path_label.full_text != snapshot["path"]:
             self.backup_path_label.setText(snapshot["path"])
         tip = snapshot["tip"]
         if self.backup_path_label.toolTip() != tip:
@@ -1276,7 +1331,8 @@ class OverviewPage(QWidget):
             self._backup_tone = tone
 
     def _apply_backup_labels(self, tone: str) -> None:
-        """备份卡配色：状态胶囊按语义换语气，四列数值统一正文色。
+        """备份卡配色：状态胶囊按语义换语气，四列数值统一正文色、
+        「待备份新增」在有待备份时用强调色；明细收进浅色 info 条。
 
         主题切换后靠 refresh_backup_state(force=True) 再走一遍（缓存签名挡住
         了重复刷新，这里不能省）。
@@ -1287,26 +1343,33 @@ class OverviewPage(QWidget):
         self.backup_state_pill.set_tone(pill_tone)
         self.backup_state_pill.refresh_theme()
         subtext = theme.color("subtext")
-        muted = theme.color("muted")
         for key, label in self._backup_values.items():
+            # 「待备份新增」在有待备份时用强调色，其余三列统一正文色，
+            # 让用户一眼定位「还要不要再备一份」这个关键数字。
+            color = (
+                theme.color("accent")
+                if key == "new" and tone == "accent"
+                else theme.color("text")
+            )
             label.setStyleSheet(
                 "background:transparent;color:%s;font-size:17px;font-weight:600;"
-                % theme.color("text")
+                % color
             )
         for label in self._backup_captions.values():
             label.setStyleSheet(
                 "background:transparent;color:%s;font-size:11px;" % subtext
             )
-        self._backup_sep.setStyleSheet(
-            "background:%s;border:none;" % theme.color("card_border")
+        self._backup_detail_bar.setStyleSheet(
+            "QFrame#backupDetailBar{background:%s;border:none;border-radius:8px;}"
+            % theme.color("accent_soft")
         )
         self.backup_detail_label.setStyleSheet(
-            "background:transparent;color:%s;font-size:11px;" % muted
+            "background:transparent;color:%s;font-size:11px;" % subtext
         )
         self.backup_path_label.setStyleSheet(
             "background:transparent;color:%s;font-size:11px;" % subtext
         )
-        self._style_data_button(self.backup_btn)
+        self._style_data_button(self.backup_btn, primary=True)
         self._style_data_button(self.restore_btn)
 
     def _compute_backup_state(self) -> dict:
@@ -1386,9 +1449,9 @@ class OverviewPage(QWidget):
         else:
             tips.append("数据有减少（删过记录），可以重新备份")
 
-        name = Path(last_path).name if last_path else ""
-        if name and not exists:
-            name += "（文件已不存在）"
+        # 有备份就显示完整路径（超长省略号截断，tooltip 看全量）；
+        # 文件是否还在由 tooltip 提示，不再拼进路径文字里，避免路径更长。
+        path_text = last_path or ""
         return {
             "state": state,
             "tone": tone,
@@ -1397,7 +1460,7 @@ class OverviewPage(QWidget):
             "total": _compact_number(total_now),
             "size": _compact_size(last_size),
             "detail": detail,
-            "path": name,
+            "path": path_text,
             "tip": "\n".join(tips),
         }
 
