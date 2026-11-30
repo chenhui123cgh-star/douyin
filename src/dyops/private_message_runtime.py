@@ -108,6 +108,10 @@ class PrivateMessageRunner:
     STALL_RETRY_DELAY = 5.0
     # 结束浏览器后等多久发送线程还没返回，就判定「杀进程也解不开」，直接停任务。
     SEND_STALL_KILL_SECONDS = 60.0
+    # 每发送这么多条就换一次私信页面（只换 page，context 保留，登录态不变）。
+    # 实测不换页时单个渲染进程不到 2 小时涨到 504MB，页面吃到内存上限后
+    # 「打开目标主页」会慢到 8 分钟不返回。50 条约相当于 1 小时的发送量。
+    PAGE_RECYCLE_EVERY = 50
     # 看门狗多久检查一次。
     STALL_CHECK_INTERVAL = 10.0
 
@@ -204,8 +208,14 @@ class PrivateMessageRunner:
         2026-11-25 事故：上一版按「chrome.exe + --headless=new + playwright」全局匹配，
         把同机自动回复/养号用的浏览器一起杀了 —— 它们和私信用的是同一个 exe、
         同样的 --headless=new，命令行完全一样，路径上区分不出来。现在启动时给
-        自己打 `--dyops-instance=<tag>`（实测只出现在主进程命令行），这里只按
-        这个 tag 匹配，杀不到别人的浏览器。
+        自己打 `--dyops-instance=<tag>`，这里只按这个 tag 定位主进程。
+
+        2026-11-30 修复：标记只出现在**主进程**命令行，GPU/渲染/网络等子进程一个
+        都不带（实测某实例 14 个进程里只有 1 个命中）。上一版直接对命中项
+        Stop-Process，等于只杀主进程，子进程失去父进程后继续驻留：账号 04:04 的
+        旧浏览器被杀后，仍有 3 个 crashpad/renderer/utility 进程挂在临时目录下不退。
+        改为先按标记取主进程 PID，再 `taskkill /F /T` 结束整棵进程树，并在杀完后
+        复查是否清空，避免「杀了等于没杀还谎报成功」。
         """
         tag = str(getattr(self.transport, "instance_tag", "") or "").strip()
         if not tag:
@@ -216,20 +226,43 @@ class PrivateMessageRunner:
             return False
         if progress:
             progress("正在结束本次任务的浏览器进程，以打断卡住的发送调用…")
+        # /T 必须带：子进程不带标记，只有沿着父进程树才能一并结束。
+        # taskkill 返回后进程并不会立刻从 Win32_Process 里消失（实测 0.9 秒后仍能
+        # 查到 1 个），一次性复查会把「已经杀干净」误报成残留。改成最多等 4 秒轮询。
         script = (
-            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-            "Where-Object { $_.CommandLine -like '*--dyops-instance=" + tag + "*' } | "
-            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            "$marker = '*--dyops-instance=" + tag + "*'; "
+            "$mains = @(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            "Where-Object { $_.CommandLine -like $marker } | "
+            "Select-Object -ExpandProperty ProcessId); "
+            "foreach ($p in $mains) { & taskkill.exe /F /T /PID $p 2>&1 | Out-Null }; "
+            "$left = @(); "
+            "for ($i = 0; $i -lt 10; $i++) { "
+            "  Start-Sleep -Milliseconds 400; "
+            "  $left = @(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            "  Where-Object { $_.CommandLine -like $marker }); "
+            "  if ($left.Count -eq 0) { break } "
+            "}; "
+            "if ($left.Count -eq 0) { 'CLEARED' } else { 'LEFT=' + $left.Count }"
         )
         try:
-            subprocess.run(
+            result = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, timeout=40,
+                capture_output=True, timeout=60,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception:  # noqa: BLE001 - 杀不掉也要让看门狗正常退出
             return False
-        return True
+        output = ""
+        try:
+            output = (result.stdout or b"").decode("utf-8", "ignore").strip()
+        except Exception:  # noqa: BLE001 - 取不到输出就按未清空处理
+            output = ""
+        if "CLEARED" in output:
+            return True
+        # 没清空：主线程仍会尝试重启，但把实情写进日志，别让人以为已经处理干净。
+        if progress:
+            progress("浏览器进程未能全部结束（{}），仍尝试重启".format(output or "无输出"))
+        return False
 
     def _dump_stall(self, idle: float) -> str:
         """把卡死现场交给传输层落盘；取不到就返回空串，绝不影响解卡流程。"""
@@ -397,6 +430,18 @@ class PrivateMessageRunner:
                     if sender_id != last_sender_id:
                         last_sender_id = sender_id
                         progress("当前使用账号：{}".format(self._account_display(sender_id)))
+                    # 长任务里私信页的渲染内存只增不减（实测 2 小时 504MB），定期换页
+                    # 把它收回。此时上一条已经发完，换页不会打断任何进行中的调用；
+                    # context 保留，登录态与身份校验都不受影响。
+                    if (
+                        index
+                        and sender_id
+                        and sender_id not in disabled_accounts
+                        and index % self.PAGE_RECYCLE_EVERY == 0
+                    ):
+                        recycler = getattr(self.transport, "recycle_page", None)
+                        if callable(recycler) and recycler(sender_id):
+                            progress("已回收私信页面，释放渲染内存（累计处理 {} 条）".format(index))
                     if sender_id in disabled_accounts:
                         progress("跳过（发送账号已失效，待重新分配）：{}".format(label))
                         continue

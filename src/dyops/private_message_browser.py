@@ -539,6 +539,33 @@ class PrivateMessageBrowserTransport(MessageVerificationMixin):
         self._verified_accounts.add(account.id)
         return (context, page), None
 
+    def recycle_page(self, account_id: str) -> bool:
+        """换掉某个账号的 page，但保留 context（登录态不丢）。
+
+        抖音私信页反复导航到不同目标主页，渲染进程内存只增不减：实测一个实例
+        跑了不到 2 小时，单个 renderer 涨到 504MB、另一个 226MB，而同期两路
+        自动回复实例合计只有 155MB。内存被页面吃满后 Chrome 会慢到「打开目标
+        主页」8 分钟不返回，看门狗只能靠杀浏览器解卡。
+        这里只关页面不关 context：Cookie/storage 都挂在 context 上，换页后仍是
+        同一登录态，不需要重新扫码；`_verified_accounts` 也保留，不用再验身份。
+        """
+        session = self._contexts.get(account_id)
+        if not session:
+            return False
+        context, page = session
+        try:
+            if page is not None and not page.is_closed():
+                page.close()
+        except Exception:  # noqa: BLE001 - 页面已随进程消失，继续换新页
+            pass
+        try:
+            new_page = context.new_page()
+        except Exception:  # noqa: BLE001 - context 也坏了，交给下次 _new_session 重建
+            self._contexts.pop(account_id, None)
+            return False
+        self._contexts[account_id] = (context, new_page)
+        return True
+
     def _prove_identity(self, context, page, expected, stop, pause):
         """(profile, source) for the signed-in account; source explains a miss.
 
