@@ -40,7 +40,9 @@ CARD_LINES = 3
 # 实时画面刷新间隔：再快人眼也看不出差别，主线程却要多解码几次。
 FRAME_REFRESH_MS = 100
 # 卡片刷新合并间隔：突发日志时不要每来一行就重排一次布局。
-FLUSH_INTERVAL_MS = 150
+# 150ms 时实测一次重排三张卡要 60ms 上下（占主线程约四成），放到 250ms 后
+# 触发次数少四成、日志仍然看着是实时的。只在有隐藏时会被整段跳过。
+FLUSH_INTERVAL_MS = 250
 
 
 # 主题/窗口设置共用同一个 QSettings 作用域，大屏的「看当前 / 看全部」也存这里。
@@ -1041,6 +1043,9 @@ class DashboardPage(QFrame):
 
     def _flush_frames(self) -> None:
         pending, self._pending_frames = self._pending_frames, {}
+        # 隐藏时不启动解码：线程池解出来的图没人看，纯耗 CPU 和 IO。
+        if not self.isVisible():
+            return
         if not self._show_frames or not self._preview_key:
             return
         if not self._running.get(self._preview_key):
@@ -1215,6 +1220,9 @@ class DashboardPage(QFrame):
             self._uptime_timer.stop()
 
     def _tick_uptime(self) -> None:
+        # 隐藏时连时长都不刷：每条 started_at 都要改一次文字，白占主线程。
+        if not self.isVisible():
+            return
         now = time.monotonic()
         for key, started in list(self._started_at.items()):
             card = self._cards.get(key)
@@ -1430,6 +1438,11 @@ class DashboardPage(QFrame):
 
     def _flush_cards(self) -> None:
         keys, self._pending = self._pending, []
+        # 不在前台就不重建界面：这套刷新由日志驱动，隐藏时照样每 150ms
+        # 重排所有卡片，切到别的页面还在抢主线程（实测三张卡一次几十毫秒）。
+        # 隐藏期间的日志不会丢——showEvent 会按总线历史整块重灌。
+        if not self.isVisible():
+            return
         for key in keys:
             card = self._cards.get(key)
             if card is not None:
