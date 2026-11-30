@@ -3,9 +3,9 @@
 用法（项目根目录）：
     python tools\\make_sfx.py
 
-产物：dist_nuitka\\抖鲸私信助手.exe
+产物：dist_nuitka\\AI客信通.exe
 原理：tools\\launcher.exe + 压缩后的 run_app.dist（排除 data）拼接成一个文件，
-      首次运行由 launcher 解压到 %LOCALAPPDATA%\\抖鲸私信助手\\app 再启动。
+      首次运行由 launcher 解压到 %LOCALAPPDATA%\\AI客信通\\app 再启动。
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "dist_nuitka" / "run_app.dist"
 LAUNCHER = ROOT / "tools" / "launcher.exe"
-OUT = ROOT / "dist_nuitka" / "抖鲸私信助手.exe"
+OUT = ROOT / "dist_nuitka" / "AI客信通.exe"
 PAYLOAD = ROOT / "dist_nuitka" / "_payload.zip"
 SKIP_DIRS = {"data"}
 # 未加壳版和加壳工程只用于重新加壳，不进分发包。
