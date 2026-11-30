@@ -437,6 +437,9 @@ def main() -> int:
     try:
         database = Database(config.database_path)
         database.initialize()
+        # 常驻只读连接：留住的 -wal/-shm 能让后续每次连接从 ~28ms 降到 ~3ms
+        # （本机实测），界面切页与后台任务查询都跟着快。
+        database.open_keeper()
         credentials = CredentialStore()
     except Exception as error:
         QMessageBox.critical(

@@ -271,6 +271,14 @@ def restore_backup(
                     break
                 target.write(chunk)
         os.replace(staging, database_path)
+        # 换库后旧的 WAL 已经没有意义：留着会让 SQLite 拿旧 WAL 去配新库。
+        for suffix in ("-wal", "-shm"):
+            stale = database_path.with_name(database_path.name + suffix)
+            try:
+                if stale.is_file():
+                    stale.unlink()
+            except OSError:
+                pass
 
         note("正在恢复头像与配置…")
         restored_files = 0

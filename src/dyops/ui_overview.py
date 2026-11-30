@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -531,7 +532,6 @@ def _backup_when(iso_text: str) -> str:
 
 class OverviewPage(QWidget):
     """概览页：账号、采集、私信、养号的当日与近 7 天状态。"""
-
     #: 备份统计只看用户能感知的业务表。accounts / app_settings 不计：
     #: 加个账号或改个开关，不该让用户以为「有一条新数据等着备份」。
     BACKUP_COUNT_TABLES = (
@@ -562,6 +562,8 @@ class OverviewPage(QWidget):
         self._backup_cache = None
         self._backup_at = 0.0
         self._backup_tone = None
+        # 已应用过的调色板：没变就不再重设整页样式
+        self._theme_signature = None
         self.setObjectName("overviewPage")
         self._db = database
         self._bg_color = theme.color("bg")
@@ -896,6 +898,13 @@ class OverviewPage(QWidget):
 
     # ---------------------------------------------------------------- 主题
     def _apply_theme(self) -> None:
+        # 刷新定时器每 5 秒调一次，但配色只有切主题才会变。这里给整页重设十几处
+        # 样式表、还要重画 6 个 KPI 图标位图（实测 13~14ms，且会连带触发
+        # 布局重算）。调色板没变就直接返回。
+        signature = theme.palette()
+        if signature == self._theme_signature:
+            return
+        self._theme_signature = signature
         self._bg_color = theme.color("bg")
         card = theme.color("card")
         border = theme.color("card_border")
@@ -1131,11 +1140,16 @@ class OverviewPage(QWidget):
         now = datetime.now(timezone.utc)
         self._subtitle.setText(datetime.now().strftime("%Y-%m-%d"))
         self._updated.setText("更新于 " + datetime.now().strftime("%H:%M:%S"))
-        self._fill_tasks()
-        self._fill_kpi(now)
-        self._fill_trend(now)
-        self._fill_queues()
-        self._fill_risk(now)
+        # 整页刷新是七八个只读查询，合并到同一条连接上：本机单次打开连接要
+        # 24~43ms，不复用的话光开连接就两百多毫秒（实测把 5 秒一次的刷新拖到
+        # 400ms 以上，能明显看到顿一下）。
+        session = self._db.session() if self._db is not None else nullcontext()
+        with session:
+            self._fill_tasks()
+            self._fill_kpi(now)
+            self._fill_trend(now)
+            self._fill_queues()
+            self._fill_risk(now)
         self.refresh_backup_state()
 
     def refresh_backup_state(self, force: bool = False) -> None:

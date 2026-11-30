@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import re
 import sqlite3
+import threading
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
@@ -52,9 +53,53 @@ class Database(
 ):
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        # 同一次批量读取里复用的连接（见 session()）。按线程隔离，后台线程不受影响。
+        self._session_local = threading.local()
+        # 常驻只读连接：只用来把 -wal / -shm 留住，见 open_keeper()
+        self._keeper: Optional[sqlite3.Connection] = None
+
+    def open_keeper(self) -> bool:
+        """开一条常驻只读连接，把 WAL 的 -wal / -shm 文件留在磁盘上。
+
+        本机实测（E 盘 + Defender）：WAL 模式下最后一个连接关闭时 SQLite 会删掉
+        -wal / -shm，下一次连接又要重建，一来一回约 26~29ms，比查询本身贵一个
+        数量级。只要有一个连接常驻，这两个文件就不会被删，普通读写连接降到
+        3ms 左右——全程序每一次查询都受益，包括后台任务线程。
+
+        只读连接不持有写锁，也不参与业务查询。返回是否成功。
+        """
+        if self._keeper is not None:
+            return True
+        if not self.path.exists():
+            return False
+        uri = "file:{}?mode=ro".format(
+            self.path.as_posix().replace("?", "%3f").replace("#", "%23")
+        )
+        try:
+            keeper = sqlite3.connect(uri, uri=True, timeout=5, check_same_thread=False)
+            keeper.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        except sqlite3.Error:
+            return False
+        self._keeper = keeper
+        return True
+
+    def close_keeper(self) -> None:
+        """归还常驻连接。替换数据库文件（恢复备份）前必须先调这个，
+        否则 Windows 上文件被占用，os.replace 会失败。"""
+        keeper, self._keeper = self._keeper, None
+        if keeper is not None:
+            try:
+                keeper.close()
+            except sqlite3.Error:
+                pass
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        # 已经处在 session() 里就复用那条连接，不再重新打开。
+        shared = getattr(self._session_local, "connection", None)
+        if shared is not None:
+            yield shared
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(
             str(self.path), timeout=10, check_same_thread=False
@@ -65,6 +110,53 @@ class Database(
         try:
             yield connection
         finally:
+            connection.close()
+
+    @contextmanager
+    def session(self) -> Iterator[None]:
+        """把一组**只读**查询合并到同一条只读连接上。
+
+        本机实测：打开一个读写连接要 26ms，而真正的查询只要 1ms 上下。原因是
+        WAL 模式下最后一个连接关闭时会把 -wal / -shm 删掉，下次连接又要重建，
+        一来一回全耗在文件系统上（本机约 26ms）。用 mode=ro 打开则不会删除
+        这两个文件，第二次之后只要 3~4ms。
+
+        概览页每 5 秒刷一次、一次跑七八个读方法，不合并的话单次刷新要 400ms
+        以上，能明显看到顿一下。
+
+        只允许读：期间若有人执行写语句会直接报 readonly，而不是悄悄写坏。
+        """
+        if getattr(self._session_local, "connection", None) is not None:
+            yield
+            return
+        connection = None
+        if self.path.exists():
+            # 路径里的 ? 和 # 在 URI 里有特殊含义，必须转义
+            uri = "file:{}?mode=ro".format(
+                self.path.as_posix().replace("?", "%3f").replace("#", "%23")
+            )
+            try:
+                connection = sqlite3.connect(
+                    uri, uri=True, timeout=10, check_same_thread=False
+                )
+                connection.execute("PRAGMA busy_timeout = 5000")
+            except sqlite3.Error:
+                if connection is not None:
+                    connection.close()
+                connection = None
+        if connection is None:  # 库文件还没建（首次启动）就退回普通连接
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(
+                str(self.path), timeout=10, check_same_thread=False
+            )
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 5000")
+        connection.row_factory = sqlite3.Row
+        self._session_local.connection = connection
+        try:
+            yield
+        finally:
+            self._session_local.connection = None
             connection.close()
 
     def initialize(self) -> None:

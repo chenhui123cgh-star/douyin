@@ -2160,6 +2160,8 @@ class MainWindow(QMainWindow):
         ):
             return
         try:
+            # 常驻只读连接会占住 dyops.db，Windows 上 os.replace 会失败
+            self.database.close_keeper()
             result = restore_backup(Path(path), self.database.path)
         except Exception as error:  # noqa: BLE001 - 恢复失败不能污染现场
             detail = str(error).splitlines()[0][:200] if str(error) else error.__class__.__name__

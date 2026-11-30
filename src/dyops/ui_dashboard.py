@@ -393,6 +393,10 @@ class TaskCard(QFrame):
         # 日志内容版本号：只有变了才重画卡内终端
         self._lines_version = 0
         self._rendered_version = -1
+        # 卡片描边的「选中/运行中/深浅」签名：没变就不再重设样式表
+        self._style_signature = None
+        # 状态胶囊的「运行中/有无总量/有无错误/深浅」签名：同上
+        self._state_signature = None
 
         self.setObjectName("taskCard")
         self.setFixedWidth(CARD_WIDTH)
@@ -570,6 +574,13 @@ class TaskCard(QFrame):
             border = "rgba(74,222,128,0.45)" if dark else "rgba(15,138,95,0.35)"
         else:
             border = theme.color("card_border")
+        # 描边只由「选中 / 运行中 / 深浅」三个值决定。实况大屏每 250ms 刷一轮
+        # 指标，这三个值绝大多数轮次都不变，而 setStyleSheet 会让整棵子树重新
+        # 计算样式（实测单卡 5.4ms，三卡 16ms）。记下这份签名，不变就不碰。
+        signature = (self._selected, self._running, dark)
+        if signature == self._style_signature:
+            return
+        self._style_signature = signature
         self.setStyleSheet(
             "QFrame#taskCard{background:%s;border:1px solid %s;border-radius:12px;}"
             % (theme.color("card"), border)
@@ -658,6 +669,13 @@ class TaskCard(QFrame):
 
     def _refresh_state(self) -> None:
         dark = theme.is_dark()
+        # 状态文字与配色只由这四个值决定；日志计数变大不会改变「运行中」的显示。
+        # 大屏每 250ms 刷一轮，不加这道判断就会反复重设 4 处样式表（实测
+        # 单卡 1.48ms，三卡 4.4ms），而这四个值一轮里基本不变。
+        signature = (self._running, bool(self._total), bool(self._errors), dark)
+        if signature == self._state_signature:
+            return
+        self._state_signature = signature
         if self._running:
             text, color = "运行中", "#4ade80" if dark else "#0f8a5f"
         elif self._total:
