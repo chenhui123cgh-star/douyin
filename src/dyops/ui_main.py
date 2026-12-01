@@ -259,10 +259,11 @@ def _center_window(window) -> None:
 
 
 def _restore_window_state(window) -> None:
-    """恢复上次窗口大小/位置；第一次启动直接最大化。
+    """恢复上次窗口位置/大小；没有记录时（第一次启动）在屏幕正中打开。
 
-    早期版本不存几何，Qt 会把窗口摆到屏幕左上角（用户反馈「开在上角」），
-    而 1400x980 在 1366x768 这类屏幕上还会超出可视区，所以首次启动用最大化。
+    只做两件事，不做「每次启动都居中」：用户把窗口挪到哪，下次就在哪。
+    唯一例外是上次的位置完全不在任何屏幕里（换过显示器/拔掉扩展屏），
+    这时拉回主屏居中，否则窗口会找不回来。
     """
     settings = QSettings(_WIN_SETTINGS_ORG, _WIN_SETTINGS_APP)
     restored = False
@@ -274,11 +275,10 @@ def _restore_window_state(window) -> None:
     except Exception:  # noqa: BLE001 - 老版本留下的脏值不该拦住启动
         restored = False
     if not restored:
-        window.setWindowState(window.windowState() | Qt.WindowState.WindowMaximized)
+        _center_window(window)
         return
     maximized = bool(window.windowState() & Qt.WindowState.WindowMaximized)
     if not maximized and not _geometry_on_screen(window):
-        # 换过显示器/拔掉扩展屏：上次的位置已经不在任何屏幕里，拉回主屏居中
         _center_window(window)
 
 
@@ -921,17 +921,23 @@ class MainWindow(QMainWindow):
                 )
 
     def _repolish_all(self) -> None:
-        """强制所有控件按新样式重新计算并重绘。
+        """强制控件按新样式重新计算并重绘。
 
         setStyleSheet 之后，部分子控件不会立刻重绘（尤其带 palette 依赖的），
         表现为「切换了主题但某些区域还是旧颜色，再切一次才对」。
         unpolish/polish 是 Qt 里让样式重新生效的标准做法。
+
+        只处理可见控件：实测主窗口 1608 个控件里只有 135 个可见，
+        遍历全部要 280ms，其中大部分是隐藏页面的控件——它们在下次 show 时
+        Qt 会自己 polish，这里重刷纯属浪费（主题切换因此慢 2 秒）。
         """
         app = QApplication.instance()
         if app is None:
             return
         for widget in app.allWidgets():
             try:
+                if not widget.isVisible():
+                    continue
                 style = widget.style()
                 style.unpolish(widget)
                 style.polish(widget)
@@ -1003,13 +1009,25 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap)
 
     def _apply_theme(self, mode: str) -> None:
-        """应用主题（用户切换时调用）：重设全局样式并刷新组件级颜色。"""
+        """应用主题（用户切换时调用）：先让主窗口立刻换色，再补齐全局样式。
+
+        实测 app.setStyleSheet 会把 1608 个控件全部重新 polish（约 780ms），
+        而窗口级只需约 440ms。所以切换时先给主窗口设样式（含其子对话框），
+        界面立刻变；全局样式推迟一帧再设，供之后新建的无父窗口弹窗继承。
+        """
         theme.set_theme(mode)  # 先持久化，组件级 refresh_theme 读的就是当前主题
         app = QApplication.instance()
+        qss = build_stylesheet(mode)
+        # 切换期间挂起重绘：避免每设一次样式就重画一轮，露出「半新半旧」中间帧
+        self.setUpdatesEnabled(False)
+        try:
+            self.setStyleSheet(qss)
+            self._apply_component_theme()
+        finally:
+            self.setUpdatesEnabled(True)
+            self.update()
         if app is not None:
-            app.setStyleSheet(build_stylesheet(mode))
-        # 组件级颜色统一入口（侧边栏/概览页/下拉弹窗），与启动路径共用
-        self._apply_component_theme()
+            QTimer.singleShot(0, lambda: app.setStyleSheet(qss))
 
     def _toggle_theme(self, _checked: bool = False) -> None:
         mode = theme.LIGHT if theme.is_dark() else theme.DARK

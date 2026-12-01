@@ -42,12 +42,35 @@ RUN_APP_VMP_TEMPLATE = """<?xml version="1.0" encoding="UTF-8" ?>
 """
 # 本机环境限制：「新建文件」要 2~2.5 秒/个（覆盖/读取 0 秒），全新输出目录会让
 # Nuitka 新建 774 个 .c/.o 耗时 1 小时以上。改为复用已有编译目录（覆盖 0 秒），
-# 前提是该目录是同一代码库的完整编译产物。目录缺失时回退到新建，保证不报错。
-_REUSE_DIR = "dist_release_20261201_041657"
-if os.path.isdir(os.path.join(BUILD, _REUSE_DIR, "run_app.build")):
-    OUT_DIR = _REUSE_DIR
+# 前提是该目录是同一代码库的完整编译产物。
+# 原先写死 dist_release_20261201_041657：换机器或清理过该目录后就永远新建，
+# 等于自动放弃复用。改成自动挑选——含 run_app.build 且 .o 最多（同数量取最新）。
+def _pick_reuse_dir():
+    if not os.path.isdir(BUILD):
+        return None
+    best = None
+    for name in os.listdir(BUILD):
+        if not name.startswith("dist_release_"):
+            continue
+        build_dir = os.path.join(BUILD, name, "run_app.build")
+        if not os.path.isdir(build_dir):
+            continue
+        count = 0
+        for _root, _dirs, files in os.walk(build_dir):
+            count += sum(1 for f in files if f.endswith(".o"))
+        mtime = os.path.getmtime(build_dir)
+        if best is None or (count, mtime) > (best[1], best[2]):
+            best = (name, count, mtime)
+    return best
+
+
+_picked = _pick_reuse_dir()
+if _picked:
+    OUT_DIR = _picked[0]
+    REUSE_OBJ_COUNT = _picked[1]
 else:
     OUT_DIR = "dist_release_" + time.strftime("%Y%m%d_%H%M%S")
+    REUSE_OBJ_COUNT = 0
 DIST = os.path.join(BUILD, OUT_DIR, "run_app.dist")
 EXE_NAME = "AI客信通.exe"
 OLD_EXE_NAME = "抖鲸私信助手.exe"
@@ -118,6 +141,9 @@ if not os.path.isdir(MINGW):
 t0 = time.time()
 
 log("=== 第1步 编译 launcher（英文路径，含数据迁移逻辑 + 图标）===")
+log(
+    "    复用编译目录：%s（%d 个 .o，0 表示新建）" % (OUT_DIR, REUSE_OBJ_COUNT)
+)
 os.makedirs(LAUNCHER_SRC, exist_ok=True)
 shutil.copy2(os.path.join(ROOT, "tools", "launcher.py"), os.path.join(LAUNCHER_SRC, "launcher.py"))
 shutil.copy2(os.path.join(ROOT, "tools", "ed25519_pure.py"), os.path.join(LAUNCHER_SRC, "ed25519_pure.py"))

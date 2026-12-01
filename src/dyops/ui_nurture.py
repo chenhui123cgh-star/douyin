@@ -296,6 +296,27 @@ class NurtureConfigDialog(QDialog):
                 inner.addItem(root.takeAt(0))
             scroll.setWidget(holder)
             root.insertWidget(0, scroll)
+
+            # 光有滚动条不够：用户不知道下面还有内容、也不知道能滚。
+            # 没滚到底时常驻一行提示，到底自动消失。
+            hint = QLabel("↓ 下方还有内容，可上下滚动")
+            hint.setObjectName("mutedLabel")
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setVisible(False)
+            root.insertWidget(1, hint)
+            bar = scroll.verticalScrollBar()
+            bar.setStyleSheet(
+                "QScrollBar:vertical{width:10px;background:transparent;}"
+                "QScrollBar::handle:vertical{min-height:28px;border-radius:5px;}"
+            )
+
+            def _sync_scroll_hint(*_args) -> None:
+                hint.setVisible(bar.maximum() > 0 and bar.value() < bar.maximum())
+
+            bar.rangeChanged.connect(_sync_scroll_hint)
+            bar.valueChanged.connect(_sync_scroll_hint)
+            _sync_scroll_hint()
+
             self.setMaximumHeight(max(520, avail_h - 80))
             self.resize(560, min(max(600, avail_h - 120), 860))
 
