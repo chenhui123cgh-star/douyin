@@ -2854,8 +2854,15 @@ class EdgeBrowserService:
         on_phone: Callable[[str, str], int],
         on_result: Optional[Callable[[str, str, str], None]] = None,
         account_id: Optional[str] = None,
+        on_profile: Optional[Callable[[str, str, str, str], None]] = None,
     ) -> PhoneCollectionResult:
-        """Resolve phones for existing comment users without recollecting comments."""
+        """Resolve phones for existing comment users without recollecting comments.
+
+        ``on_profile(sec_uid, nickname, signature, unique_id)`` 是顺带产出：
+        这里本来就要为每个用户请求一次公开资料接口，响应里的简介（signature）
+        不额外花一次请求，直接回填给调用方即可——以前把它丢掉了，于是全量
+        模式采完简介列全空。
+        """
         edge_path = self.require_edge()
         unique_ids = []
         seen = set()
@@ -2881,6 +2888,7 @@ class EdgeBrowserService:
                 def read_profile(sec_uid: str) -> Tuple[str, int, bool, bool]:
                     api_status = 0
                     sources: List[str] = []
+                    details: Dict[str, str] = {}
                     any_ok = False
                     for profile_url in (
                         reference_user_detail_api_url(sec_uid),
@@ -2899,13 +2907,30 @@ class EdgeBrowserService:
                             api_status = int(response.status)
                             if response.ok:
                                 any_ok = True
+                                payload = response.json()
                                 sources.extend(
-                                    profile_phone_sources_from_payload(response.json(), sec_uid)
+                                    profile_phone_sources_from_payload(payload, sec_uid)
                                 )
+                                # 同一份响应里顺带取简介：不额外发请求
+                                candidate = user_details_from_payload(payload, sec_uid)
+                                if len(candidate.get("contact_text", "")) > len(
+                                    details.get("contact_text", "")
+                                ):
+                                    details = candidate
                                 if _extract_phone(*sources):
                                     break
                         except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
                             continue
+
+                    # 只在真的读到简介时回调：没写简介的用户 user_details_from_payload
+                    # 可能因认证标题返回非空，但那个 signature 是空串，回填没有意义。
+                    if details.get("signature") and on_profile:
+                        on_profile(
+                            sec_uid,
+                            details.get("nickname", ""),
+                            details.get("signature", ""),
+                            details.get("unique_id", ""),
+                        )
 
                     phone = _extract_phone(*sources)
                     if phone:

@@ -53,7 +53,11 @@ class NurtureConfigDialogLayoutTests(unittest.TestCase):
 
     def test_wide_enough_for_two_columns(self) -> None:
         dialog = self._make()
-        self.assertGreaterEqual(dialog.width(), 800)
+        # 期望宽度跟着屏幕走：1080p 上 940，窄屏按可用宽度收，最小 700。
+        screen = dialog.screen()
+        area = screen.availableGeometry() if screen is not None else None
+        floor = 700 if area is None else min(940, max(700, area.width() - 60))
+        self.assertGreaterEqual(dialog.width(), floor)
         dialog.close()
 
     def test_no_scrollbar_on_normal_screen(self) -> None:

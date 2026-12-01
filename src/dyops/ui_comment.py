@@ -176,6 +176,10 @@ class CommentCollectionPage(QWidget):
         for column in self._compact_hidden_columns:
             self.result_table.setColumnHidden(column, True)
         self.result_table.verticalHeader().setDefaultSectionSize(28)
+        self.result_table.horizontalHeaderItem(6).setToolTip(
+            "全量模式补采手机号时自动回填；快速模式勾选「采集用户简介」才回填。"
+            "资料里本来就没写简介的账号，这一列为空"
+        )
         self.result_table.horizontalHeaderItem(7).setToolTip(
             "全量模式采集结束后自动读取并回填；快速模式此列为空"
         )
@@ -519,18 +523,19 @@ class CommentCollectionPage(QWidget):
             widget.textChanged.connect(self.apply_filters)
 
     def _sync_signature_option_for_mode(self) -> None:
-        """全量模式下「采集用户简介」必须禁用并强制不勾。
+        """全量模式下「采集用户简介」禁用并强制不勾。
 
-        全量模式本身就走用户资料 + 手机号接口链路，再额外勾简介会让同一批用户被
-        两条链路重复请求；按需求：全量模式下一律不允许勾选，切回快速模式再恢复。
+        全量链路本来就要为每个用户请求一次公开资料（查手机号），简介就在同一份
+        响应里，顺带回填不需要额外请求，所以这个勾选框在全量模式下没有意义；
+        保持禁用，免得用户以为"没勾就没简介"。
         """
         is_full = str(self.collection_mode.currentData() or "") == "full"
         if is_full:
             self.signature_option.setChecked(False)
             self.signature_option.setEnabled(False)
             self.signature_option.setToolTip(
-                "全量模式自带用户资料与手机号接口链路，简介不额外采集（不可勾选）；"
-                "需要按简介筛选请切回快速模式"
+                "全量模式补采手机号时会顺带读取用户资料，简介自动回填，不用勾选；"
+                "真正没写简介的账号这一列仍然为空"
             )
         else:
             self.signature_option.setEnabled(True)

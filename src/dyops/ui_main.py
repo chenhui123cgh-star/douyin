@@ -2518,12 +2518,15 @@ class MainWindow(QMainWindow):
                     if full_mode else "快速模式（一般）"
                 )
             )
-            progress(
-                "采集用户简介：{}。".format(
-                    "是（每批评论用户额外读取资料接口）" if fetch_signature
-                    else "否（只采评论正文，简介列留空）"
+            if full_mode:
+                progress("采集用户简介：是（补采手机号时顺带回填资料里的简介，不额外请求）。")
+            else:
+                progress(
+                    "采集用户简介：{}。".format(
+                        "是（每批评论用户额外读取资料接口）" if fetch_signature
+                        else "否（只采评论正文，简介列留空）"
+                    )
                 )
-            )
             for index, aweme_id in enumerate(video_ids, start=1):
                 if stop.is_set():
                     final_status = "canceled"
@@ -2639,9 +2642,8 @@ class MainWindow(QMainWindow):
                     ))
                     if sec_uids:
                         progress(
-                            "全量模式：按正式版 8.0 接口链路读取 {} 个评论用户手机号...".format(
-                                len(sec_uids)
-                            )
+                            "全量模式：按正式版 8.0 接口链路读取 {} 个评论用户手机号"
+                            "（资料里的简介同时回填）...".format(len(sec_uids))
                         )
 
                         remaining_uids = []
@@ -2673,6 +2675,19 @@ class MainWindow(QMainWindow):
                                 self.comment_batch_saved.emit("")
                             return updated
 
+                        # 全量模式不额外请求资料接口，但补采手机号时本来就要读一遍
+                        # 用户公开资料，响应里带简介就顺手回填（零额外请求）。
+                        def save_full_profile(sec_uid, nickname, signature, unique_id):
+                            updated = self.database.enrich_comments_by_sec_uid(
+                                sec_uid,
+                                nickname=nickname,
+                                profile_signature=signature,
+                                unique_id=unique_id,
+                            )
+                            if updated:
+                                self.comment_batch_saved.emit("")
+                            return updated
+
                         try:
                             phone_result = self.browser_service.collect_user_phones(
                                 storage_state=last_state or storage_state,
@@ -2680,6 +2695,7 @@ class MainWindow(QMainWindow):
                                 stop_event=stop,
                                 progress=progress,
                                 on_phone=save_full_phone,
+                                on_profile=save_full_profile,
                                 # 必须带账号 ID：否则补采手机号时用的是 "default"
                                 # 设备档案，同一账号在评论采集和补采里变成两台不同机器。
                                 account_id=account.id,
