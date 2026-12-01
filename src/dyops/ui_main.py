@@ -258,6 +258,17 @@ def _center_window(window) -> None:
     window.move(area.center() - window.rect().center())
 
 
+def _point_on_screen(x: int, y: int) -> bool:
+    """这个坐标是否落在某个屏幕内（换过显示器时旧坐标会失效）。"""
+    try:
+        for screen in QApplication.screens():
+            if screen.availableGeometry().contains(x, y):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def _restore_window_state(window) -> None:
     """恢复上次窗口位置/大小；没有记录时（第一次启动）在屏幕正中打开。
 
@@ -278,7 +289,20 @@ def _restore_window_state(window) -> None:
         _center_window(window)
         return
     maximized = bool(window.windowState() & Qt.WindowState.WindowMaximized)
-    if not maximized and not _geometry_on_screen(window):
+    if maximized:
+        return
+    # restoreGeometry 会按窗口边框做补偿，实测无边框窗口会偏移几个像素
+    # （80,60 → 80,51）。这里用存下来的坐标再对齐一次，保证原位。
+    try:
+        pos = settings.value("window_pos")
+        if pos is not None:
+            x, y = int(pos[0]), int(pos[1])
+            if _point_on_screen(x, y):
+                window.move(x, y)
+                return
+    except Exception:  # noqa: BLE001 - 老格式没有这个键，忽略即可
+        pass
+    if not _geometry_on_screen(window):
         _center_window(window)
 
 
@@ -287,6 +311,9 @@ def _save_window_state(window) -> None:
     try:
         # saveGeometry 自带最大化/普通态标记，restoreGeometry 会一并还原
         settings.setValue("window_geometry", window.saveGeometry())
+        # 位置单独存一份：restoreGeometry 会做边框补偿，无边框窗口会偏几像素
+        pos = window.pos()
+        settings.setValue("window_pos", [pos.x(), pos.y()])
     except Exception:  # noqa: BLE001 - 存不下只是下次回默认，不该影响退出
         pass
 
