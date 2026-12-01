@@ -241,15 +241,6 @@ _WIN_SETTINGS_ORG = "LocalTools"
 _WIN_SETTINGS_APP = "DataOperationsConsole"
 
 
-def _geometry_on_screen(window) -> bool:
-    """窗口当前位置是否还落在某个屏幕里（换过显示器/拔掉扩展屏时会不在）。"""
-    try:
-        frame = window.frameGeometry()
-        return any(s.availableGeometry().intersects(frame) for s in QApplication.screens())
-    except Exception:  # noqa: BLE001 - 取不到就当作不在屏幕内，走居中兜底
-        return False
-
-
 def _center_window(window) -> None:
     screen = QApplication.primaryScreen()
     if screen is None:
@@ -258,23 +249,12 @@ def _center_window(window) -> None:
     window.move(area.center() - window.rect().center())
 
 
-def _point_on_screen(x: int, y: int) -> bool:
-    """这个坐标是否落在某个屏幕内（换过显示器时旧坐标会失效）。"""
-    try:
-        for screen in QApplication.screens():
-            if screen.availableGeometry().contains(x, y):
-                return True
-    except Exception:  # noqa: BLE001
-        return False
-    return False
-
-
 def _restore_window_state(window) -> None:
-    """恢复上次窗口位置/大小；没有记录时（第一次启动）在屏幕正中打开。
+    """恢复上次窗口位置/大小；没有记录时（第一次启动）居中打开。
 
-    只做两件事，不做「每次启动都居中」：用户把窗口挪到哪，下次就在哪。
-    唯一例外是上次的位置完全不在任何屏幕里（换过显示器/拔掉扩展屏），
-    这时拉回主屏居中，否则窗口会找不回来。
+    规则只有一条：用户把窗口挪到哪，下次就在哪。不做任何「自动拉回」——
+    挪到副屏、挪到屏幕边缘、挪到只剩一条边，都按用户的意思还原，绝不
+    自作主张居中。只有从来没存过位置（真第一次启动）才居中。
     """
     settings = QSettings(_WIN_SETTINGS_ORG, _WIN_SETTINGS_APP)
     restored = False
@@ -288,22 +268,16 @@ def _restore_window_state(window) -> None:
     if not restored:
         _center_window(window)
         return
-    maximized = bool(window.windowState() & Qt.WindowState.WindowMaximized)
-    if maximized:
+    if window.windowState() & Qt.WindowState.WindowMaximized:
         return
     # restoreGeometry 会按窗口边框做补偿，实测无边框窗口会偏移几个像素
     # （80,60 → 80,51）。这里用存下来的坐标再对齐一次，保证原位。
     try:
         pos = settings.value("window_pos")
         if pos is not None:
-            x, y = int(pos[0]), int(pos[1])
-            if _point_on_screen(x, y):
-                window.move(x, y)
-                return
-    except Exception:  # noqa: BLE001 - 老格式没有这个键，忽略即可
+            window.move(int(pos[0]), int(pos[1]))
+    except Exception:  # noqa: BLE001 - 老格式没有这个键，restoreGeometry 的结果就够用
         pass
-    if not _geometry_on_screen(window):
-        _center_window(window)
 
 
 def _save_window_state(window) -> None:
@@ -314,6 +288,9 @@ def _save_window_state(window) -> None:
         # 位置单独存一份：restoreGeometry 会做边框补偿，无边框窗口会偏几像素
         pos = window.pos()
         settings.setValue("window_pos", [pos.x(), pos.y()])
+        # 必须显式落盘一次：Windows 注册表后端是即写的，但换成 ini 等其它后端
+        # 时 QSettings 有缓冲，而退出走 os._exit(0)，不会给析构写盘的机会。
+        settings.sync()
     except Exception:  # noqa: BLE001 - 存不下只是下次回默认，不该影响退出
         pass
 
@@ -4225,6 +4202,9 @@ class MainWindow(QMainWindow):
                 worker.request_stop()
 
         # 先把窗口和托盘撤掉：用户点完立刻看到程序消失，不用等线程收尾
+        # 记位置要在 hide 之前：退出路径不走 _hide_to_tray，不存的话下次启动
+        # 又会回到居中（用户挪过的位置白挪）。
+        _save_window_state(self)
         if self._tray_icon is not None:
             self._tray_icon.hide()
         self.hide()
@@ -4368,8 +4348,9 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        # 首次显示前恢复上次窗口位置/大小；首次启动直接最大化。
-        # 放在这里而不是 __init__：设窗口状态会触发 changeEvent，那时标题栏还没建。
+        # 首次显示前恢复上次窗口位置/大小；没有记录（第一次启动）就居中，
+        # 不最大化。放在这里而不是 __init__：设窗口状态会触发 changeEvent，
+        # 那时标题栏还没建。
         if not getattr(self, "_window_state_restored", True):
             self._window_state_restored = True
             _restore_window_state(self)
@@ -4407,6 +4388,7 @@ class MainWindow(QMainWindow):
                 return
         if self._tray_icon is not None:
             self._tray_icon.hide()
+        _save_window_state(self)
         # 释放消息聚合里嵌入的 Chromium 进程，绝不留孤儿
         try:
             self.message_center_page.shutdown()

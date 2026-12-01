@@ -92,12 +92,14 @@ class NurtureConfigDialog(QDialog):
     def __init__(self, account_name: str, config: Dict[str, object], parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("养号配置 · {}".format(account_name))
-        self.setMinimumWidth(540)
         config = normalize_nurture_config(config)
 
+        # 原来单列竖排要 860px 高，1366x768 的机器上「保存」直接被顶到屏幕外，
+        # 得靠滚动条才点得到。现在改左右两列：左边「刷什么」，右边「怎么刷」，
+        # 一屏看完，正常屏幕不再出现滚动条。
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         title = QLabel("养号配置")
         title.setObjectName("dialogTitle")
@@ -106,27 +108,32 @@ class NurtureConfigDialog(QDialog):
         hint.setObjectName("mutedLabel")
         root.addWidget(hint)
 
-        mode_box = QVBoxLayout()
-        mode_box.setContentsMargins(0, 0, 0, 0)
-        mode_box.setSpacing(4)
-        mode_box.addWidget(_field_label("养号模式"))
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(26)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(9)
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(9)
+
         self.mode_combo = QComboBox()
         self.mode_combo.addItem(NURTURE_MODE_LABELS[NURTURE_MODE_RECOMMEND], NURTURE_MODE_RECOMMEND)
         self.mode_combo.addItem(NURTURE_MODE_LABELS[NURTURE_MODE_KEYWORD], NURTURE_MODE_KEYWORD)
         index = max(0, self.mode_combo.findData(str(config["mode"])))
         self.mode_combo.setCurrentIndex(index)
         self.mode_combo.currentIndexChanged.connect(self._sync_mode_ui)
-        mode_box.addWidget(self.mode_combo)
-        root.addLayout(mode_box)
+        left_col.addWidget(_field("养号模式", self.mode_combo))
 
         self.keywords_input = QPlainTextEdit()
-        self.keywords_input.setFixedHeight(72)
+        self.keywords_input.setFixedHeight(64)
         self.keywords_input.setPlaceholderText("刷视频关键词，一行一个，例如：\n宠物\n美食\n旅行")
         self.keywords_input.setPlainText(str(config["keywords"] or ""))
         self.keywords_field = _field("关键词（关键词模式必填，一行一个）", self.keywords_input)
-        root.addWidget(self.keywords_field)
+        left_col.addWidget(self.keywords_field)
 
-        root.addWidget(_section_label("互动筛选（低于数量的直接跳过）"))
+        left_col.addWidget(_section_label("互动筛选（低于数量的直接跳过）"))
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
         self.min_like_spin = QSpinBox()
@@ -141,34 +148,56 @@ class NurtureConfigDialog(QDialog):
         self.min_comment_spin.setSpecialValueText("不限")
         self.min_comment_spin.setValue(int(config["min_comment_count"]))
         self.min_comment_spin.setToolTip("评论数低于该值的视频不点赞/评论/收藏；0 为不限")
-        filter_row.addWidget(_field("最低点赞数", self.min_like_spin))
-        filter_row.addWidget(_field("最低评论数", self.min_comment_spin))
-        root.addLayout(filter_row)
+        filter_row.addWidget(_field("最低点赞数", self.min_like_spin), 1)
+        filter_row.addWidget(_field("最低评论数", self.min_comment_spin), 1)
+        left_col.addLayout(filter_row)
 
         self.skip_nicknames_input = QLineEdit()
         self.skip_nicknames_input.setPlaceholderText("作者昵称包含这些词的直接跳过，多个用逗号分隔")
         self.skip_nicknames_input.setText(str(config["skip_nicknames"] or ""))
         self.skip_nicknames_input.setToolTip("命中任一关键词的视频直接跳过（不看不互动）")
-        root.addWidget(_field("跳过昵称关键词（逗号分隔）", self.skip_nicknames_input))
+        left_col.addWidget(_field("跳过昵称关键词（逗号分隔）", self.skip_nicknames_input))
 
         self.skip_topics_input = QLineEdit()
         self.skip_topics_input.setPlaceholderText("作品话题/文案含这些词的直接跳过，多个用逗号分隔")
         self.skip_topics_input.setText(str(config["skip_topics"] or ""))
         self.skip_topics_input.setToolTip("命中任一关键词的视频直接跳过（不看不互动）")
-        root.addWidget(_field("跳过话题/文案关键词（逗号分隔）", self.skip_topics_input))
+        left_col.addWidget(_field("跳过话题/文案关键词（逗号分隔）", self.skip_topics_input))
 
+        left_col.addWidget(_section_label("互动概率"))
+        chance_grid = QHBoxLayout()
+        chance_grid.setSpacing(10)
+        self.comment_chance, comment_row = _chance_row("打开评论区", int(config["comment_chance"]))
+        self.like_chance, like_row = _chance_row("点赞", int(config["like_chance"]))
+        chance_grid.addWidget(comment_row, 1)
+        chance_grid.addWidget(like_row, 1)
+        left_col.addLayout(chance_grid)
+
+        chance_grid2 = QHBoxLayout()
+        chance_grid2.setSpacing(10)
+        self.collect_chance, collect_row = _chance_row("收藏", int(config["collect_chance"]))
+        self.profile_chance, profile_row = _chance_row("进主页", int(config["profile_chance"]))
+        chance_grid2.addWidget(collect_row, 1)
+        chance_grid2.addWidget(profile_row, 1)
+        left_col.addLayout(chance_grid2)
+        left_col.addStretch(1)
+
+        # ---- 右列：刷视频节奏、停留时长、频率与滑动 ----
+        right_col.addWidget(_section_label("刷视频节奏"))
         grid = QHBoxLayout()
         grid.setSpacing(10)
         self.reseed_spin = QSpinBox()
         self.reseed_spin.setRange(1, 50)
         self.reseed_spin.setValue(int(config["reseed_every"]))
-        grid.addWidget(_field("每刷几条重新取内容源（条）", self.reseed_spin))
+        self.reseed_spin.setToolTip("刷够这么多条后重新去关键词/推荐流取内容源")
+        grid.addWidget(_field("每刷几条重新取内容源", self.reseed_spin), 1)
 
         self.rest_every_spin = QSpinBox()
         self.rest_every_spin.setRange(0, 999)
         self.rest_every_spin.setValue(int(config["rest_every"]))
-        grid.addWidget(_field("刷多少条后休息（条，0=不休息）", self.rest_every_spin))
-        root.addLayout(grid)
+        self.rest_every_spin.setToolTip("刷够这么多条后休息一会儿；0 为不休息")
+        grid.addWidget(_field("刷多少条后休息（0=不休息）", self.rest_every_spin), 1)
+        right_col.addLayout(grid)
 
         rest_row = QHBoxLayout()
         rest_row.setSpacing(8)
@@ -178,9 +207,9 @@ class NurtureConfigDialog(QDialog):
         self.rest_max_spin = QSpinBox()
         self.rest_max_spin.setRange(1, 600)
         self.rest_max_spin.setValue(int(config["rest_minutes_max"]))
-        rest_row.addWidget(_field("休息时长下限（分钟）", self.rest_min_spin))
-        rest_row.addWidget(_field("休息时长上限（分钟）", self.rest_max_spin))
-        root.addLayout(rest_row)
+        rest_row.addWidget(_field("休息下限（分钟）", self.rest_min_spin), 1)
+        rest_row.addWidget(_field("休息上限（分钟）", self.rest_max_spin), 1)
+        right_col.addLayout(rest_row)
 
         watch_row = QHBoxLayout()
         watch_row.setSpacing(8)
@@ -193,18 +222,19 @@ class NurtureConfigDialog(QDialog):
         self.video_limit_spin = QSpinBox()
         self.video_limit_spin.setRange(0, 9999)
         self.video_limit_spin.setValue(int(config["video_limit"]))
-        watch_row.addWidget(_field("观看时长下限（秒）", self.watch_min_spin))
-        watch_row.addWidget(_field("观看时长上限（秒）", self.watch_max_spin))
-        watch_row.addWidget(_field("刷视频数量（条，0=无限）", self.video_limit_spin))
-        root.addLayout(watch_row)
+        self.video_limit_spin.setSpecialValueText("无限")
+        watch_row.addWidget(_field("观看下限（秒）", self.watch_min_spin), 1)
+        watch_row.addWidget(_field("观看上限（秒）", self.watch_max_spin), 1)
+        watch_row.addWidget(_field("刷视频数量（0=无限）", self.video_limit_spin), 1)
+        right_col.addLayout(watch_row)
 
+        right_col.addWidget(_section_label("启动频率"))
         quota_row = QHBoxLayout()
         quota_row.setSpacing(8)
         self.quota_max_spin = QSpinBox()
         self.quota_max_spin.setRange(0, 99)
         self.quota_max_spin.setSpecialValueText("不限")
         self.quota_max_spin.setValue(int(config["account_window_max"]))
-        self.quota_max_spin.setFixedWidth(88)
         self.quota_max_spin.setToolTip(
             "同一账号在该时间窗口内最多启动几次养号；按启动次数计，跨任务累计，"
             "重启软件也不清零。超限的账号本轮直接跳过（不排队）。0 为不限"
@@ -212,39 +242,23 @@ class NurtureConfigDialog(QDialog):
         self.quota_window_spin = QSpinBox()
         self.quota_window_spin.setRange(1, 1440)
         self.quota_window_spin.setValue(int(config["account_window_minutes"]))
-        self.quota_window_spin.setFixedWidth(96)
-        quota_row.addWidget(_field("每账号频率上限（次，0=不限）", self.quota_max_spin))
-        quota_row.addWidget(_field("时间窗口（分钟）", self.quota_window_spin))
-        quota_row.addStretch(1)
-        root.addLayout(quota_row)
+        self.quota_window_spin.setToolTip("上面那个次数限制统计的时间范围（分钟）")
+        quota_row.addWidget(_field("每账号最多启动（次，0=不限）", self.quota_max_spin), 1)
+        quota_row.addWidget(_field("时间窗口（分钟）", self.quota_window_spin), 1)
+        right_col.addLayout(quota_row)
 
-        root.addWidget(_section_label("互动概率与次数"))
-        chance_grid = QHBoxLayout()
-        chance_grid.setSpacing(10)
-        self.comment_chance, comment_row = _chance_row("打开评论区", int(config["comment_chance"]))
-        self.like_chance, like_row = _chance_row("点赞", int(config["like_chance"]))
-        chance_grid.addWidget(comment_row)
-        chance_grid.addWidget(like_row)
-        root.addLayout(chance_grid)
-
-        chance_grid2 = QHBoxLayout()
-        chance_grid2.setSpacing(10)
-        self.collect_chance, collect_row = _chance_row("收藏", int(config["collect_chance"]))
-        self.profile_chance, profile_row = _chance_row("进主页", int(config["profile_chance"]))
-        chance_grid2.addWidget(collect_row)
-        chance_grid2.addWidget(profile_row)
-        root.addLayout(chance_grid2)
-
-
+        right_col.addWidget(_section_label("评论区与主页"))
         scroll_row = QHBoxLayout()
         scroll_row.setSpacing(8)
         self.comment_scroll_min = QSpinBox(); self.comment_scroll_min.setRange(0, 20)
         self.comment_scroll_min.setValue(int(config["comment_scroll_min"]))
+        self.comment_scroll_min.setToolTip("进评论区后最少滑几下")
         self.comment_scroll_max = QSpinBox(); self.comment_scroll_max.setRange(0, 20)
         self.comment_scroll_max.setValue(int(config["comment_scroll_max"]))
-        scroll_row.addWidget(_field("评论区滑动下限", self.comment_scroll_min))
-        scroll_row.addWidget(_field("评论区滑动上限", self.comment_scroll_max))
-        root.addLayout(scroll_row)
+        self.comment_scroll_max.setToolTip("进评论区后最多滑几下")
+        scroll_row.addWidget(_field("评论区滑动下限", self.comment_scroll_min), 1)
+        scroll_row.addWidget(_field("评论区滑动上限", self.comment_scroll_max), 1)
+        right_col.addLayout(scroll_row)
 
         profile_row_layout = QHBoxLayout()
         profile_row_layout.setSpacing(8)
@@ -256,11 +270,16 @@ class NurtureConfigDialog(QDialog):
         self.profile_stay_min.setValue(int(config["profile_stay_min"]))
         self.profile_stay_max = QSpinBox(); self.profile_stay_max.setRange(1, 120)
         self.profile_stay_max.setValue(int(config["profile_stay_max"]))
-        profile_row_layout.addWidget(_field("主页滑动下限", self.profile_scroll_min))
-        profile_row_layout.addWidget(_field("主页滑动上限", self.profile_scroll_max))
-        profile_row_layout.addWidget(_field("主页停留下限（秒）", self.profile_stay_min))
-        profile_row_layout.addWidget(_field("主页停留上限（秒）", self.profile_stay_max))
-        root.addLayout(profile_row_layout)
+        profile_row_layout.addWidget(_field("主页滑动下限", self.profile_scroll_min), 1)
+        profile_row_layout.addWidget(_field("主页滑动上限", self.profile_scroll_max), 1)
+        profile_row_layout.addWidget(_field("停留下限（秒）", self.profile_stay_min), 1)
+        profile_row_layout.addWidget(_field("停留上限（秒）", self.profile_stay_max), 1)
+        right_col.addLayout(profile_row_layout)
+        right_col.addStretch(1)
+
+        body.addLayout(left_col, 1)
+        body.addLayout(right_col, 1)
+        root.addLayout(body, 1)
 
         footer = QHBoxLayout()
         reset = QPushButton("恢复默认值")
@@ -278,11 +297,22 @@ class NurtureConfigDialog(QDialog):
         footer.addWidget(save)
         root.addLayout(footer)
 
-        # 配置项比屏幕高时，底部的「保存」会被顶到屏幕外点不到（1366x768 或
-        # 高缩放下实测如此）。改成内容区可滚动、底部按钮常驻，窗口高度按屏幕收。
+        # 两列之后正常 1080p / 768p 一屏就够；只有极小屏（高缩放的笔记本）才
+        # 会放不下，那时再套滚动区兜底，保证「保存」按钮永远点得到。
         screen = self.screen()
         avail_h = screen.availableGeometry().height() if screen is not None else 0
+        avail_w = screen.availableGeometry().width() if screen is not None else 0
+        want_w = 940
+        if avail_w > 0:
+            want_w = min(want_w, max(700, avail_w - 60))
+        self.setMinimumWidth(min(940, want_w))
+        # 高度跟着内容走：写死 700 会在下面留一大片空白，写小了又要滚。
+        want_h = max(640, self.sizeHint().height() + 16)
         if avail_h > 0:
+            want_h = min(want_h, max(520, avail_h - 80))
+        self.resize(want_w, want_h)
+
+        if avail_h > 0 and self.sizeHint().height() > avail_h - 80:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -291,7 +321,7 @@ class NurtureConfigDialog(QDialog):
             holder = QWidget()
             inner = QVBoxLayout(holder)
             inner.setContentsMargins(0, 0, 0, 0)
-            inner.setSpacing(12)
+            inner.setSpacing(10)
             while root.count() > 1:  # 保留最后一项（底部按钮）在滚动区外
                 inner.addItem(root.takeAt(0))
             scroll.setWidget(holder)
@@ -299,11 +329,11 @@ class NurtureConfigDialog(QDialog):
 
             # 光有滚动条不够：用户不知道下面还有内容、也不知道能滚。
             # 没滚到底时常驻一行提示，到底自动消失。
-            hint = QLabel("↓ 下方还有内容，可上下滚动")
-            hint.setObjectName("mutedLabel")
-            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            hint.setVisible(False)
-            root.insertWidget(1, hint)
+            hint_label = QLabel("↓ 下方还有内容，可上下滚动")
+            hint_label.setObjectName("mutedLabel")
+            hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint_label.setVisible(False)
+            root.insertWidget(1, hint_label)
             bar = scroll.verticalScrollBar()
             bar.setStyleSheet(
                 "QScrollBar:vertical{width:10px;background:transparent;}"
@@ -311,14 +341,13 @@ class NurtureConfigDialog(QDialog):
             )
 
             def _sync_scroll_hint(*_args) -> None:
-                hint.setVisible(bar.maximum() > 0 and bar.value() < bar.maximum())
+                hint_label.setVisible(bar.maximum() > 0 and bar.value() < bar.maximum())
 
             bar.rangeChanged.connect(_sync_scroll_hint)
             bar.valueChanged.connect(_sync_scroll_hint)
             _sync_scroll_hint()
 
             self.setMaximumHeight(max(520, avail_h - 80))
-            self.resize(560, min(max(600, avail_h - 120), 860))
 
         self._sync_mode_ui()
 
@@ -1019,6 +1048,7 @@ def _muted(text: str) -> QLabel:
 def _chance_row(title: str, value: int):
     """概率控件：滑块 + 百分比标签，返回 (slider, 容器)。"""
     holder = QWidget()
+    holder.setMinimumWidth(200)
     layout = QVBoxLayout(holder)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(3)
@@ -1028,9 +1058,10 @@ def _chance_row(title: str, value: int):
     label.setObjectName("fieldLabel")
     value_label = QLabel("{}%".format(value))
     value_label.setObjectName("mutedLabel")
+    # 百分比紧跟在标题后面：靠右对齐时两块滑块并排会看成「70% 点赞 30%」
     head.addWidget(label)
-    head.addStretch(1)
     head.addWidget(value_label)
+    head.addStretch(1)
     layout.addLayout(head)
     slider = QSlider(Qt.Orientation.Horizontal)
     slider.setRange(0, 100)
