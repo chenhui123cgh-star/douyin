@@ -9,17 +9,45 @@ shutil.copytree 在中文路径下的卡死 bug 与批量删除保护。
 import os
 import shutil
 import subprocess
+import sys
 import time
 
-ROOT = r"E:\抖鲸私信助手"
-BUILD = r"E:\dyops_build"
+ROOT = os.path.dirname(os.path.abspath(__file__))
+BUILD = os.path.join(os.path.dirname(ROOT), "dyops_build")
 LAUNCHER_SRC = os.path.join(BUILD, "launcher_src")
-VMP = r"C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe"
-PY = r"C:\Program Files\python\python.exe"
-MINGW = r"C:\Users\HP\msys64\msys64\mingw64\bin"
-CCACHE = r"C:\Users\HP\ccache"
+# 工具链路径：换机器时用环境变量覆盖，缺省值保持打包机原状。
+# PY 取当前解释器——用哪个 Python 跑本脚本就用它编译，换机后不会指向不存在的路径。
+PY = os.environ.get("DYOPS_PY") or sys.executable
+VMP = os.environ.get("DYOPS_VMP") or r"C:\Program Files\VMProtect Ultimate\VMProtect_Con.exe"
+MINGW = os.environ.get("DYOPS_MINGW") or r"C:\Users\HP\msys64\msys64\mingw64\bin"
+CCACHE = os.environ.get("DYOPS_CCACHE") or r"C:\Users\HP\ccache"
 JOBS = os.environ.get("NUITKA_JOBS", "2")
-OUT_DIR = "dist_release_" + time.strftime("%Y%m%d_%H%M%S")
+# 主程序加壳工程文件模板。正式打包机上 dist_nuitka\run_app.exe.vmp 一直在，
+# 但它被 dist_*/ 忽略、不进源码包，换机器后缺失会让第 6 步直接抛 FileNotFoundError。
+# 这里存一份等价模板：Options / 虚拟化段名 / 复杂度与现网文件一致，
+# 且不含 LicenseManager（授权在 gate dll 里做，主程序不需要产品密钥）。
+RUN_APP_VMP_TEMPLATE = """<?xml version="1.0" encoding="UTF-8" ?>
+<Document Version="2">
+    <Protection InputFileName="{input}" Options="332544" VMCodeSectionName=".???" VMComplexity="20">
+        <Messages />
+        <Folders />
+        <Procedures />
+        <Objects />
+    </Protection>
+    <DLLBox>
+        <Folders />
+    </DLLBox>
+    <Script />
+</Document>
+"""
+# 本机环境限制：「新建文件」要 2~2.5 秒/个（覆盖/读取 0 秒），全新输出目录会让
+# Nuitka 新建 774 个 .c/.o 耗时 1 小时以上。改为复用已有编译目录（覆盖 0 秒），
+# 前提是该目录是同一代码库的完整编译产物。目录缺失时回退到新建，保证不报错。
+_REUSE_DIR = "dist_release_20261201_041657"
+if os.path.isdir(os.path.join(BUILD, _REUSE_DIR, "run_app.build")):
+    OUT_DIR = _REUSE_DIR
+else:
+    OUT_DIR = "dist_release_" + time.strftime("%Y%m%d_%H%M%S")
 DIST = os.path.join(BUILD, OUT_DIR, "run_app.dist")
 EXE_NAME = "AI客信通.exe"
 OLD_EXE_NAME = "抖鲸私信助手.exe"
@@ -30,7 +58,11 @@ def log(msg):
 
 
 def sync_dir(src, dst, ignore_dirs=(), ignore_files=(), ignore_ext=(".pyc", ".pyo")):
-    """用 os.walk + copy2 手动同步目录（增量覆盖，不删除）。"""
+    """增量同步：只 copy size 或 mtime 不同的文件。
+
+    本机「新建文件」要 2~2.5 秒（覆盖已存在文件、读取都 0 秒），所以必须跳过
+    未变化的文件，避免大批量新建把打包拖到 1 小时以上。
+    """
     n = 0
     for root, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d not in ignore_dirs]
@@ -40,7 +72,16 @@ def sync_dir(src, dst, ignore_dirs=(), ignore_files=(), ignore_ext=(".pyc", ".py
         for f in files:
             if f in ignore_files or f.endswith(ignore_ext):
                 continue
-            shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
+            sp = os.path.join(root, f)
+            tp = os.path.join(target_dir, f)
+            try:
+                ss = os.stat(sp)
+                ts = os.stat(tp)
+                if ss.st_size == ts.st_size and abs(ss.st_mtime - ts.st_mtime) < 1:
+                    continue  # 未变化，跳过
+            except OSError:
+                pass
+            shutil.copy2(sp, tp)
             n += 1
     return n
 
@@ -55,12 +96,24 @@ def run(cmd, cwd=None, env=None, desc=""):
 
 def base_env():
     env = os.environ.copy()
-    env["PATH"] = ";".join(
-        [CCACHE, MINGW, r"C:\Program Files\python", r"C:\Program Files\python\Scripts", env["PATH"]]
-    )
+    py_dir = os.path.dirname(PY)
+    # 换机器后 CCACHE / MINGW 可能不存在：只把真实存在的目录拼进 PATH，
+    # 避免凭空路径影响 cmd/gcc 解析。打包机上两者都在，顺序与原来一致。
+    head = [d for d in (CCACHE, MINGW) if os.path.isdir(d)]
+    head += [py_dir, os.path.join(py_dir, "Scripts")]
+    env["PATH"] = ";".join(head + [env["PATH"]])
     env["NUITKA_JOBS"] = JOBS
     return env
 
+
+if not os.path.isfile(VMP):
+    raise SystemExit(
+        "[FAIL] 找不到 VMProtect：%s\n"
+        "       加壳必需，脚本无法自动安装。装好后设环境变量 DYOPS_VMP "
+        "指向 VMProtect_Con.exe。" % VMP
+    )
+if not os.path.isdir(MINGW):
+    log("    未找到 mingw64 目录（%s），将由 Nuitka 自行下载" % MINGW)
 
 t0 = time.time()
 
@@ -123,10 +176,16 @@ shutil.copy2(os.path.join(ROOT, "native", "dyops_gate64.dll"), os.path.join(DIST
 
 log("=== 第6步 准备加壳输入 ===")
 shutil.copy2(os.path.join(DIST, "run_app.exe"), os.path.join(DIST, "run_app_orig.exe"))
-shutil.copy2(
-    os.path.join(ROOT, "dist_nuitka", "run_app.exe.vmp"),
-    os.path.join(DIST, "run_app_orig.exe.vmp"),
-)
+_vmp_src = os.path.join(ROOT, "dist_nuitka", "run_app.exe.vmp")
+_vmp_dst = os.path.join(DIST, "run_app_orig.exe.vmp")
+if os.path.isfile(_vmp_src):
+    shutil.copy2(_vmp_src, _vmp_dst)
+else:
+    # 换机器场景：工程文件不在源码包里，按模板生成（内容与现网文件等价）
+    _xml = RUN_APP_VMP_TEMPLATE.format(input=os.path.join(DIST, "run_app_orig.exe"))
+    with open(_vmp_dst, "w", encoding="utf-8", newline="") as f:
+        f.write(_xml.replace("\n", "\r\n"))
+    log("    dist_nuitka\\run_app.exe.vmp 不存在，已按模板生成")
 
 log("=== 第7步 VMP 加壳 ===")
 run([VMP, "run_app_orig.exe", "run_app.exe", "-pf", "run_app_orig.exe.vmp"],

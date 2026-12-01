@@ -10,9 +10,9 @@ description: 抖鲸私信助手项目开发约束，任务运行时必读
 
 ## 0. 启动自检（每轮任务第一步，强制）
 
-- 开工前先完整读取本文件，不得凭上一轮记忆或印象执行；首句先声明：`[已读 AGENTS.md] 本轮遵循 §1 / §2 / §7`。
+- 开工前先完整读取本文件，不得凭上一轮记忆或印象执行；首句先声明：`[已读 AGENTS.md] 本轮遵循 §1 / §2 / §7`（涉及源码包打包或换机器交付时，加 `§8`）。
 - 声明完立刻进入干活状态：给出第一步实际动作（运行命令、读文件、定位代码），不空谈计划。
-- 交付前逐条勾选 §7 交付判定，缺一条不许说"完成"；无法验证的项标注 `未验证` 并说明原因，不许混过去。
+- 交付前逐条勾选 §7 交付判定，缺一条不许说"完成"；涉及打包的还要过 §8.3 校验项。无法验证的项标注 `未验证` 并说明原因，不许混过去。
 
 ## 1. 总原则
 
@@ -103,4 +103,78 @@ python -m pytest -x -q
 - [ ] 交付确认无误后，已同步更新对应文档与配置/操作指令（简洁，不堆无关内容、不写新旧功能对比）
 - [ ] **涉及 UI 排版 / 界面调整时**：任务结尾已附上调整后功能在**暗色（黑天）与亮色（白天）两种主题**下的实机截图；不涉及界面改动时该项标 `不适用`
 - [ ] 任务结束时已汇报本次是否遵守本文件约束规则（逐条对照，偏离项必须写明）
+
+## 8. 源码包打包（换机器 / 交付源码）
+
+打包不是随手压缩目录。两种包，按分发渠道选：
+
+| 包 | 体积 | 含浏览器内核 | 用途 |
+|---|---|---|---|
+| `抖鲸私信助手源码_<时间>.zip` | ~6.4 MB | 否 | 推 GitHub、只要代码 |
+| `抖鲸私信助手源码_<时间>_含内核.zip` | ~162 MB | 是（92 文件 / 338 MB） | 换电脑、U 盘、网盘 |
+
+### 8.1 白名单原则
+
+**以 `git ls-files` 作为文件来源基准**，它天然排除了 `data/`（含 `release_signing_key.pem`）、`src/dyops/_kauth_secret.py`、`runtime/`、`backup/`、`dist_*/`，不会把密钥和几百 MB 产物打进包里。
+
+**唯一例外**：含内核包要额外补 `runtime/`（见 8.2），因为内核被 `.gitignore` 排除、`git ls-files` 打不到。
+
+**包里装的是工作区当前内容，不是 git 提交版本。** 实现上逐个 `z.write(路径, 路径)` 读磁盘文件，未提交的改动、未暂存的新文件（只要在工作区存在且被跟踪）都会原样进包。打包前先确认工作区状态符合预期，别把半成品改动带出去。
+
+### 8.2 两个必须记住的坑
+
+1. **新增文件必须先 `git add`**。`git ls-files` 只认已跟踪文件，未跟踪的新文件会被静默漏掉，打完包才发现少东西。`git add` 只是暂存，与是否提交无关。
+2. **含内核包要单独补 `runtime/`**。它被 `.gitignore` 排除，`git ls-files` 打不到。但 `chrome.dll` 单文件 **253.9 MB**，超 GitHub 100 MB 硬限制，**永远不能进 git 仓库**——含内核包只能本地 / U 盘 / 网盘分发，不能推 GitHub。
+
+### 8.3 打包后必须校验（缺一条不许说"包好了"）
+
+- **条目数**：应等于 `git ls-files` 中在工作区实际存在的文件数（已删除但未提交的不算）；含内核包再加 `runtime/` 下实际文件数（当前 92）
+- **根目录文件齐全**：`.gitignore` / `.bat` / `.py` / `.toml` / `.txt` / `.md` / `.spec` 逐个比对，不能只数总数。
+  当前根目录符合这些扩展名的共 17 个，其中 `抖鲸私信助手_逆向分析报告.txt` 被 `.gitignore` 排除、
+  按设计不进包，所以源码包里根目录应为 **16 个**。两个 `*源码_*.zip` 是产物，不计入
+- **敏感文件命中必须为 0**，且必须用**完整路径**精确匹配：
+  `src/dyops/_kauth_secret.py`、`data/release_signing_key.pem`、`data/*.db`、`*/.kauth_cred`。
+  不要用 `_kauth_secret.py` 这类子串匹配——`tools/seal_kauth_secret.py` 是密封工具、不含密钥本体，
+  用子串会把它假命中成违规，规则就永远过不了。
+- **含内核包必须解压自检**：解压到干净目录，用解压目录自己的 `tools/setup_env.py --check`，
+  确认出现这两行：`[OK] 内核已就位：runtime\browser\chrome-win64\chrome.exe` 和 `目录文件数：92（完整包应为 92）`。
+  只看 zip 清单不算验证
+
+### 8.4 参考实现
+
+```python
+import os
+import subprocess
+import zipfile
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+os.chdir(ROOT)
+raw = subprocess.check_output(["git", "ls-files", "-z"])
+code = [p.decode("utf-8") for p in raw.split(b"\0")
+        if p and os.path.isfile(p.decode("utf-8"))]
+
+kernel = []
+for base, _dirs, files in os.walk(os.path.join(ROOT, "runtime")):
+    for f in files:
+        kernel.append(os.path.relpath(os.path.join(base, f), ROOT).replace("\\", "/"))
+
+with zipfile.ZipFile("抖鲸私信助手源码_含内核.zip", "w",
+                     zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    for p in code + kernel:
+        z.write(p, p)
+```
+
+去掉 `kernel` 部分就是轻量包。临时脚本用完即删（见 §1），但校验结论要写进汇报。
+
+### 8.5 源码包内容边界（设计如此，不要"顺手补全"）
+
+以下三样**故意不打进源码包**，换机器需人工提供，不要为了"解压即用"把它们塞进去：
+
+| 排除项 | 原因 |
+|---|---|
+| `src/dyops/_kauth_secret.py` | 授权密钥（域名 / 程序 ID / 商户密钥 / RSA 公钥） |
+| `data/release_signing_key.pem` | 载荷签名私钥，只存发布机 |
+| VMProtect | 商业软件，需单独授权 |
+
+补齐方式由 `tools/setup_env.py` 体检后提示：设 `DYOPS_KAUTH_*` 环境变量，或跑 `tools/seal_kauth_secret.py`。
 

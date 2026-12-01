@@ -492,6 +492,8 @@ class VideoParserTests(unittest.TestCase):
         self.assertIn("重复视频", keyword_collection_end_reason("no_growth", 0, 4, 4, 0))
         self.assertIn("没有收到", keyword_collection_end_reason("no_growth", 0, 0, 0, 0))
         self.assertIn("等待时限", keyword_collection_end_reason("timeout", 1, 0, 1, 0))
+        # 验证码挡页：不能落到「没有新视频」或「等待时限」这两个含糊结论上
+        self.assertIn("人工验证", keyword_collection_end_reason("need_verify", 0, 0, 0, 0))
 
     def test_rate_limit_message_detection_is_narrow(self) -> None:
         self.assertTrue(

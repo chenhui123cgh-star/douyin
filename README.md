@@ -25,6 +25,20 @@ python run_app.py
 
 环境要求：Windows 10/11、Python 3.8+。（浏览器内核随包分发，本机不必装 Chrome/Edge）
 
+源码包有两种，按需取用：
+
+- **`…_含内核.zip`**：约 162 MB，内含完整 Chromium 内核（92 文件 / 338 MB）。解压后内核已就位，**不需要联网下载、不需要 GitHub token**。
+- **`….zip`**：约 6.4 MB，不含内核（`chrome.dll` 单文件 253 MB，超 GitHub 单文件限制）。解压后要跑 `python tools\fetch_browser.py` 补齐，私有仓库需先设 `GITHUB_TOKEN`。
+
+换机器先跑一键环境配置，它会逐项体检并补齐：Python 依赖、浏览器内核、授权配置、打包加壳工具链。
+
+```powershell
+cd E:\抖鲸私信助手
+安装环境.bat             # 双击运行即可；命令行下加 --check 只体检不安装
+```
+
+也可以手动三步：
+
 ```powershell
 cd E:\抖鲸私信助手
 python -m pip install -r requirements.txt
@@ -47,7 +61,7 @@ build_release（Nuitka + VMP）加壳分发，含内核.bat   # Nuitka 编译 + 
 python tools\make_sfx.py                            # 合并成单文件自解压 exe
 ```
 
-产物是 `dist_nuitka\抖鲸私信助手.exe`（单文件，含随包浏览器内核约 480 MB）。把它分发给用户，双击即运行，**不需要安装 Python、浏览器或任何依赖**，首次运行自动解压到本机再启动，数据库/日志在用户机器本地。详见 `Nuitka-VMP发布教程.md`。
+产物是 `dist_nuitka\AI客信通.exe`（单文件，含随包浏览器内核约 480 MB）。把它分发给用户，双击即运行，**不需要安装 Python、浏览器或任何依赖**，首次运行自动解压到本机再启动，数据库/日志在用户机器本地。详见 `Nuitka-VMP发布教程.md`。
 
 浏览器内核**随包分发**（完整 Chromium 143，在 `runtime\browser\chrome-win64\`），不再依赖本机 Edge。查找顺序：显式配置 → 随包内核 → 本机 Playwright 缓存 → 系统 Chrome → 系统 Edge。登录和需要用户处理的页面用可见窗口；会话校验、采集、私信固定用新无头（`--headless=new`），UA 由内核版本派生，不带 `HeadlessChrome`。
 

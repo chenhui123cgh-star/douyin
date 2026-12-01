@@ -552,7 +552,7 @@ class CollectionLogTests(unittest.TestCase):
                 edge_path=str(edge_path),
             )
             self.assertEqual(window.stack.count(), 13)
-            self.assertEqual(window.windowTitle(), "抖鲸私信助手")
+            self.assertEqual(window.windowTitle(), "AI客信通")
             # 「实况大屏」跟在「概览」后面，其后各页整体后移一位；
             # 「消息聚合」放在「账号管理」下面，「直播截流」接在「评论采集」后面。
             self.assertEqual(window.stack.widget(1), window.dashboard_page)

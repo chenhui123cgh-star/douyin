@@ -277,6 +277,28 @@ class NurtureConfigDialog(QDialog):
         footer.addWidget(cancel)
         footer.addWidget(save)
         root.addLayout(footer)
+
+        # 配置项比屏幕高时，底部的「保存」会被顶到屏幕外点不到（1366x768 或
+        # 高缩放下实测如此）。改成内容区可滚动、底部按钮常驻，窗口高度按屏幕收。
+        screen = self.screen()
+        avail_h = screen.availableGeometry().height() if screen is not None else 0
+        if avail_h > 0:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setStyleSheet("QScrollArea{background:transparent;border:0;}")
+            holder = QWidget()
+            inner = QVBoxLayout(holder)
+            inner.setContentsMargins(0, 0, 0, 0)
+            inner.setSpacing(12)
+            while root.count() > 1:  # 保留最后一项（底部按钮）在滚动区外
+                inner.addItem(root.takeAt(0))
+            scroll.setWidget(holder)
+            root.insertWidget(0, scroll)
+            self.setMaximumHeight(max(520, avail_h - 80))
+            self.resize(560, min(max(600, avail_h - 120), 860))
+
         self._sync_mode_ui()
 
     def _sync_mode_ui(self, *_args) -> None:

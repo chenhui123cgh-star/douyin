@@ -329,6 +329,8 @@ def keyword_collection_end_reason(
         return "达到本关键词新增条数上限（{} 条）".format(max_count)
     if stop_reason == "no_more":
         return "搜索接口报告没有更多结果"
+    if stop_reason == "need_verify":
+        return "页面需要人工验证，本轮采集已暂停"
     if stop_reason == "no_growth":
         if received and not inserted and duplicate:
             return "连续 6 轮没有新增，已返回内容均为重复视频"
@@ -2122,6 +2124,12 @@ class EdgeBrowserService:
                         if grew:
                             no_growth_rounds = 0
                         else:
+                            # 验证码/安全验证页会把搜索接口掐断，页面本来就不出数据。
+                            # 若照常累加，6 轮后会被判成「连续 6 轮没有发现新视频」，
+                            # 任务看起来是正常采完了，实际是被验证码挡住（实测踩到）。
+                            if search_page_needs_human(page, collector):
+                                stop_reason = "need_verify"
+                                break
                             no_growth_rounds += 1
                         if no_growth_rounds >= 6:
                             stop_reason = "no_growth"
@@ -2164,6 +2172,21 @@ class EdgeBrowserService:
                                         verification_result.message,
                                     )
                                 return verification_result
+                    if stop_reason == "need_verify":
+                        # 拦到验证页先给一次人工处理机会；过不了就如实报「需人工验证」，
+                        # 不能落到「到达采集等待时限」这种含糊结论上。
+                        verification_result = wait_for_manual_verification(
+                            keyword, collector
+                        )
+                        if verification_result:
+                            context.remove_listener("response", collector.observe)
+                            if on_keyword_status:
+                                on_keyword_status(
+                                    keyword,
+                                    verification_result.status,
+                                    verification_result.message,
+                                )
+                            return verification_result
                     end_reason = keyword_collection_end_reason(
                         stop_reason,
                         keyword_inserted,

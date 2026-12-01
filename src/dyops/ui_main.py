@@ -11,7 +11,7 @@ from datetime import datetime
 from datetime import timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QCloseEvent,
@@ -223,6 +223,74 @@ _CARD_DEPTH_NAMES = frozenset(
 )
 
 
+def _window_icon() -> QIcon:
+    """取程序图标：优先 assets/whale.ico，退回应用级图标。
+
+    主窗口是无边框窗口，自身不设图标时任务栏按钮只能退回系统默认图标
+    （表现为浅色空白方块），所以显式设一次。
+    """
+    candidate = Path(__file__).parent / "assets" / "whale.ico"
+    if candidate.exists():
+        icon = QIcon(str(candidate))
+        if not icon.isNull():
+            return icon
+    return QApplication.windowIcon()
+
+
+_WIN_SETTINGS_ORG = "LocalTools"
+_WIN_SETTINGS_APP = "DataOperationsConsole"
+
+
+def _geometry_on_screen(window) -> bool:
+    """窗口当前位置是否还落在某个屏幕里（换过显示器/拔掉扩展屏时会不在）。"""
+    try:
+        frame = window.frameGeometry()
+        return any(s.availableGeometry().intersects(frame) for s in QApplication.screens())
+    except Exception:  # noqa: BLE001 - 取不到就当作不在屏幕内，走居中兜底
+        return False
+
+
+def _center_window(window) -> None:
+    screen = QApplication.primaryScreen()
+    if screen is None:
+        return
+    area = screen.availableGeometry()
+    window.move(area.center() - window.rect().center())
+
+
+def _restore_window_state(window) -> None:
+    """恢复上次窗口大小/位置；第一次启动直接最大化。
+
+    早期版本不存几何，Qt 会把窗口摆到屏幕左上角（用户反馈「开在上角」），
+    而 1400x980 在 1366x768 这类屏幕上还会超出可视区，所以首次启动用最大化。
+    """
+    settings = QSettings(_WIN_SETTINGS_ORG, _WIN_SETTINGS_APP)
+    restored = False
+    try:
+        geometry = settings.value("window_geometry")
+        if geometry is not None:
+            # 必须用 saveGeometry() 的字节串喂 restoreGeometry()，存 QRect 是不认的
+            restored = bool(window.restoreGeometry(geometry))
+    except Exception:  # noqa: BLE001 - 老版本留下的脏值不该拦住启动
+        restored = False
+    if not restored:
+        window.setWindowState(window.windowState() | Qt.WindowState.WindowMaximized)
+        return
+    maximized = bool(window.windowState() & Qt.WindowState.WindowMaximized)
+    if not maximized and not _geometry_on_screen(window):
+        # 换过显示器/拔掉扩展屏：上次的位置已经不在任何屏幕里，拉回主屏居中
+        _center_window(window)
+
+
+def _save_window_state(window) -> None:
+    settings = QSettings(_WIN_SETTINGS_ORG, _WIN_SETTINGS_APP)
+    try:
+        # saveGeometry 自带最大化/普通态标记，restoreGeometry 会一并还原
+        settings.setValue("window_geometry", window.saveGeometry())
+    except Exception:  # noqa: BLE001 - 存不下只是下次回默认，不该影响退出
+        pass
+
+
 class MainWindow(QMainWindow):
     # 直播监控跑在 worker 线程里，界面刷新必须走信号回主线程；
     # 直接改控件会偶发崩溃（Qt 不允许跨线程更新 UI）。
@@ -376,6 +444,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("AI客信通")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setWindowIcon(_window_icon())
         self.setMinimumSize(1120, 700)
         # 卡片 + 任务画面 + 日志侧栏一起看时 840 太矮，默认拉高到 980；
         # 宽度默认 1400（比旧 1360 略宽，概览三列更舒展）；
@@ -390,6 +459,10 @@ class MainWindow(QMainWindow):
             )
         else:
             self.resize(default_width, default_height)
+
+        # 位置/大小在首次显示时恢复（见 showEvent）：这里改窗口状态会触发
+        # changeEvent，而那时标题栏还没建好，会把启动搞崩。
+        self._window_state_restored = False
 
         central = WorkspaceSurface()
         central.setObjectName("workspace")
@@ -4057,6 +4130,7 @@ class MainWindow(QMainWindow):
             return False
         # 托盘图标可能来自「任务结束提醒」那条路径，菜单要确认装过（幂等）
         self._install_tray_menu(tray)
+        _save_window_state(self)
         self.hide()
         # 收进托盘就冻结内嵌私信页，别在后台空转
         try:
@@ -4075,40 +4149,58 @@ class MainWindow(QMainWindow):
         return True
 
     def quit_from_tray(self) -> None:
-        """托盘菜单「退出程序」：真正退出的唯一入口。"""
+        """托盘菜单「退出程序」：真正退出的唯一入口，点了就退。
+
+        退不干净的老问题：只调 QApplication.quit() 只结束事件循环，工作线程还在
+        网络/浏览器调用里出不来时 Python 进程不退出——托盘图标没了、任务还在后台
+        跑。这里改为「通知线程收手 → 给 0.6 秒收尾 → 无论停没停都结束进程」，
+        用户点击到进程消失不超过 0.6 秒。被中断的浏览器由下次启动的
+        cleanup_orphan_browsers() 清理（与崩溃强制退出走同一条兜底）。
+        """
         self._force_quit = True
-        lingering = []
-        for worker, name in (
+        workers = (
             (self.worker, "主任务"),
             (self.auto_reply_worker, "自动回复"),
             (self.accounts_worker, "账号操作"),
+        )
+        running = [name for worker, name in workers if worker and worker.isRunning()]
+        if running and not show_confirm_dialog(
+            self,
+            "任务正在运行",
+            "{} 正在运行，退出会立即中断当前任务。仍要退出吗？".format("、".join(running)),
+            confirm_text="立即退出",
+            cancel_text="取消",
+            danger=True,
         ):
+            self._force_quit = False
+            return
+
+        for worker, _name in workers:
             if worker and worker.isRunning():
                 worker.request_stop()
-                if not worker.wait(5000):
-                    lingering.append(name)
-        if lingering:
-            # 带着活动线程直接 quit 会让 QThread 析构时 abort；先让用户决定。
-            if not show_confirm_dialog(
-                self,
-                "有任务未结束",
-                "{} 未能在 5 秒内停止，强制退出可能导致数据不完整。仍要退出吗？".format(
-                    "、".join(lingering)
-                ),
-                confirm_text="仍然退出",
-                cancel_text="取消",
-                danger=True,
-            ):
-                self._force_quit = False
-                return
+
+        # 先把窗口和托盘撤掉：用户点完立刻看到程序消失，不用等线程收尾
         if self._tray_icon is not None:
             self._tray_icon.hide()
+        self.hide()
+        QApplication.processEvents()
+
+        # 只留很短一段收尾时间，够线程把浏览器关掉就行，不再逐线程等 5 秒
+        deadline = time.monotonic() + 0.6
+        for worker, _name in workers:
+            if worker and worker.isRunning():
+                left = deadline - time.monotonic()
+                if left > 0:
+                    worker.wait(int(left * 1000))
+
         # 退出前把还没写库的那批日志刷掉（单例上还有 aboutToQuit 兜底）
         try:
             self.log_persister.stop()
         except Exception:  # noqa: BLE001
             pass
         QApplication.quit()
+        # 线程仍未结束就硬退，否则进程会残留（托盘没了、任务还在跑）
+        os._exit(0)
 
     def _restore_from_tray(self, reason) -> None:
         """点托盘图标 / 菜单「显示主窗口」：把窗口还原到前台。
@@ -4229,10 +4321,20 @@ class MainWindow(QMainWindow):
             raise TypeError("Unexpected login result")
         return result
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # 首次显示前恢复上次窗口位置/大小；首次启动直接最大化。
+        # 放在这里而不是 __init__：设窗口状态会触发 changeEvent，那时标题栏还没建。
+        if not getattr(self, "_window_state_restored", True):
+            self._window_state_restored = True
+            _restore_window_state(self)
+
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
-            self.title_bar._sync_maximize_icon()
+            title_bar = getattr(self, "title_bar", None)
+            if title_bar is not None:
+                title_bar._sync_maximize_icon()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # 点 ✕ / Alt+F4：收进托盘继续跑（养号、采集动辄几十分钟，关掉窗口
