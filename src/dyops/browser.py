@@ -564,6 +564,22 @@ def profile_phone_sources_from_payload(payload: Any, target_sec_uid: str = "") -
     return sources
 
 
+def _profile_html_is_user_page(html: str, sec_uid: str = "") -> bool:
+    """用户页 HTML 是不是真的用户页（而不是风控验证页）。
+
+    抖音被风控时 ``/user/<sec_uid>`` 会返回 2~7KB 的验证壳（带
+    ``argus-csp-token``），里面没有任何用户字段，实测 15 个里 14 个是这种。
+    以前这种页面被当成「资料读到了、只是没写手机号」，于是记成 empty 终态：
+    既不会重试，也不会告诉用户被风控拦了——等于悄悄把用户从队列里划掉。
+    """
+    text = str(html or "")
+    if len(text) < 10000:
+        return False
+    if sec_uid and sec_uid in text:
+        return True
+    return '"signature"' in text or '"nickname"' in text
+
+
 def profile_phone_sources_from_rsc(html: str, sec_uid: str = "") -> List[str]:
     """Extract known public profile text fields from a user-page RSC body.
 
@@ -2924,10 +2940,19 @@ class EdgeBrowserService:
                             },
                         )
                         if page_response.ok:
-                            any_ok = True
-                            sources.extend(
-                                profile_phone_sources_from_rsc(page_response.text(), sec_uid)
-                            )
+                            html = page_response.text()
+                            if _profile_html_is_user_page(html, sec_uid):
+                                any_ok = True
+                                sources.extend(
+                                    profile_phone_sources_from_rsc(html, sec_uid)
+                                )
+                            else:
+                                # 风控验证页：不能算「资料读到了」，否则上层会记成
+                                # empty 终态、永不重试。保持 any_ok=False，记 failed。
+                                progress(
+                                    "用户页兜底返回验证页（{} 字节，可能被风控），"
+                                    "该用户记 failed 下次重试：{}".format(len(html), sec_uid)
+                                )
                     except (PlaywrightError, PlaywrightTimeoutError, ValueError, TypeError):
                         pass
                     return _extract_phone(*sources), api_status, True, any_ok

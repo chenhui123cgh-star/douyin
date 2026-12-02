@@ -562,6 +562,13 @@ class CommentCollectionPage(QWidget):
                 self.collection_mode.findData("fast")
             )
             self.collection_mode.blockSignals(False)
+            # 回退必须说出来：否则用户以为已经切到全量，跑完发现没有手机号，
+            # 还会当成程序坏了（实际是这次根本没走手机号链路）。
+            show_floating_toast(
+                self,
+                "已取消全量模式，本次仍按快速模式采集（不采手机号）",
+                "warning",
+            )
         self._sync_signature_option_for_mode()
 
     def _set_operation_status(self, message: str) -> None:
