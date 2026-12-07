@@ -82,8 +82,6 @@ class SendOutcome:
     halt: bool = False
     session_status: str = ""
     actions: Dict[str, str] = field(default_factory=dict)
-    # 平台限流（今日发太多）与登录失效是两回事：前者只暂停账号到明天，后者才要人工重登。
-    pause_account: bool = False
 
 
 class PrivateMessageRunner:
@@ -466,19 +464,6 @@ class PrivateMessageRunner:
                         labels = {"follow": "关注", "like": "点赞", "favorite": "收藏"}
                         for key, value in outcome.actions.items():
                             progress("附加动作 · {}：{}".format(labels.get(key, key), value))
-                    if account and outcome.pause_account:
-                        # 平台限流是「这个账号今天发太多了」，不是登录失效：不动 session_status，
-                        # 否则账号会被永久判死（下次建任务直接「发送账号会话已失效」）。
-                        # 只暂停到明天，到点自动恢复；剩余目标本轮跳过，明天原样可发。
-                        account_id = str(getattr(account, "id", "") or sender_id)
-                        disabled_accounts.add(account_id)
-                        resume_at = self.database.set_account_pause(account_id, outcome.error)
-                        progress(
-                            "账号「{}」触发平台发送限制，已暂停到 {}，剩余目标届时继续：{}".format(
-                                self._account_display(account_id), resume_at, outcome.error or "发送频率受限",
-                            )
-                        )
-                        continue
                     if account and outcome.session_status:
                         status = SessionStatus(outcome.session_status)
                         self.database.set_session_status(account.id, status)
@@ -646,8 +631,6 @@ class PrivateMessageRunner:
         """
         if outcome.state != "needs_human":
             return False
-        if outcome.pause_account:
-            return True
         if str(outcome.session_status or "") in ("expired", "needs_human"):
             return True
         text = str(outcome.error or "")
