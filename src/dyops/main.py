@@ -347,6 +347,38 @@ def main() -> int:
         # 两条触发路径共用这里：每 60 秒的到期探测、每 2 分钟的心跳。
         relogin_busy = [False]
 
+        def _restart_program() -> None:
+            """关掉当前进程并重启，让用户回到登录流程重新登录。
+
+            数据都在磁盘（data/），重启不丢账号/目标/任务记录；正在跑的任务会中断，
+            由启动时的 _close_abandoned_run_state 兜底标成 interrupted。
+            打包成 exe 时 sys.executable 就是 run_app.exe；源码运行时用解释器 + run_app.py。
+            """
+            import os
+            import subprocess
+
+            if is_frozen():
+                exe = Path(sys.executable)
+                if not exe.is_file():
+                    return
+                # 先启动新进程，再退出当前进程，避免「退出即无窗口」的空档。
+                try:
+                    subprocess.Popen(
+                        [str(exe)], cwd=str(exe.parent),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception:  # noqa: BLE001 - 起不来就只退出，不阻塞
+                    pass
+            else:
+                script = Path(__file__).resolve()
+                try:
+                    subprocess.Popen(
+                        [sys.executable, str(script)], cwd=str(PROJECT_ROOT),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+
         def _resolve_session_lost(reason: str) -> None:
             if relogin_busy[0]:
                 return
@@ -357,7 +389,8 @@ def main() -> int:
                 box.setIcon(QMessageBox.Icon.Warning)
                 box.setText("与授权服务器的登录状态已失效，这不是账号到期，续费无效。")
                 box.setInformativeText(
-                    "服务端返回：{}\n\n重新登录后，账号、目标与任务数据都会保留。".format(
+                    "服务端返回：{}\n\n重新登录会关闭当前程序并重新启动，"
+                    "账号、目标与任务数据都会保留（正在跑的任务会中断）。".format(
                         reason or "未说明原因"
                     )
                 )
@@ -369,25 +402,10 @@ def main() -> int:
                     kauth.logout()
                     app.quit()
                     return
-                relogin = ActivationWindow(kauth, icon if not icon.isNull() else None)
-                if relogin.exec() != 1:
-                    kauth.logout()
-                    app.quit()
-                    return
-                # 走到这里可能是「心跳失败」进来的：那条心跳线程已经退出了，
-                # 不重新挂上就再也不会检测；autoPong 自己防重复启动，多调一次安全。
-                kauth.start_heartbeat(_on_heartbeat_fail, max_fail=3)
-                _theme.clear_override()
-                app.setStyleSheet(_build_stylesheet(_theme.current_theme()))
-                # 任务级第二道校验记的是旧 token 的摘要：重登后不同步换新，
-                # 账号和目标都还在，任务却会一直提示「授权信息不匹配」。
-                if config.access_guard_enabled and main_window is not None:
-                    main_window._access = kauth.access_guard(config.access_guard_ttl_hours)
-                if main_window is not None:
-                    info = kauth.fetch_expire_info()
-                    if info.get("expire_time"):
-                        main_window.user_expire_label.setText("有效期至 " + info["expire_time"])
-                    main_window._apply_sidebar_styles()
+                # 重新登录 = 关进程重启，回到启动时的登录流程，避免旧进程残留。
+                kauth.logout()
+                _restart_program()
+                app.quit()
             finally:
                 relogin_busy[0] = False
 

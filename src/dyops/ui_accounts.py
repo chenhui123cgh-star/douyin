@@ -120,6 +120,7 @@ class AccountsPage(QWidget):
     validate_all_requested = Signal()
     verification_requested = Signal(str)
     note_requested = Signal(str)
+    wechat_requested = Signal(str)
     delete_requested = Signal(str)
     delete_selected_confirmed = Signal(list)
     delete_all_requested = Signal()
@@ -870,6 +871,9 @@ class AccountsPage(QWidget):
 
         # 刷新与删除
         act_refresh = menu.addAction("刷新列表")
+        act_wechat = menu.addAction("编辑微信号")
+        act_wechat.setToolTip("给账号绑定微信号；发私信时话术里可用 {微信号} 占位符跟随发送")
+        act_wechat.setEnabled(len(rows) == 1)
         act_delete = menu.addAction("删除所选账号" if rows else "删除所选账号（未选中）")
         act_delete.setEnabled(bool(rows))
         act_delete_all = menu.addAction("删除全部账号")
@@ -901,6 +905,10 @@ class AccountsPage(QWidget):
                     str(account_id),
                     "essential" if chosen == act_copy_essential else "all",
                 )
+        elif chosen == act_wechat and len(rows) == 1:
+            account_id = self.table.item(rows[0], 1).data(Qt.ItemDataRole.UserRole)
+            if account_id:
+                self.wechat_requested.emit(str(account_id))
         elif chosen == act_delete and rows:
             names = [self.table.item(r, 1).text() for r in rows]
             if show_confirm_dialog(

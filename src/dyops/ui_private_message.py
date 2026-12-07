@@ -7,7 +7,7 @@ from typing import Dict, List, Sequence, Tuple
 
 from PySide6.QtCore import QRect, QSize, QSettings, Qt, Signal, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .private_targets import (
     PM_TARGET_SENT,
@@ -898,6 +898,19 @@ class PrivateMessagePage(QWidget):
             field_block("消息轮换", (self.message_rotation,)), 3, 0
         )
 
+        # 发送时自动附带微信号：勾选后每条私信末尾拼接「前缀 + 该账号绑定的微信号」。
+        self.wechat_follow_box = QCheckBox("发送时自动附带微信号")
+        self.wechat_follow_box.setToolTip(
+            "勾选后，每条私信末尾自动拼接该发送账号绑定的微信号（前缀可自定义）。\n"
+            "话术里已写 {微信号} 占位符时不会重复拼接。"
+        )
+        self.wechat_prefix_input = QLineEdit()
+        self.wechat_prefix_input.setPlaceholderText("如：微信号：")
+        self.wechat_prefix_input.setFixedWidth(150)
+        form_grid.addLayout(
+            field_block("自动附带微信号", (self.wechat_follow_box, self.wechat_prefix_input)), 3, 2
+        )
+
         self.rate_max = QSpinBox()
         self.rate_max.setRange(0, 9999)
         self.rate_max.setSpecialValueText("不限")
@@ -1290,6 +1303,8 @@ class PrivateMessagePage(QWidget):
         rotation = str(settings.value("private_message/message_rotation", "sequence") or "sequence")
         rotation_index = self.message_rotation.findData(rotation)
         self.message_rotation.setCurrentIndex(rotation_index if rotation_index >= 0 else 0)
+        self.wechat_follow_box.setChecked(settings.value("private_message/wechat_follow", False, type=bool))
+        self.wechat_prefix_input.setText(str(settings.value("private_message/wechat_prefix", "微信号：") or "微信号："))
         self.retry_times.setValue(int(settings.value("private_message/retry_times", self.DEFAULT_RETRY_TIMES)))
         self.retry_delay_seconds.setValue(int(settings.value("private_message/retry_delay_seconds", self.DEFAULT_RETRY_DELAY)))
         self.breaker_failures.setValue(int(settings.value("private_message/breaker_failures", self.DEFAULT_BREAKER_FAILURES)))
@@ -1322,6 +1337,8 @@ class PrivateMessagePage(QWidget):
         settings.setValue("private_message/account_window_max", self.rate_max.value())
         settings.setValue("private_message/account_window_minutes", self.rate_window.value())
         settings.setValue("private_message/message_rotation", str(self.message_rotation.currentData() or "sequence"))
+        settings.setValue("private_message/wechat_follow", self.wechat_follow_box.isChecked())
+        settings.setValue("private_message/wechat_prefix", self.wechat_prefix_input.text().strip())
         settings.setValue("private_message/retry_times", self.retry_times.value())
         settings.setValue("private_message/retry_delay_seconds", self.retry_delay_seconds.value())
         settings.setValue("private_message/breaker_failures", self.breaker_failures.value())
@@ -1871,6 +1888,14 @@ class PrivateMessagePage(QWidget):
             "min": self.action_delay_min.value(),
             "max": self.action_delay_max.value(),
         }
+        # 发送账号 -> 微信号：话术里的 {微信号} 占位符按当前发送账号展开。
+        wechat_by_account = {}
+        if self._database:
+            try:
+                for account in self._database.list_accounts():
+                    wechat_by_account[str(account.id)] = (account.wechat or "").strip()
+            except Exception:  # noqa: BLE001 - 读微信号失败不影响发送，占位符留空则按缺变量报错
+                wechat_by_account = {}
         plan: List[Dict[str, object]] = []
         for target in self._targets:
             if not target.get("sender_account"):
@@ -1882,7 +1907,14 @@ class PrivateMessagePage(QWidget):
                 line_index = plan_rng.randrange(len(lines))
             else:
                 line_index = (start_line + sequence) % len(lines)
-            message = expand_template(lines[line_index], target)
+            sender_wechat = wechat_by_account.get(str(target.get("sender_account_id") or ""), "")
+            message = expand_template(lines[line_index], target, sender_wechat)
+            # 勾选「自动附带微信号」时，把微信号按前缀拼到话术末尾。
+            # 去重：原话术里已写 {微信号} 占位符（展开后已含微信号）就不重复拼。
+            if self.wechat_follow_box.isChecked() and sender_wechat:
+                if sender_wechat not in message:
+                    prefix = self.wechat_prefix_input.text().strip() or "微信号："
+                    message = message + prefix + sender_wechat
             plan.append({
                 "sequence": sequence + 1,
                 "dedup_key": str(target.get("dedup_key") or ""),

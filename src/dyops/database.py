@@ -184,7 +184,8 @@ class Database(
                     updated_at TEXT NOT NULL,
                     last_checked_at TEXT,
                     enabled INTEGER NOT NULL DEFAULT 1,
-                    proxy TEXT NOT NULL DEFAULT ''
+                    proxy TEXT NOT NULL DEFAULT '',
+                    wechat TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS proxies (
@@ -765,6 +766,8 @@ class Database(
             "enabled": "INTEGER NOT NULL DEFAULT 1",
             # 代理选择：'' = 跟随全局，'direct' = 该账号不用代理，其它 = 具体代理地址
             "proxy": "TEXT NOT NULL DEFAULT ''",
+            # 账号绑定的微信号：发私信时话术里可用 {微信号} 占位符跟随发送
+            "wechat": "TEXT NOT NULL DEFAULT ''",
         }
         for name, declaration in additions.items():
             if name not in existing:
@@ -1003,7 +1006,7 @@ class Database(
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at, enabled, proxy
+                       note, created_at, updated_at, last_checked_at, enabled, proxy, wechat
                 FROM accounts
                 ORDER BY updated_at DESC, display_name COLLATE NOCASE
                 """
@@ -1016,7 +1019,7 @@ class Database(
                 """
                 SELECT id, display_name, nickname, uid, sec_uid, account_type,
                        encrypted_storage_state, session_status,
-                       note, created_at, updated_at, last_checked_at, enabled, proxy
+                       note, created_at, updated_at, last_checked_at, enabled, proxy, wechat
                 FROM accounts WHERE id = ?
                 """,
                 (account_id,),
@@ -1173,6 +1176,19 @@ class Database(
                 WHERE id = ?
                 """,
                 (note, utc_now(), account_id),
+            )
+            connection.commit()
+        return cursor.rowcount > 0
+
+    def update_account_wechat(self, account_id: str, wechat: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE accounts
+                SET wechat = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (wechat, utc_now(), account_id),
             )
             connection.commit()
         return cursor.rowcount > 0
@@ -2227,6 +2243,7 @@ class Database(
             last_checked_at=str(row["last_checked_at"]) if row["last_checked_at"] else None,
             enabled=bool(row["enabled"]),
             proxy=str(row["proxy"] or "") if "proxy" in row.keys() else "",
+            wechat=str(row["wechat"] or "") if "wechat" in row.keys() else "",
         )
 
     @staticmethod

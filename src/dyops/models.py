@@ -44,6 +44,8 @@ class AccountRecord:
     enabled: bool = True
     # 代理选择：'' = 跟随全局，'direct' = 不用代理，其它 = 具体代理地址
     proxy: str = ""
+    # 账号绑定的微信号：发私信时话术里可用 {微信号} 占位符跟随发送
+    wechat: str = ""
 
 
 @dataclass(frozen=True)

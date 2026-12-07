@@ -701,6 +701,7 @@ class MainWindow(QMainWindow):
         self.accounts_page.validate_all_requested.connect(self.start_validate_all)
         self.accounts_page.verification_requested.connect(self.start_verification)
         self.accounts_page.note_requested.connect(self.edit_account_note)
+        self.accounts_page.wechat_requested.connect(self.edit_account_wechat)
         self.accounts_page.delete_requested.connect(self.delete_account)
         self.accounts_page.delete_selected_confirmed.connect(self.delete_accounts_confirmed)
         self.accounts_page.delete_all_requested.connect(self.delete_all_accounts)
@@ -3256,6 +3257,30 @@ class MainWindow(QMainWindow):
         self.refresh_accounts()
         self.accounts_page.operation_status.setText("备注已保存")
         self.statusBar().showMessage("备注已保存", 5000)
+
+    def edit_account_wechat(self, account_id: str) -> None:
+        account = self.database.get_account(account_id)
+        if not account:
+            self._show_warning("账号不存在", "请刷新列表后重试。")
+            return
+        wechat, accepted = QInputDialog.getText(
+            self,
+            "编辑微信号",
+            "微信号：",
+            text=account.wechat,
+        )
+        if not accepted:
+            return
+        wechat = wechat.strip()
+        if len(wechat) > 100:
+            self._show_warning("微信号过长", "微信号最多支持 100 个字符。")
+            return
+        if not self.database.update_account_wechat(account_id, wechat):
+            self._show_warning("保存失败", "账号不存在，请刷新列表后重试。")
+            return
+        self.refresh_accounts()
+        self.accounts_page.operation_status.setText("微信号已保存")
+        self.statusBar().showMessage("微信号已保存", 5000)
 
     def set_account_proxy(self, account_id: str, choice: str) -> None:
         """账号页选了代理：写库。'' = 跟随全局，direct = 不用代理，其它 = 具体地址。"""

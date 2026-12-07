@@ -9,8 +9,13 @@ import re
 from .sensitive_words import process_text, strip_zero_width
 
 
-def expand_template(line, target):
-    values = {"昵称": target.get("nickname"), "UID": target.get("uid"), "抖音号": target.get("unique_id")}
+def expand_template(line, target, sender_wechat=""):
+    values = {
+        "昵称": target.get("nickname"),
+        "UID": target.get("uid"),
+        "抖音号": target.get("unique_id"),
+        "微信号": sender_wechat,
+    }
 
     def replace(match):
         name = match.group(1).strip()
