@@ -125,6 +125,76 @@ class PrivateMessageOutboxMixin:
         result["config"] = json.loads(result["config_json"])
         return result
 
+    # ---- 平台限流暂停：撞到抖音发送上限时只停这个账号到明天，不判死登录态 ----
+
+    ACCOUNT_PAUSE_KEY = "private_message/account_pause"
+
+    @staticmethod
+    def _next_resume_epoch() -> int:
+        """次日 00:10 恢复，留 10 分钟余量避开零点边界。"""
+        now = datetime.now()
+        return int((now + timedelta(days=1)).replace(
+            hour=0, minute=10, second=0, microsecond=0).timestamp())
+
+    def set_account_pause(self, account_id: str, reason: str = "") -> str:
+        """记下账号暂停到明天，返回本地时间文案（日志直接给用户看）。"""
+        until = self._next_resume_epoch()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key=?", (self.ACCOUNT_PAUSE_KEY,)
+            ).fetchone()
+            data = {}
+            if row and row[0]:
+                try:
+                    data = json.loads(row[0]) or {}
+                except ValueError:
+                    data = {}
+            data[str(account_id)] = {"until": until, "reason": str(reason or "")[:200]}
+            conn.execute(
+                "INSERT INTO app_settings(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self.ACCOUNT_PAUSE_KEY, json.dumps(data, ensure_ascii=False)),
+            )
+            conn.commit()
+        return datetime.fromtimestamp(until).strftime("%m-%d %H:%M")
+
+    def account_pause(self, account_id: str = ""):
+        """仍生效的暂停信息；到期项顺手清掉。返回 {账号ID: {until, reason, resume_at}}。"""
+        now = datetime.now().timestamp()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key=?", (self.ACCOUNT_PAUSE_KEY,)
+            ).fetchone()
+            data = {}
+            if row and row[0]:
+                try:
+                    data = json.loads(row[0]) or {}
+                except ValueError:
+                    data = {}
+            active = {}
+            for key, info in data.items():
+                try:
+                    until = int((info or {}).get("until") or 0)
+                except (TypeError, ValueError):
+                    continue
+                # 到点自动恢复：过期项清掉，账号重新可用，不需要人工处理。
+                if until > now:
+                    active[key] = {
+                        "until": until,
+                        "reason": str((info or {}).get("reason") or ""),
+                        "resume_at": datetime.fromtimestamp(until).strftime("%m-%d %H:%M"),
+                    }
+            if len(active) != len(data):
+                conn.execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (self.ACCOUNT_PAUSE_KEY, json.dumps(active, ensure_ascii=False)),
+                )
+                conn.commit()
+        if account_id:
+            return active.get(str(account_id))
+        return active
+
     def count_private_message_sent_today(self):
         """按账号统计今天（本地时区）已确认发送的条数，用于每日上限。"""
         today = datetime.now().date()

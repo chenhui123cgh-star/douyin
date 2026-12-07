@@ -74,6 +74,12 @@ def normalize_message(text):
     return re.sub(r"[ \t\u00a0]+", " ", cleaned).strip()
 
 
+# 登录/验证类：账号身份真的不能用，必须人工重新登录。
+SESSION_FATAL_MARKERS = ("登录", "验证", "captcha", "verify", "会话")
+# 限流类：今天发多了而已，登录态是好的。这类只暂停账号到明天，不能判死。
+RATE_LIMIT_MARKERS = ("频繁", "限制", "上限", "稍后再试", "过多", "rate limit", "too many")
+
+
 def decode_send_receipt(http_status, payload):
     if http_status in (401, 403, 429):
         return SendOutcome("needs_human", "发送受限 HTTP {}，请人工检查账号".format(http_status),
@@ -84,8 +90,11 @@ def decode_send_receipt(http_status, payload):
         return SendOutcome("unknown", "发送回执格式未识别，需人工核实", halt=True)
     code = payload.get("status_code", payload.get("code"))
     message = str(payload.get("status_msg") or payload.get("message") or payload.get("msg") or "")[:240]
-    if any(marker in message.lower() for marker in ("验证", "频繁", "限制", "登录", "captcha", "verify", "rate limit")):
+    if any(marker in message.lower() for marker in SESSION_FATAL_MARKERS):
         return SendOutcome("needs_human", message, halt=True, session_status="needs_human")
+    if any(marker in message.lower() for marker in RATE_LIMIT_MARKERS):
+        # 实测这类提示出现时登录态仍然正常，写 needs_human 会让账号永久不可用。
+        return SendOutcome("needs_human", message, halt=True, pause_account=True)
     if 400 <= http_status < 500:
         return SendOutcome("failed", message or "HTTP {}".format(http_status))
     code_ok = (type(code) is int and code == 0) or (type(code) is str and code == "0")
@@ -107,7 +116,7 @@ def decode_send_receipt(http_status, payload):
 # Content-Type application/x-protobuf, so neither json() nor a JSON regex can
 # read it. Only readable rejection text is trusted; a clean 200 counts as accepted.
 PROTOBUF_REJECT_MARKERS = (
-    "失败", "限制", "频繁", "验证", "禁止", "不能", "错误", "拒绝", "拉黑",
+    "失败", "限制", "频繁", "验证", "禁止", "不能", "错误", "拒绝", "拉黑", "上限",
 )
 
 
@@ -125,9 +134,16 @@ def decode_binary_receipt(http_status, body):
     # bytes decoded with errors="ignore" must not be mistaken for a message.
     for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", body.decode("utf-8", "ignore")):
         for marker in PROTOBUF_REJECT_MARKERS:
-            if marker in chunk:
+            if marker not in chunk:
+                continue
+            if any(hint in chunk for hint in SESSION_FATAL_MARKERS):
                 return SendOutcome("needs_human", "平台拒收：{}".format(chunk[:60]),
                                    halt=True, session_status="needs_human")
+            if any(hint in chunk for hint in RATE_LIMIT_MARKERS):
+                return SendOutcome("needs_human", "平台限流：{}".format(chunk[:60]),
+                                   halt=True, pause_account=True)
+            return SendOutcome("needs_human", "平台拒收：{}".format(chunk[:60]),
+                               halt=True, session_status="needs_human")
     if 200 <= http_status < 300:
         # No platform message id is exposed by this protocol. The digest proves
         # which response confirmed this send; it is not a Douyin message id.

@@ -1790,9 +1790,18 @@ class PrivateMessagePage(QWidget):
             self._set_status("发送间隔范围无效")
             return
         accounts = self._database.list_accounts() if self._database else []
+        # 撞过平台发送上限的账号只暂停到明天（登录态是好的），不参与本次轮换。
+        pauses = self._database.account_pause() if self._database else {}
+        paused_accounts = [account for account in accounts if str(account.id) in pauses]
+        if paused_accounts:
+            self.append_task_log("以下账号已达平台发送上限，暂停到 {}，本次不参与：{}".format(
+                "、".join(sorted({pauses[str(a.id)]["resume_at"] for a in paused_accounts})),
+                "、".join(a.display_name for a in paused_accounts),
+            ))
         valid_accounts = [
             account for account in accounts
             if account.session_status == SessionStatus.VALID.value and account.enabled
+            and str(account.id) not in pauses
         ]
         if not valid_accounts:
             paused = any(
@@ -1800,10 +1809,15 @@ class PrivateMessagePage(QWidget):
                 for account in accounts
             )
             self.append_task_log("启动检查未通过：" + (
+                "账号已达平台发送上限，暂停到 {} 自动恢复".format(
+                    "、".join(sorted({pauses[str(a.id)]["resume_at"] for a in paused_accounts}))
+                )
+                if paused_accounts else
                 "有效账号已全部停用，请先在账号管理中启用账号"
                 if paused else "没有有效登录账号，请先在账号管理中校验会话"
             ))
-            self._set_status("有效账号已全部停用" if paused else "没有有效登录账号")
+            self._set_status("账号暂停中，待恢复" if paused_accounts else (
+                "有效账号已全部停用" if paused else "没有有效登录账号"))
             return
         eligible_targets = [
             target for target in self._targets
@@ -1897,8 +1911,12 @@ class PrivateMessagePage(QWidget):
             except Exception:  # noqa: BLE001 - 读微信号失败不影响发送，占位符留空则按缺变量报错
                 wechat_by_account = {}
         plan: List[Dict[str, object]] = []
+        # 暂停中的账号（平台限流）不生成计划，目标留在「已分配（未发送）」，明天原样可发。
+        pauses = self._database.account_pause() if self._database else {}
         for target in self._targets:
             if not target.get("sender_account"):
+                continue
+            if str(target.get("sender_account_id") or "") in pauses:
                 continue
             if str(target.get("status") or "待发送") not in READY_STATUSES:
                 continue
